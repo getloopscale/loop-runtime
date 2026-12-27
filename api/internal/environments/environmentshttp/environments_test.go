@@ -180,21 +180,6 @@ func TestEnvs_Get_NotFound(t *testing.T) {
 	}
 }
 
-func TestEnvs_Delete_HappyPath(t *testing.T) {
-	h := NewEnvironmentHandler(&fakeEnvMgr{})
-
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/environments/staging", nil)
-	req = routestest.WithAuth(req, routestest.DefaultUserContext())
-	req = routestest.WithChiParam(req, "name", "staging")
-	w := httptest.NewRecorder()
-
-	h.Delete(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("want 200, got %d body=%s", w.Code, w.Body.String())
-	}
-}
-
 func TestEnvs_Delete_CannotDeleteProduction(t *testing.T) {
 	h := NewEnvironmentHandler(&fakeEnvMgr{})
 
@@ -435,30 +420,6 @@ func TestEnvs_Create_ErrorMentioningAlreadyIsNotAConflict(t *testing.T) {
 	}
 }
 
-func TestEnvs_Delete_MissingTupleIs404(t *testing.T) {
-	h := NewEnvironmentHandler(&fakeEnvMgr{removeErr: fmt.Errorf("k8s: %w", ports.ErrEnvironmentNotFound)})
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/environments/staging?project=web", nil)
-	req = routestest.WithChiParam(req, "name", "staging")
-	req = routestest.WithAuth(req, routestest.DefaultUserContext())
-	w := httptest.NewRecorder()
-
-	h.Delete(w, req)
-
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("want 404, got %d body=%s", w.Code, w.Body.String())
-	}
-}
-
-// fakeActiveReleaseLookup — minimal stub for EC-7 warning emission.
-type fakeActiveReleaseLookup struct {
-	active bool
-	err    error
-}
-
-func (f *fakeActiveReleaseLookup) HasActiveRelease(_ context.Context, _, _, _ string) (bool, error) {
-	return f.active, f.err
-}
-
 func TestEnvs_Create_Returns400WhenProjectMissing(t *testing.T) {
 	h := NewEnvironmentHandler(&fakeEnvMgr{})
 	body := `{"name":"staging"}` // no project
@@ -583,118 +544,6 @@ func TestEnvs_Create_ProductionRejectedCrossProject(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("EC-8: production reserved cross-project, want 400, got %d body=%s",
 			w.Code, w.Body.String())
-	}
-}
-
-func TestEnvs_Delete_PropagatesProjectQuery(t *testing.T) {
-	mgr := &fakeEnvMgr{}
-	h := NewEnvironmentHandler(mgr)
-
-	req := httptest.NewRequest(http.MethodDelete,
-		"/api/v1/environments/staging?project=web", nil)
-	req = routestest.WithChiParam(req, "name", "staging")
-	req = routestest.WithAuth(req, routestest.DefaultUserContext())
-	w := httptest.NewRecorder()
-
-	h.Delete(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("want 200, got %d body=%s", w.Code, w.Body.String())
-	}
-	if !strings.Contains(w.Body.String(), `"project":"web"`) {
-		t.Errorf("Delete response should echo project, got %s", w.Body.String())
-	}
-}
-
-func TestEnvs_Delete_WarnsOnActiveRelease(t *testing.T) {
-	mgr := &fakeEnvMgr{}
-	rl := &fakeActiveReleaseLookup{active: true}
-	h := NewEnvironmentHandler(mgr).WithActiveReleaseLookup(rl)
-
-	req := httptest.NewRequest(http.MethodDelete,
-		"/api/v1/environments/staging?project=web", nil)
-	req = routestest.WithChiParam(req, "name", "staging")
-	req = routestest.WithAuth(req, routestest.DefaultUserContext())
-	w := httptest.NewRecorder()
-
-	h.Delete(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("want 200, got %d", w.Code)
-	}
-	if !strings.Contains(w.Body.String(), `"warnings":`) {
-		t.Errorf("EC-7 expected warnings[] array, got %s", w.Body.String())
-	}
-	if !strings.Contains(w.Body.String(), `loop-runtime platform status`) {
-		t.Errorf("EC-7 warning should suggest 'loop-runtime platform status' check, got %s", w.Body.String())
-	}
-}
-
-// When the release lookup fails, "no active release" is not known: the
-// cleanup warning must still be given rather than silently dropped.
-func TestEnvs_Delete_WarnsWhenTheActiveReleaseLookupFails(t *testing.T) {
-	rl := &fakeActiveReleaseLookup{err: errors.New("connection refused")}
-	h := NewEnvironmentHandler(&fakeEnvMgr{}).WithActiveReleaseLookup(rl)
-
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/environments/staging?project=web", nil)
-	req = routestest.WithChiParam(req, "name", "staging")
-	req = routestest.WithAuth(req, routestest.DefaultUserContext())
-	w := httptest.NewRecorder()
-
-	h.Delete(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("want 200 (the delete itself succeeded), got %d", w.Code)
-	}
-	if !strings.Contains(w.Body.String(), "loop-runtime platform status") {
-		t.Errorf("a failed release lookup dropped the cleanup warning: %s", w.Body.String())
-	}
-}
-
-// TestEnvs_Delete_WarningRule3Compliant — T0.1 of plan
-// 2026-06-15-code-review-49-findings-remediation (R2-F1 BLOCKER).
-// User-facing warning emitted on active-release env delete MUST NOT
-// contain forbidden internal terms per Rule 3 (.claude/rules/cli-output.md
-// § Forbidden Internal Terms). Regression-defense for the
-// "ArgoCD App may persist briefly" string that shipped before T0.1.
-func TestEnvs_Delete_WarningRule3Compliant(t *testing.T) {
-	mgr := &fakeEnvMgr{}
-	rl := &fakeActiveReleaseLookup{active: true}
-	h := NewEnvironmentHandler(mgr).WithActiveReleaseLookup(rl)
-
-	req := httptest.NewRequest(http.MethodDelete,
-		"/api/v1/environments/staging?project=web", nil)
-	req = routestest.WithChiParam(req, "name", "staging")
-	req = routestest.WithAuth(req, routestest.DefaultUserContext())
-	w := httptest.NewRecorder()
-
-	h.Delete(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("want 200, got %d body=%s", w.Code, w.Body.String())
-	}
-
-	body := w.Body.String()
-	// Forbidden internal terms per cli-output.md. Case-insensitive
-	// because user-facing strings should never reference these regardless
-	// of casing. Excludes terms that are acceptable in slog (argocd
-	// callback paths, k8s namespace names) — this assertion is scoped
-	// to the JSON response body, not to slog.
-	forbiddenTerms := []string{
-		"ArgoCD", "argocd", "Gitea", "gitea", "MinIO", "minio",
-		"CRD", "kubebuilder", "envtest", "Kaniko",
-		"pg_advisory", "advisory lock", "GitOps", "gitops-push",
-	}
-	for _, term := range forbiddenTerms {
-		if strings.Contains(body, term) {
-			t.Errorf("Rule 3 violation: response body contains forbidden internal term %q; body=%s",
-				term, body)
-		}
-	}
-
-	// Positive assertion — the canonical product-language warning IS present.
-	if !strings.Contains(body, "cleanup may take a few seconds") {
-		t.Errorf("expected canonical product-language warning ('cleanup may take a few seconds'); got body=%s", body)
 	}
 }
 

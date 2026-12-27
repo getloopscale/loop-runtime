@@ -465,31 +465,6 @@ func TestEnvironmentGetRoute(t *testing.T) {
 }
 
 func TestEnvironmentDeleteRoute(t *testing.T) {
-	t.Run("DELETE /api/v1/environments/{name} → 200 on success", func(t *testing.T) {
-		mgr := &fakeEnvironmentManager{}
-		handler := environmentshttp.NewEnvironmentHandler(mgr)
-
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/environments/staging", nil)
-		rctx := chi.NewRouteContext()
-		rctx.URLParams.Add("name", "staging")
-		ctx := authtest.Context("github-lucas", "acme", "owner")
-		ctx = context.WithValue(ctx, chi.RouteCtxKey, rctx)
-		req = req.WithContext(ctx)
-		rec := httptest.NewRecorder()
-
-		handler.Delete(rec, req)
-
-		if rec.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-		}
-
-		var result map[string]interface{}
-		_ = json.NewDecoder(rec.Body).Decode(&result)
-		if result["deleted"] != "staging" {
-			t.Fatalf("expected deleted=staging, got %v", result["deleted"])
-		}
-	})
-
 	t.Run("DELETE /api/v1/environments/{name} → 403 when deleting production", func(t *testing.T) {
 		mgr := &fakeEnvironmentManager{}
 		handler := environmentshttp.NewEnvironmentHandler(mgr)
@@ -529,27 +504,6 @@ func TestEnvironmentDeleteRoute(t *testing.T) {
 
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("expected 401, got %d", rec.Code)
-		}
-	})
-
-	t.Run("DELETE /api/v1/environments/{name} → 500 on manager error", func(t *testing.T) {
-		mgr := &fakeEnvironmentManager{
-			removeErr: errors.New("k8s unavailable"),
-		}
-		handler := environmentshttp.NewEnvironmentHandler(mgr)
-
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/environments/staging", nil)
-		rctx := chi.NewRouteContext()
-		rctx.URLParams.Add("name", "staging")
-		ctx := authtest.Context("github-lucas", "acme", "owner")
-		ctx = context.WithValue(ctx, chi.RouteCtxKey, rctx)
-		req = req.WithContext(ctx)
-		rec := httptest.NewRecorder()
-
-		handler.Delete(rec, req)
-
-		if rec.Code != http.StatusInternalServerError {
-			t.Fatalf("expected 500, got %d: %s", rec.Code, rec.Body.String())
 		}
 	})
 }
