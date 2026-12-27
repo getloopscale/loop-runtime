@@ -310,7 +310,8 @@ type ObjectContract struct {
 	// fields its protocol names (a run's Job: suspension and cancellation).
 	UpdatesAfterCreate bool
 	// Watched: the operator reads the objects of a kind it does not write across the cell,
-	// for the health and diagnostics of what it applies. A kind it writes is always read.
+	// for the health and diagnostics of what it applies, or to check a namespace before it
+	// starts a workflow run there. A kind it writes is always read.
 	// The cell operator's ClusterRole grants what OperatorAccess derives from this.
 	Watched bool
 }
@@ -382,8 +383,11 @@ var objectContracts = []ObjectContract{
 		Fields: []FieldOwnership{{Path: "status", When: ModalityAlways, Manager: ownerJobController, Write: WriteNever}},
 		Health: HealthJobTerminal, Deletion: DeleteForegroundNoPods, UpdatesAfterCreate: true},
 
+	// Watched: before it releases a workflow run's Job, the run controller reads the policies
+	// of the run namespace and holds the Job unless they are exactly the run's
+	// (operators/internal/runpolicy).
 	{Group: "networking.k8s.io", Kind: "NetworkPolicy", Producer: ProducerEnvironmentController, Origin: OriginPlatformController, Apply: ApplyNone,
-		Health: HealthNotChecked, Deletion: DeleteNever},
+		Health: HealthNotChecked, Deletion: DeleteNever, Watched: true},
 	{Group: "external-secrets.io", Kind: "ExternalSecret", Producer: ProducerSecretSync, Origin: OriginPlatformController, Apply: ApplyNone,
 		Health: HealthNotChecked, Deletion: DeleteNever},
 	{Group: "", Kind: "ConfigMap", Producer: ProducerEnvironmentController, Origin: OriginPlatformController, Apply: ApplyNone,

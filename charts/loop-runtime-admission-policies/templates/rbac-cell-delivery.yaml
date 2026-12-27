@@ -189,6 +189,12 @@ rules:
   - apiGroups: ["discovery.k8s.io"]
     resources: ["endpointslices"]
     verbs: ["get", "list", "watch"]
+  # Before it releases a workflow run's Job, the run controller reads the network policies of
+  # the run namespace and holds the Job when they are not exactly the run's
+  # (operators/internal/runpolicy). It writes none: the tenant controller does.
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch"]
   # The barrier and the retirement find an environment's namespaces by its label and read
   # their phase (barrier.Verifier).
   - apiGroups: [""]

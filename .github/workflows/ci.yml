@@ -982,7 +982,7 @@ jobs:
           - shard: workloads
             packages: ./internal/scalebounds/ ./internal/deliveryagent/ ./internal/crdgeneration/ ./internal/barrierserver/ ./internal/pausedpage/ ./cmd/cell-operator/
           - shard: workloads-apply
-            packages: ./internal/health/ ./internal/releaseapply/genpublished/ ./internal/typematrix/
+            packages: ./internal/health/ ./internal/releaseapply/genpublished/ ./internal/typematrix/ ./internal/runpolicy/
           - shard: releaseapply-0
             packages: ./internal/releaseapply/
             mutants: 0/4

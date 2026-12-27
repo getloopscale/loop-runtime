@@ -546,6 +546,15 @@
       ]
     },
     {
+      "group": "networking.k8s.io",
+      "resource": "networkpolicies",
+      "verbs": [
+        "get",
+        "list",
+        "watch"
+      ]
+    },
+    {
       "group": "apps",
       "resource": "replicasets",
       "verbs": [

@@ -39,9 +39,10 @@ func TestOperatorAccessIsTheLeastTheContractsNeed(t *testing.T) {
 		{"argoproj.io", "analysisruns", []string{"get", "list", "watch", "create"}},
 		{"apps", "replicasets", read},
 		{"", "pods", read},
+		// The run controller checks a run namespace's policies before it releases the Job.
+		{"networking.k8s.io", "networkpolicies", read},
 		// Written by platform controllers, or derived and not read: no grant.
 		{"", "configmaps", nil},
-		{"networking.k8s.io", "networkpolicies", nil},
 		{"external-secrets.io", "externalsecrets", nil},
 		{"", "secrets", nil},
 		{"cert-manager.io", "certificaterequests", nil},
