@@ -577,6 +577,14 @@ releases:
           image:
             registry: {{ required "platformImages.registry is not set" .Values.platformImages.registry | trimSuffix "/" | quote }}
             tag: {{ required "platformImages.tags.loopruntime-cell-operator is not set" (index .Values.platformImages.tags "loopruntime-cell-operator") | quote }}
+      # The release operator applies the cell's releases through that barrier (#1247, #1466),
+      # from the same build: the chart refuses it without the barrier.
+      - cellDelivery:
+          operator:
+            enabled: true
+            image:
+              registry: {{ required "platformImages.registry is not set" .Values.platformImages.registry | trimSuffix "/" | quote }}
+              tag: {{ required "platformImages.tags.loopruntime-cell-operator is not set" (index .Values.platformImages.tags "loopruntime-cell-operator") | quote }}
 {{- end }}
 {{- if eq (.Values | get "clusterTopology" "single-cluster") "multi-cluster" }}
       # B64 (end-to-end-deploy-validation-plan T2.3) — standalone-multi uses
