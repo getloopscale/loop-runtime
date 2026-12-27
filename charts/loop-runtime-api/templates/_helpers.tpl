@@ -76,6 +76,12 @@ value regardless of the ConfigMap or an envFrom Secret.
 - name: LOOP_RUNTIME_CELL_GATEWAY_MAX_CONNECTION_AGE
   value: {{ . | quote }}
 {{- end }}
+- name: LOOP_RUNTIME_RUN_OUTPUTS_BUCKET
+  value: {{ required "cellGateway.runOutputs.bucket is required when cellGateway.enabled" .runOutputs.bucket | quote }}
+{{- with .runOutputs.maxBytes }}
+- name: LOOP_RUNTIME_RUN_OUTPUT_MAX_BYTES
+  value: {{ . | quote }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- with .Values.serviceAuthNonceStore }}

@@ -566,3 +566,12 @@ cellGateway:
   lease: ""
   maxBatch: ""
   maxConnectionAge: ""
+  # The results service of workflow runs, which the gateway's process runs: the producer
+  # pods send their outputs through the gateway, and the API writes them to this bucket
+  # (api/internal/runresults). Required when the gateway is on: the bucket must be versioned,
+  # and the API's role a versioned writer of it (infra-modules irsa-role
+  # s3_versioned_writer_bucket_arns). maxBytes is the largest output, in bytes; empty keeps
+  # the API's default.
+  runOutputs:
+    bucket: ""
+    maxBytes: ""

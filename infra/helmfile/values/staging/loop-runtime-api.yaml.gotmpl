@@ -141,4 +141,6 @@ cellGateway:
   service:
     type: NodePort
     nodePort: 30843
+  runOutputs:
+    bucket: {{ required "runOutputsBucket is not set" (.Values | get "runOutputsBucket" "") | quote }}
 {{- end }}

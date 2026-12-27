@@ -511,6 +511,9 @@ sourceBucket: loop-runtime-staging-builds-000000000000
 # storage/s3: build dependency caches and SBOMs go to buckets the build role can write.
 artifactsBucket: loop-runtime-staging-artifacts-000000000000
 staticAssetsBucket: loop-runtime-staging-static-assets-000000000000
+# storage/s3 run-outputs: the outputs of workflow runs, versioned, which the API writes as a
+# versioned writer (identity/core-loop-runtime-api).
+runOutputsBucket: loop-runtime-staging-run-outputs-000000000000
 
 # storage/s3 velero-backups. No s3Url: the AWS SDK resolves the S3 endpoint.
 velero:

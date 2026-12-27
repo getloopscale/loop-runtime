@@ -1177,7 +1177,19 @@
         },
         "lease": { "type": "string" },
         "maxBatch": { "type": ["string", "integer"] },
-        "maxConnectionAge": { "type": "string" }
+        "maxConnectionAge": { "type": "string" },
+        "runOutputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "bucket": {
+              "type": "string"
+            },
+            "maxBytes": {
+              "type": ["string", "integer"]
+            }
+          }
+        }
       }
     }
   }

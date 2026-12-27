@@ -16,7 +16,7 @@ import (
 
 func TestTheAPIChartServesNoCellGatewayByDefault(t *testing.T) {
 	out := renderChart(t, uniqueChart(t, "loop-runtime-api"), "loop-runtime-api", nil)
-	for _, unwanted := range []string{"LOOP_RUNTIME_CELL_GATEWAY_", "kind: Issuer", "kind: Certificate", "cell-gateway"} {
+	for _, unwanted := range []string{"LOOP_RUNTIME_CELL_GATEWAY_", "LOOP_RUNTIME_RUN_OUTPUT", "kind: Issuer", "kind: Certificate", "cell-gateway"} {
 		if strings.Contains(out, unwanted) {
 			t.Errorf("the default render holds %q", unwanted)
 		}
@@ -55,6 +55,8 @@ func TestStagingServesTheCellGatewayWithACertificateFromOpenBao(t *testing.T) {
 		"LOOP_RUNTIME_CELL_GATEWAY_KEY_FILE":       "/etc/loop-runtime/cell-gateway/tls.key",
 		"LOOP_RUNTIME_CELL_GATEWAY_CLIENT_CA_FILE": "/etc/loop-runtime/cell-gateway/ca.crt",
 		"LOOP_RUNTIME_CELL_GATEWAY_TRUST_DOMAIN":   "staging.getloopscale.com",
+		// The results service writes the bucket infra-live creates for staging (run-outputs).
+		"LOOP_RUNTIME_RUN_OUTPUTS_BUCKET": "loop-runtime-staging-run-outputs-000000000000",
 	} {
 		if env[name] != want {
 			t.Errorf("%s = %q, want %q", name, env[name], want)
@@ -178,9 +180,26 @@ func TestStagingServesTheCellGatewayWithACertificateFromOpenBao(t *testing.T) {
 
 // Where the API's pods are isolated, the gateway's port is open to the peers named, and only
 // on that port.
+// The gateway's process runs the results service of workflow runs, which the API refuses to
+// start without its bucket: a render without one fails here instead of in a crash loop.
+func TestTheCellGatewayNeedsTheBucketOfRunOutputs(t *testing.T) {
+	values := map[string]string{"cellGateway.enabled": "true", "cellGateway.trustDomain": "example.test", "cellGateway.from[0].ipBlock.cidr": "10.40.0.0/16"}
+	if _, err := renderChartE(t, uniqueChart(t, "loop-runtime-api"), "loop-runtime-api", values); err == nil || !strings.Contains(err.Error(), "cellGateway.runOutputs.bucket") {
+		t.Errorf("the gateway on without cellGateway.runOutputs.bucket: %v, want a render that names it", err)
+	}
+	values["cellGateway.runOutputs.bucket"] = "run-outputs"
+	values["cellGateway.runOutputs.maxBytes"] = "1048576"
+	out := renderChart(t, uniqueChart(t, "loop-runtime-api"), "loop-runtime-api", values)
+	env := envOf(t, renderedObject(t, out, "Deployment", "loop-runtime-api"))
+	if env["LOOP_RUNTIME_RUN_OUTPUTS_BUCKET"] != "run-outputs" || env["LOOP_RUNTIME_RUN_OUTPUT_MAX_BYTES"] != "1048576" {
+		t.Errorf("the API's env names bucket %q and max bytes %q, want run-outputs and 1048576",
+			env["LOOP_RUNTIME_RUN_OUTPUTS_BUCKET"], env["LOOP_RUNTIME_RUN_OUTPUT_MAX_BYTES"])
+	}
+}
+
 func TestTheCellGatewayPortIsOpenWhereTheAPIIsIsolated(t *testing.T) {
 	values := map[string]string{
-		"cellGateway.enabled": "true", "cellGateway.trustDomain": "example.test",
+		"cellGateway.enabled": "true", "cellGateway.trustDomain": "example.test", "cellGateway.runOutputs.bucket": "run-outputs",
 		"cellGateway.from[0].ipBlock.cidr": "10.40.0.0/16", "networkPolicy.enabled": "true",
 	}
 	out := renderChart(t, uniqueChart(t, "loop-runtime-api"), "loop-runtime-api", values)
