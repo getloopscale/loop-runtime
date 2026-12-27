@@ -20,7 +20,7 @@ GRouteAfterTable GMinAfterRoute GDropAfterRoute GNoHttpScaledObject GWakeFirst G
 GAdmissionAnswer GAdmissionShape GTombstone""".split()
 SAFETY = """TypeOK NoForeignMutation NoResurrection NoStaleMutation NoFalseDeletion RetirementIsMonotonic
 NoLiveChildDeleted SingleScaleChain InterceptorRoutesItsHosts ScaleCapacity ScaleTransitionSafe StablePathAvailable NoTrafficCut
-WeightsFollowCertification CompensationRestoresContent ActiveContentKept KnownIsTheTerminal NoAbandonedActivation ConfirmedServesItsOwn CertifiedIsConfirmable HeldIsNeverConfirmed""".split()
+WeightsFollowCertification CompensationRestoresContent ActiveContentKept KnownIsTheTerminal NoAbandonedActivation ConfirmedServesItsOwn StableRouteServesActivated CertifiedIsConfirmable HeldIsNeverConfirmed""".split()
 ACTION = "NoLateEffect NoLateDependent ExactSafeStepRecovery NoAdvanceBeforeRecert CertifiedIsCurrent PauseKept PauseRequestKept PauseAfterPromotion ActivationSound HeldStaysReported NoConfirmWhileHeld".split()
 
 SCEN = {
