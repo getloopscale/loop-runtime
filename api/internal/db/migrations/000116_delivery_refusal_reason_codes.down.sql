@@ -24,6 +24,7 @@ SET search_path = pg_catalog, pg_temp
 AS $$
     SELECT CASE p_transition
         WHEN 'pending' THEN p_reason_code = ''
+        WHEN 'starting' THEN p_reason_code = ''
         WHEN 'in_flight' THEN p_reason_code = ''
         WHEN 'succeeded' THEN p_reason_code = ''
         WHEN 'failed' THEN p_reason_code IN ('SYNC_TIMEOUT',

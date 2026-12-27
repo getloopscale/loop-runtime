@@ -6,7 +6,8 @@
 -- DELIVERY_OPERATION_CONFLICT (the operation already asked for another release). The build
 -- fails with them at the refusal. events.FailureReason is one closed set for every terminal
 -- failure event, so the failed transition takes them too
--- (TestDeliveryReasonCodesMatchTheSchema). The set only widens: no recorded row changes.
+-- (TestDeliveryReasonCodesMatchTheSchema). The set only widens: no recorded row changes, and
+-- the starting state of a change of configuration keeps the empty code.
 
 BEGIN;
 
@@ -17,6 +18,7 @@ SET search_path = pg_catalog, pg_temp
 AS $$
     SELECT CASE p_transition
         WHEN 'pending' THEN p_reason_code = ''
+        WHEN 'starting' THEN p_reason_code = ''
         WHEN 'in_flight' THEN p_reason_code = ''
         WHEN 'succeeded' THEN p_reason_code = ''
         WHEN 'failed' THEN p_reason_code IN ('SYNC_TIMEOUT',
