@@ -4,7 +4,9 @@
 package releaseapply
 
 import (
+	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
 	"github.com/getloopscale/loop-runtime/operators/internal/health"
+	"github.com/getloopscale/loop-runtime/operators/internal/roots"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 )
@@ -37,3 +39,9 @@ const (
 	HealthRetry   = healthRetry
 	HealthRecheck = healthRecheck
 )
+
+// Serve sets what the routers must serve for c's routes to be proven (Component.serve).
+func (c *Component) Serve(namespace string, snap celldelivery.Snapshot, objects []celldelivery.SnapshotObject, p celldelivery.Placement,
+	rec roots.Record, routeRoots []string) error {
+	return c.serve(namespace, snap, objects, p, rec, routeRoots)
+}

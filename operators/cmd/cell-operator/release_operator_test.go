@@ -23,6 +23,7 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 	"github.com/getloopscale/loop-runtime/operators/internal/celltest"
 	"github.com/getloopscale/loop-runtime/operators/internal/releaseapply"
+	"github.com/getloopscale/loop-runtime/operators/internal/routes"
 )
 
 func TestLoadConfigReadsTheReleaseOperatorsSettings(t *testing.T) {
@@ -118,6 +119,7 @@ func TestEachLeaderOfTheReleaseOperatorRaisesTheGeneration(t *testing.T) {
 	cfg := config{
 		controller: ControllerReleaseOperator, platformNamespace: celltest.PlatformNamespace, startupNS: []string{"cert-manager"},
 		requestTimeout: 10 * time.Second, healthProbeAddr: "0", metricsAddr: "0",
+		routerNamespace: "traefik", routerSelector: "app.kubernetes.io/name=traefik", routerPort: "8443", routeProbeAnswers: 3,
 	}
 	// lead runs one replica's manager as the binary builds it, as the operator's
 	// ServiceAccount, until its reconciler is registered, and stops it.
@@ -153,6 +155,15 @@ func TestEachLeaderOfTheReleaseOperatorRaisesTheGeneration(t *testing.T) {
 		cancel()
 		if err := <-done; err != nil {
 			t.Fatalf("%s: the manager stopped with %v", what, err)
+		}
+		// The leader proves the routes of its servers through the routers the flags name.
+		prover, ok := applier.Routes.(releaseapply.RouterProver)
+		if !ok {
+			t.Fatalf("%s: the release operator proves no route: Routes is %T", what, applier.Routes)
+		}
+		if p, ok := prover.Routers.(routes.Prober); !ok || p.Namespace != cfg.routerNamespace || p.Selector != cfg.routerSelector ||
+			p.Port != cfg.routerPort || p.Consecutive != cfg.routeProbeAnswers || p.Kube == nil || p.Config == nil {
+			t.Fatalf("%s: the route probe %+v, want the routers of the flags", what, prover.Routers)
 		}
 		return applier.Generation
 	}

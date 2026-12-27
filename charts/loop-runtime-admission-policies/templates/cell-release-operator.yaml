@@ -67,6 +67,9 @@ spec:
             # The barrier server's list (cell-barrier.yaml): no record opens for a namespace
             # the cleanup admission is not sent CREATEs in.
             - --startup-namespaces=cert-manager,cosign-system
+            # The routers the route probe asks (B27), where rbac-cell-delivery.yaml grants the
+            # operator its port forwards.
+            - --router-namespace={{ .Values.cellDelivery.routerNamespace }}
             - --health-probe-bind-address=:8081
           ports:
             - name: health

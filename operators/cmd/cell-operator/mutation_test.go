@@ -19,6 +19,9 @@ const (
 // to the server, broken, makes its own test fail (#1296).
 func TestMutationsAreCaught(t *testing.T) {
 	mutationtest.Run(t, []mutationtest.Mutant{
+		{Name: "the release operator proves no route", Edits: []mutationtest.Edit{{File: "release_operator.go",
+			From: "Generation: generation, Routes: l.routes,", To: "Generation: generation,"}},
+			CaughtBy: []string{"TestEachLeaderOfTheReleaseOperatorRaisesTheGeneration"}, Cause: "the release operator proves no route"},
 		{Name: "a leader keeps the generation of the one before it", Edits: []mutationtest.Edit{{File: "release_operator.go",
 			From: "\tgeneration, err := barrier.Generations{Client: l.client, Namespace: l.namespace}.Next(ctx)\n",
 			To:   "\tgeneration, err := int64(1), error(nil)\n\t_ = barrier.Generations{}\n"}},

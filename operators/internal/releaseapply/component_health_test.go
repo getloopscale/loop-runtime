@@ -78,6 +78,13 @@ func componentSnapshot(t *testing.T, namespace string, server bool) []byte {
 				"spec": map[string]any{"selector": labels, "ports": []any{map[string]any{
 					"name": "http", "port": int64(80), "targetPort": int64(8080), "protocol": "TCP"}}},
 			}},
+			// The workload's revision Middleware: the cell sets the revision its instance was
+			// created for, which every answer through the routes carries.
+			celldelivery.SnapshotObject{Root: "app-workload", Manifest: map[string]any{
+				"apiVersion": "traefik.io/v1alpha1", "kind": "Middleware",
+				"metadata": map[string]any{"name": "app-revision", "namespace": namespace},
+				"spec":     map[string]any{"headers": map[string]any{"customResponseHeaders": map[string]any{celldelivery.RevisionHeader: ""}}},
+			}},
 			// A Middleware of the routes, which sends requests nowhere.
 			celldelivery.SnapshotObject{Root: "app-routes", Manifest: map[string]any{
 				"apiVersion": "traefik.io/v1alpha1", "kind": "Middleware",
@@ -89,8 +96,9 @@ func componentSnapshot(t *testing.T, namespace string, server bool) []byte {
 				"metadata": map[string]any{"name": "app", "namespace": namespace},
 				"spec": map[string]any{"entryPoints": []any{"websecure"}, "routes": []any{map[string]any{
 					"kind": "Rule", "match": "Host(`app.apps.example.com`)", "priority": int64(10),
-					"middlewares": []any{map[string]any{"name": "app-body-limit", "namespace": namespace}},
-					"services":    []any{map[string]any{"name": "app", "port": int64(80)}},
+					"middlewares": []any{map[string]any{"name": "app-body-limit", "namespace": namespace},
+						map[string]any{"name": "app-revision", "namespace": namespace}},
+					"services": []any{map[string]any{"name": "app", "port": int64(80)}},
 				}}},
 			}})
 	} else {
