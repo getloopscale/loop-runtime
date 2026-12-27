@@ -242,6 +242,56 @@ func TestClustersOverviewFiltersEveryQueryByCluster(t *testing.T) {
 	}
 }
 
+// A tenant's namespaces are loop-runtime-<tenant>-<project>-<environment>, composed by
+// pkg/naming, so Tenant Health once matched none of them with namespace=~"$tenant.*" and
+// listed its tenants from loop_runtime_cell_tenant_count, which has only cell_id (#1429).
+// The pod panels now select the tenant's pods by their runtime.getloopscale.com/tenant label
+// through the series the metrics store records (tenant-app-recording-rules.yml), and the
+// variable lists the tenant label of the deploy counter.
+func TestTenantHealthSelectsTenantPodsByLabelNotNamespaceName(t *testing.T) {
+	dashboard := readDashboard(t, "tenant-health.json")
+	exprs := dashboardExprs(dashboard.Panels)
+	for title, list := range exprs {
+		for _, expr := range list {
+			if strings.Contains(expr, `namespace=~"$tenant`) {
+				t.Errorf("panel %q matches tenant namespaces by name: %s", title, expr)
+			}
+		}
+	}
+	for title, series := range map[string]string{
+		"App Pods Running": `loop_runtime_app:kube_pod_status_ready:sum{tenant_id="$tenant"}`,
+		"Bad Pods":         `loop_runtime_pod:kube_pod_labels:max{tenant_id="$tenant"}`,
+	} {
+		list := exprs[title]
+		if len(list) == 0 {
+			t.Errorf("tenant-health.json has no panel %q", title)
+			continue
+		}
+		for _, expr := range list {
+			if !strings.Contains(expr, series) {
+				t.Errorf("panel %q does not select the tenant's pods by label through %s: %s", title, series, expr)
+			}
+		}
+	}
+	found := false
+	for _, variable := range dashboard.Templating.List {
+		if variable.Name != "tenant" {
+			continue
+		}
+		found = true
+		query := variable.Definition
+		if q, ok := variable.Query.(map[string]any); ok {
+			query, _ = q["query"].(string)
+		}
+		if strings.ReplaceAll(query, " ", "") != "label_values(loop_runtime_deploys_total,tenant)" {
+			t.Errorf("tenant variable query is %q, want label_values(loop_runtime_deploys_total, tenant)", query)
+		}
+	}
+	if !found {
+		t.Fatal("tenant-health.json declares no tenant variable")
+	}
+}
+
 // System Home must only select scrape jobs the helmfile Prometheus or the staging metrics
 // store declare. Its API, Gitea and Argo Workflows tiles once selected jobs that only the
 // local k3d stack had, and its ArgoCD tile looked for the controller outside the argocd

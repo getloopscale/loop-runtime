@@ -30,6 +30,8 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 const (
@@ -39,6 +41,15 @@ const (
 	// lookup is empty — see finding-2026-05-24).
 	cell2PGPass = "loop-runtime-dev-password"
 )
+
+// tenantNamespacesArgs is the kubectl command that lists, on the cluster of kubeContext, every
+// namespace of the tenant: the operators put the tenant ID under naming.LabelTenant on each
+// one. A tenant namespace is composed by pkg/naming from tenant, project and environment, so
+// a name rebuilt here would match none of them (#1429).
+func tenantNamespacesArgs(kubeContext, tenantID string) []string {
+	return []string{"--context", kubeContext, "--request-timeout=10s",
+		"get", "ns", "-l", naming.LabelTenant + "=" + tenantID, "-o", "name"}
+}
 
 // kmgmt runs kubectl against the mgmt cluster and returns trimmed stdout.
 func kmgmt(args ...string) (string, error) {
@@ -165,9 +176,11 @@ var _ = Describe("Parity: Cell-2 Activation", Ordered, Label("parity"), func() {
 		if tenant == "" {
 			Skip("no cell-1 tenant pinned yet — isolation check N/A (runs after first pin)")
 		}
-		ns := tenant + "-production"
-		onCell1 := exec.Command("kubectl", "--context", cell1Ctx, "get", "ns", ns).Run() == nil
-		Expect(onCell1).To(BeFalse(), "tenant %s pinned to cell-1 but ns %s also on cell-0 (isolation breach)", tenant, ns)
+		// stdout only: with no match kubectl writes "No resources found" to stderr.
+		out, err := exec.Command("kubectl", tenantNamespacesArgs(cell1Ctx, tenant)...).Output()
+		Expect(err).NotTo(HaveOccurred(), "list tenant %s namespaces on cell-0", tenant)
+		onCell0 := strings.TrimSpace(string(out))
+		Expect(onCell0).To(BeEmpty(), "tenant %s pinned to cell-1 but its namespaces are also on cell-0 (isolation breach):\n%s", tenant, onCell0)
 	})
 
 	It("C11: admin-pin authz invariant (go test TestAdminPinCell_AuthzInvariantC11)", func() {

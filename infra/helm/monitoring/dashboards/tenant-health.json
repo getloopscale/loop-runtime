@@ -163,7 +163,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "App pod replicas per environment.",
+      "description": "Ready pods of the tenant's apps per environment (pods with the runtime.getloopscale.com/tenant label).",
       "fieldConfig": {
         "defaults": {
           "unit": "none"
@@ -189,7 +189,7 @@
       "type": "stat",
       "targets": [
         {
-          "expr": "sum by (environment) (kube_deployment_status_replicas_available{namespace=~\"$tenant.*\"})",
+          "expr": "sum by (environment) (loop_runtime_app:kube_pod_status_ready:sum{tenant_id=\"$tenant\"})",
           "legendFormat": "{{environment}}",
           "refId": "A"
         }
@@ -238,7 +238,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Pods in CrashLoopBackOff/ImagePullBackOff in tenant namespaces (alert if > 0).",
+      "description": "Pods of the tenant's apps in CrashLoopBackOff/ImagePullBackOff, chosen by their runtime.getloopscale.com/tenant label (alert if > 0).",
       "fieldConfig": {
         "defaults": {
           "thresholds": {
@@ -277,7 +277,7 @@
       "type": "stat",
       "targets": [
         {
-          "expr": "sum(kube_pod_container_status_waiting_reason{reason=~\"CrashLoopBackOff|ImagePullBackOff\", namespace=~\"$tenant.*\"}) or vector(0)",
+          "expr": "sum(max by (cluster, namespace, pod) (kube_pod_container_status_waiting_reason{reason=~\"CrashLoopBackOff|ImagePullBackOff\"}) * on (cluster, namespace, pod) group_left () loop_runtime_pod:kube_pod_labels:max{tenant_id=\"$tenant\"}) or vector(0)",
           "refId": "A"
         }
       ]
@@ -402,12 +402,12 @@
           "type": "prometheus",
           "uid": "${DS_PROMETHEUS}"
         },
-        "definition": "label_values(loop_runtime_cell_tenant_count, tenant)",
+        "definition": "label_values(loop_runtime_deploys_total, tenant)",
         "label": "Tenant",
         "name": "tenant",
         "options": [],
         "query": {
-          "query": "label_values(loop_runtime_cell_tenant_count, tenant)",
+          "query": "label_values(loop_runtime_deploys_total, tenant)",
           "refId": "PrometheusVariableQueryEditor-VariableQuery"
         },
         "refresh": 1,
