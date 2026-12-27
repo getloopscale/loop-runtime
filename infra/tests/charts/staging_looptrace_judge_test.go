@@ -16,7 +16,7 @@ func renderStagingLooptrace(t *testing.T) string {
 		"infra/helm/data-plane-service", stagingOutputs...)
 }
 
-func TestStaging_LooptraceJudgeCallsOpenAIWithACheapModel(t *testing.T) {
+func TestStaging_LooptraceJudgeCallsOpenAIWithGpt6Luna(t *testing.T) {
 	deployment := renderedObject(t, renderStagingLooptrace(t), "Deployment", "looptrace")
 	if deployment == nil {
 		t.Fatal("the looptrace release renders no Deployment")
@@ -37,8 +37,8 @@ func TestStaging_LooptraceJudgeCallsOpenAIWithACheapModel(t *testing.T) {
 	if got := values["LOOPTRACE_JUDGE_BASE_URL"]; got != "https://api.openai.com/v1" {
 		t.Errorf("LOOPTRACE_JUDGE_BASE_URL = %v, want https://api.openai.com/v1", got)
 	}
-	if got := values["LOOPTRACE_JUDGE_MODEL"]; got != "gpt-4o-mini" {
-		t.Errorf("LOOPTRACE_JUDGE_MODEL = %v, want gpt-4o-mini", got)
+	if got := values["LOOPTRACE_JUDGE_MODEL"]; got != "gpt-6-luna" {
+		t.Errorf("LOOPTRACE_JUDGE_MODEL = %v, want gpt-6-luna (#1611)", got)
 	}
 	if got := secretKeys["LOOPTRACE_JUDGE_API_KEY"]; got != "openai-api-key" {
 		t.Errorf("LOOPTRACE_JUDGE_API_KEY comes from key %v of the Secret, want openai-api-key", got)
