@@ -430,3 +430,44 @@ func TestSnapshotHangsTheSharedInterceptorServiceFromOneRoutesUnit(t *testing.T)
 		t.Fatalf("the interceptor's Service hangs from %v, want once from %s", roots, want)
 	}
 }
+
+// A custom domain long enough to be cut still renders a snapshot in which every IngressRoute
+// the cell names per root, the canary's weighted copy of the domain route included, leaves
+// room for the cell's 9-character suffix: at most 54 characters (#1709).
+func TestSnapshotLongCustomDomainFitsThePerRootLimit(t *testing.T) {
+	domains := map[string]string{
+		"52": strings.Repeat("a", 40) + ".example.com",
+		"70": strings.Repeat("b", 58) + ".example.com",
+	}
+	for _, modality := range []string{"direct-manual", "canary-autoscaled"} {
+		for length, domain := range domains {
+			t.Run(modality+"/"+length, func(t *testing.T) {
+				in := snapshotInputs()[modality]
+				in.Apps = slices.Clone(in.Apps)
+				in.Apps[0].CustomDomains = []CustomDomainInput{{Domain: domain, ID: "d1"}}
+				raw, err := RenderSnapshot(in)
+				if err != nil {
+					t.Fatalf("RenderSnapshot with a %s-character domain: %v", length, err)
+				}
+				route, _ := domainResourceNames(domain)
+				found := map[string]bool{}
+				for _, o := range decodeSnapshot(t, raw).Objects {
+					if o.Manifest["kind"] != "IngressRoute" {
+						continue
+					}
+					name := o.Manifest["metadata"].(map[string]any)["name"].(string)
+					found[name] = true
+					if len(name) > 54 {
+						t.Errorf("IngressRoute %s has %d characters; the cell names it per root, which leaves at most 54", name, len(name))
+					}
+				}
+				if !found[route] {
+					t.Errorf("the snapshot has no domain IngressRoute %s", route)
+				}
+				if strings.HasPrefix(modality, "canary") && !found[route+"-canary"] {
+					t.Errorf("the snapshot has no weighted copy %s-canary of the domain route", route)
+				}
+			})
+		}
+	}
+}

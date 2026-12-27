@@ -4,6 +4,7 @@
 package manifests
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -897,6 +898,48 @@ func TestDomainResourceNames_Short(t *testing.T) {
 	}
 }
 
+// A domain's IngressRoute is named per root by the cell (a 9-character suffix) and copied
+// by a canary as <route>-canary, so its name has at most 63-9-7 = 47 characters. The
+// Certificate, which the cell does not name per root, keeps its name (#1709).
+func TestDomainResourceNames_FitsThePerRootLimit(t *testing.T) {
+	d52 := strings.Repeat("a", 40) + ".example.com"
+	d70 := strings.Repeat("b", 58) + ".example.com"
+	cases := []struct {
+		domain   string
+		wantCert string
+	}{
+		{d52, "tls-cd-" + strings.Repeat("a", 40) + "-example-com"},
+		{d70, "tls-" + ("cd-" + strings.Repeat("b", 58))[:50] + "-" + fmt.Sprintf("%x", hashDomain(d70))[:8]},
+	}
+	for _, tc := range cases {
+		ingress, cert := domainResourceNames(tc.domain)
+		if len(ingress) > 47 {
+			t.Errorf("domainResourceNames(%q) ingress %q has %d characters, want at most 47", tc.domain, ingress, len(ingress))
+		}
+		if len(ingress+"-canary") > 54 {
+			t.Errorf("the canary copy of %q has more than 54 characters", ingress)
+		}
+		if !strings.HasPrefix(ingress, "cd-") {
+			t.Errorf("ingress %q must start with cd-", ingress)
+		}
+		if want := ("cd-" + strings.ReplaceAll(tc.domain, ".", "-"))[:38] + "-" + fmt.Sprintf("%x", hashDomain(tc.domain))[:8]; ingress != want {
+			t.Errorf("domainResourceNames(%q) ingress = %q, want %q", tc.domain, ingress, want)
+		}
+		if cert != tc.wantCert {
+			t.Errorf("domainResourceNames(%q) cert = %q, want the unchanged %q", tc.domain, cert, tc.wantCert)
+		}
+		if len(cert) > 63 {
+			t.Errorf("cert %q has %d characters, want at most 63", cert, len(cert))
+		}
+	}
+
+	// A domain whose route fits keeps its name: cd- plus 44 characters is 47.
+	d44 := strings.Repeat("c", 32) + ".example.com"
+	if ingress, cert := domainResourceNames(d44); ingress != "cd-"+strings.Repeat("c", 32)+"-example-com" || cert != "tls-"+ingress {
+		t.Errorf("domainResourceNames(%q) = %q, %q, want the unhashed name", d44, ingress, cert)
+	}
+}
+
 func TestDomainResourceNames_LongDomain_FitsIn63Chars(t *testing.T) {
 	// CODE-005 fix: both names must be ≤ 63 characters
 	longDomain := "very-long-subdomain-name.with-many-parts.that-exceeds-the-limit.mycompany.com"
@@ -922,5 +965,14 @@ func TestDomainResourceNames_CollisionSafety(t *testing.T) {
 
 	if ingress1 == ingress2 {
 		t.Errorf("collision: %q and %q both produce %q", d1, d2, ingress1)
+	}
+
+	// Under the 47-character bound the hash takes over after 38 characters.
+	d3 := strings.Repeat("a", 40) + ".example.com"
+	d4 := strings.Repeat("a", 40) + ".example.org"
+	ingress3, _ := domainResourceNames(d3)
+	ingress4, _ := domainResourceNames(d4)
+	if ingress3 == ingress4 {
+		t.Errorf("collision: %q and %q both produce %q", d3, d4, ingress3)
 	}
 }
