@@ -546,10 +546,14 @@ func (r *EnvironmentReconciler) deleteNamespace(ctx context.Context, env *loopru
 // SetupEnvironmentControllerWithFactory registers the EnvironmentController.
 // factory is required: it is the only way this controller reaches a runtime
 // cluster. A single-cell deployment passes a factory whose default client is
-// that cluster.
-func SetupEnvironmentControllerWithFactory(mgr ctrl.Manager, factory cellrouting.RuntimeClientFactory) error {
+// that cluster. writers is required too: it reaches a cell that delivers by
+// operator as its registry writer.
+func SetupEnvironmentControllerWithFactory(mgr ctrl.Manager, factory cellrouting.RuntimeClientFactory, writers cellrouting.RegistryWriterFactory) error {
 	if factory == nil {
 		return fmt.Errorf("environment controller: a runtime client factory is required")
+	}
+	if writers == nil {
+		return fmt.Errorf("environment controller: a registry writer factory is required")
 	}
 	ingressNS := os.Getenv("INGRESS_NAMESPACE")
 	egress, err := tenantpolicy.ParseEgressPolicy(os.Getenv("TENANT_DATABASE_EGRESS_CIDRS"), os.Getenv("TENANT_DATABASE_INTERNAL_CIDRS"))
@@ -568,6 +572,7 @@ func SetupEnvironmentControllerWithFactory(mgr ctrl.Manager, factory cellrouting
 		Complete(&EnvironmentReconciler{
 			Client:           mgr.GetClient(),
 			RuntimeFactory:   factory,
+			RegistryWriters:  writers,
 			Scheme:           mgr.GetScheme(),
 			IngressNamespace: ingressNS,
 			Egress:           egress,

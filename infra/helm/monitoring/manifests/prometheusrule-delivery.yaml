@@ -31,3 +31,25 @@ spec:
             summary: "Namespace {{ $labels.namespace }} of a deleted environment is still held"
             description: "Namespace {{ $labels.namespace }} on {{ $labels.cluster }} has been terminating for 15 minutes. The cell operator releases it only after the environment is drained and a listing finds nothing left."
             runbook: "Check that the cell operator runs. Read the environment's barrier record (ConfigMap barrier-<environment> in loop-runtime-system) for pending writes, and list what is left in the namespace. Never remove the finalizer barrier.runtime.getloopscale.com/absence by hand: that ends the environment without proof."
+        # The token of a cell's registry writer lives 24 hours and the tenant operator renews it
+        # at half its life (CellAwareRegistryWriterFactory), so a token below a quarter of its
+        # life means renewals stopped: without a valid token the cell gets no new delivery
+        # namespace and no registration.
+        - alert: LoopRuntimeRegistryWriterTokenExpiring
+          expr: |
+            min by (cell) (loop_runtime_registry_writer_token_expiry_timestamp_seconds) - time() < 6 * 3600
+          labels:
+            severity: warning
+          annotations:
+            summary: "The registry writer token of {{ $labels.cell }} expires within 6 hours"
+            description: "The token the tenant operator holds for the registry writer of {{ $labels.cell }} has less than a quarter of its 24 hours left, so its renewal at half its life did not happen."
+            runbook: "Read the tenant operator's log for 'renew the registry writer token'. If the token has expired, run the post-core phase of bootstrap-aws-clusters.sh, which issues a new one. To revoke a leaked token, recreate the cell's loop-runtime-cell-registry-writer ServiceAccount, then run the same phase."
+        - alert: LoopRuntimeRegistryWriterTokenRenewalFailing
+          expr: |
+            sum by (cell) (increase(loop_runtime_registry_writer_token_renewal_failures_total[30m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "Renewals of the registry writer token of {{ $labels.cell }} fail"
+            description: "The tenant operator failed to renew or store the registry writer token of {{ $labels.cell }} in the last 30 minutes. The held token stays in use until it expires."
+            runbook: "Read the tenant operator's log for 'renew the registry writer token' and 'write the renewed registry writer token'. A refusal by the cell means its Role loop-runtime-cell-registry-writer-token is missing; a refused write means the operator's values miss the cell in registryWriter.cells."

@@ -1,0 +1,47 @@
+# Cases for `promtool test rules`, run by TestRewrittenWarningsFireUnderPromtool: the
+# registry writer token alerts fire when a token nears its expiry and when renewals fail.
+rule_files:
+  - rules/delivery.yml
+evaluation_interval: 1m
+tests:
+  # A token that expires at 100000s: silent with more than 6 hours left, firing below.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_registry_writer_token_expiry_timestamp_seconds{cell="cell-1",pod="tenant-operator-0"}'
+        values: '100000x1500'
+    alert_rule_test:
+      - eval_time: 1000m
+        alertname: LoopRuntimeRegistryWriterTokenExpiring
+        exp_alerts: []
+      - eval_time: 1320m
+        alertname: LoopRuntimeRegistryWriterTokenExpiring
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              cell: "cell-1"
+            exp_annotations:
+              summary: "The registry writer token of cell-1 expires within 6 hours"
+              description: "The token the tenant operator holds for the registry writer of cell-1 has less than a quarter of its 24 hours left, so its renewal at half its life did not happen."
+              runbook: "Read the tenant operator's log for 'renew the registry writer token'. If the token has expired, run the post-core phase of bootstrap-aws-clusters.sh, which issues a new one. To revoke a leaked token, recreate the cell's loop-runtime-cell-registry-writer ServiceAccount, then run the same phase."
+  # Renewals that fail at 10m: firing while the failure is within 30 minutes, silent after.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_registry_writer_token_renewal_failures_total{cell="cell-1",pod="tenant-operator-0"}'
+        values: '0x10 1x60'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoopRuntimeRegistryWriterTokenRenewalFailing
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LoopRuntimeRegistryWriterTokenRenewalFailing
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              cell: "cell-1"
+            exp_annotations:
+              summary: "Renewals of the registry writer token of cell-1 fail"
+              description: "The tenant operator failed to renew or store the registry writer token of cell-1 in the last 30 minutes. The held token stays in use until it expires."
+              runbook: "Read the tenant operator's log for 'renew the registry writer token' and 'write the renewed registry writer token'. A refusal by the cell means its Role loop-runtime-cell-registry-writer-token is missing; a refused write means the operator's values miss the cell in registryWriter.cells."
+      - eval_time: 60m
+        alertname: LoopRuntimeRegistryWriterTokenRenewalFailing
+        exp_alerts: []

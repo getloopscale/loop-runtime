@@ -96,6 +96,12 @@ serviceAccount:
 rbac:
   create: true
 
+# The cells that deliver by operator. The operator renews the token of each one's registry
+# writer and writes it back to the Secret <cell>-registry-writer-kubeconfig, which
+# bootstrap-aws-clusters.sh creates; the operator may update those Secrets and no other.
+registryWriter:
+  cells: []
+
 startupProbe:
   enabled: true
   path: /healthz
