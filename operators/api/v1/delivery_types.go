@@ -509,6 +509,30 @@ type EnvironmentReleaseStatus struct {
 	// writes it.
 	// +optional
 	CandidateOutcome *CandidateOutcome `json:"candidateOutcome,omitempty"`
+	// ConfirmedRevision is the revision the environment's roots record holds confirmed,
+	// absent before the first confirmation. It and CandidateRevision restate that record (the ConfigMap barrier-<environment UID>), and never name a revision
+	// before the record does. The pass that confirms or gives up the candidate writes them
+	// right after the record, and a pass that finds them behind the record writes them before
+	// anything else, so no effect a confirmation allowed goes out while they still name the
+	// confirmed revision as the candidate. A read of the release that names revision R as the
+	// candidate, with an older one confirmed, follows no effect the confirmation of R allowed.
+	// The pass that prepares a candidate writes its objects before the status names it, and
+	// names it at its end.
+	//
+	// They are projections: they count toward no status schema version, so this release
+	// writes them while it writes schema 1 (EnvironmentReleaseStatusWritableSchemaVersion).
+	// An operator that does not know them drops them on its next status write and loses
+	// nothing, since the record holds them; the next operator that knows them writes them
+	// again before any effect.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	ConfirmedRevision int64 `json:"confirmedRevision,omitempty"`
+	// CandidateRevision is the revision the environment's roots record holds as its
+	// candidate, absent when it holds none. The operator writes it as it writes
+	// ConfirmedRevision, in the same status write.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	CandidateRevision int64 `json:"candidateRevision,omitempty"`
 }
 
 // CandidateOutcome is the terminal outcome of the operation of one revision of the

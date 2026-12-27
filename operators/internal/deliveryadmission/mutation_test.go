@@ -88,6 +88,12 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: releasePolicyTemplate, From: `- expression: "request.userInfo.username != '{{ $agent }}' || !variables.otherStatusChanged"`, To: `- expression: "true"`}},
 			CaughtBy: []string{"TestDeliveryIdentitiesHoldOnlyTheirAuthority"},
 			Cause:    "agent writes another status field with the outcome"},
+		{Name: "the agent writes the revisions the operator restates", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: ` ||
+         object.?status.?confirmedRevision != oldObject.?status.?confirmedRevision ||
+         object.?status.?candidateRevision != oldObject.?status.?candidateRevision)`, To: `)`}},
+			CaughtBy: []string{"TestDeliveryIdentitiesHoldOnlyTheirAuthority"},
+			Cause:    "the operator restates from its record"},
 		{Name: "the agent may not record an outcome", Edits: []mutationtest.Edit{
 			{File: deliveryRBACTemplate, From: `    resources: ["environmentreleases/status"]
     verbs: ["patch"]`, To: `    resources: ["environmentreleases/finalizers"]

@@ -334,7 +334,7 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the reconciler leaves a status held by an attempt", Edits: []mutationtest.Edit{
 		{File: "reconciler.go", From: "if barrier.HeldByAttempts(release, \"status\") {", To: "if false && barrier.HeldByAttempts(release, \"status\") {"}},
 		CaughtBy: []string{"TestTheReconcilerHandsBackAStatusLeftWithAnAttempt"},
-		Cause:    "entries of attempts left on the status after the reconciler's passes"},
+		Cause:    "before it handed the status back"},
 	{Name: "the reconciler's intent goes around the barrier", Edits: []mutationtest.Edit{
 		{File: "reconciler.go", From: "r.Effects.RecordStatus(ctx, release, d.Status)", To: "RecordStatus(ctx, r.Client, release, d.Status)"}},
 		CaughtBy: []string{"TestTheReconcilersStatusWritesGoThroughTheBarrier"},
@@ -679,7 +679,7 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the effects never end what an earlier pass left open", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\topen, err := a.openAttempts(ctx, release, env, w)\n\tif err != nil {\n\t\treturn reconcile.Result{}, err", To: "\topen, err := []barrier.OpenAttempt(nil), error(nil)\n\t_ = a.openAttempts\n\tif err != nil {\n\t\treturn reconcile.Result{}, err"}},
 		CaughtBy: []string{"TestRootStoredWithoutItsUIDIsAdopted"},
-		Cause:    "attempts left open"},
+		Cause:    "left open by the pass before"},
 	{Name: "a root's UID that never reached the record is ignored", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tif err := a.Roots.Ready(ctx, env, name, want.UID); err != nil {\n\t\treturn nil, err\n\t}\n\treturn want, nil", To: "\t_ = a.Roots.Ready(ctx, env, name, want.UID)\n\treturn want, nil"}},
 		CaughtBy: []string{"TestNoObjectIsSentBeforeItsRootIsOnRecord"},
@@ -847,8 +847,29 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "out.Revision == revision && out.Outcome != loopruntimev1.CandidateSucceeded {", To: "out.Revision == revision && false {"}},
 		CaughtBy: []string{"TestARevisionEndedBeforeItWasPreparedIsNeverPrepared"}, Cause: "RevisionEnded"},
 	{Name: "a settled candidate waits for a resync", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\t\treturn reconcile.Result{RequeueAfter: nextStep}, true, nil\n\t}\n\t// The agent records", To: "\t\treturn reconcile.Result{}, true, nil\n\t}\n\t// The agent records"}},
+		{File: "effects.go", From: "\treturn reconcile.Result{RequeueAfter: nextStep}, true, nil\n}\n\n// ended is", To: "\treturn reconcile.Result{}, true, nil\n}\n\n// ended is"}},
 		CaughtBy: []string{"TestASettledCandidateQueuesItsReleaseAgain"}, Cause: "asked for no other pass"},
+	{Name: "the record's revisions are never written on the status", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tst := *release.Status.DeepCopy()\n\tst.ConfirmedRevision, st.CandidateRevision = rec.Confirmed, rec.Candidate\n", To: "\tst := *release.Status.DeepCopy()\n\t_ = rec\n"}},
+		CaughtBy: []string{"TestTheStatusRestatesTheRevisionsOfTheRecord"}, Cause: "want the record's"},
+	{Name: "the status names the confirmation before the record holds it", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\tif out.Outcome == loopruntimev1.CandidateSucceeded {\n\t\t\terr = a.Roots.Confirm(", To: "\t\tif out.Outcome == loopruntimev1.CandidateSucceeded {\n\t\t\tearly := rec\n\t\t\tearly.Confirmed, early.Candidate = candidate, 0\n\t\t\tif _, _, err := a.publishRevisions(ctx, release, early); err != nil {\n\t\t\t\treturn reconcile.Result{}, true, err\n\t\t\t}\n\t\t\terr = a.Roots.Confirm("}},
+		CaughtBy: []string{"TestTheStatusNeverNamesARevisionTheRecordDoesNotHold"}, Cause: "after the record refused the confirmation"},
+	{Name: "a status behind the record is left behind", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif restatesRecord(release, rec) != nil {", To: "\tif false && restatesRecord(release, rec) != nil {"}},
+		CaughtBy: []string{"TestAStatusBehindTheRecordHoldsEveryEffect"}, Cause: "before the status"},
+	{Name: "the pass that prepares a candidate leaves it off the status", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\trestated, err := a.restate(ctx, release, &st)\n", To: "\trestated, err := false, error(nil)\n\t_ = a.restate\n"}},
+		CaughtBy: []string{"TestTheStatusRestatesTheRevisionsOfTheRecord"}, Cause: "revision 1 prepared"},
+	{Name: "a pass with no component to certify leaves the prepared candidate off the status", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\t\treturn a.restateAfter(ctx, release)\n", To: "\t\treturn reconcile.Result{}, nil\n"}},
+		CaughtBy: []string{"TestTheStatusRestatesTheRevisionsOfTheRecord"}, Cause: "revision 1 prepared"},
+	{Name: "a stall leaves the prepared candidate off the status", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tchanged, err := a.restate(ctx, release, &st)\n\tif err != nil {\n\t\treturn reconcile.Result{}, err\n\t}\n\tchanged = setCondition(", To: "\tchanged := false\n\tchanged = setCondition("}},
+		CaughtBy: []string{"TestAStallAfterThePreparationNamesTheCandidate"}, Cause: "after the stall"},
+	{Name: "the record's revisions count toward the status schema", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\tprojected := withoutProjections(st)\n", To: "\tprojected := map[string]any{}\n"}},
+		CaughtBy: []string{"TestTheRecordsRevisionsCountTowardNoSchema"}, Cause: "under schema 1"},
 	{Name: "the operator shares the agent's outcome", Edits: []mutationtest.Edit{
 		{File: "reconciler.go", From: "	status.CandidateOutcome = nil\n", To: "\n"}},
 		CaughtBy: []string{"TestTheOperatorNeverWritesTheAgentsOutcome"}, Cause: "manages candidateOutcome"},
