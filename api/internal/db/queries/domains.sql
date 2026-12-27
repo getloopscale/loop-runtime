@@ -104,6 +104,18 @@ WHERE tenant_id = $1 AND project_name = $2 AND app_name = $3 AND environment = $
   AND status IN ('active', 'provisioning')
 ORDER BY domain;
 
+-- name: ListActiveCustomDomainsByEnvironment :many
+-- Every custom domain of an environment, active or being provisioned, whatever app it is
+-- routed to: the list a domain change of an environment delivered by operator carries.
+SELECT id, tenant_id, project_name, app_name, environment, domain, status,
+       verification_token, verified_at, tls_status, tls_expires_at,
+       failure_reason, last_cname_check, cname_consecutive_failures, created_at, updated_at,
+       cf_zone_id, cf_zone_status, cf_nameservers, dns_records_imported
+FROM custom_domains
+WHERE tenant_id = $1 AND project_name = $2 AND environment = $3
+  AND status IN ('active', 'provisioning')
+ORDER BY domain;
+
 -- =========================================================================
 -- SINGLE-DOMAIN MUTATIONS (keyed by globally-unique domain)
 -- =========================================================================

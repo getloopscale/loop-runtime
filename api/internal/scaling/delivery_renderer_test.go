@@ -375,3 +375,73 @@ func TestADeployRendersOnlyTheDomainsOfTheAppsItsReleaseHas(t *testing.T) {
 		t.Errorf("IngressRoutes for web.example.com = %v, want none: the release has no app web", routes)
 	}
 }
+
+// A domain change leaves out an active domain of an app the release lacks: a release after
+// the domain dropped its app, and the domain keeps its place in the list for a release that
+// brings the app back.
+func TestADomainChangeLeavesOutAnActiveDomainOfAnAppTheReleaseLacks(t *testing.T) {
+	// Arrange
+	renderer := shopRenderer(storeDomains{"web": {{ID: "d-1", Domain: "web.example.com", AppName: "web", Status: "active"}}})
+	in := ports.DeliveryRenderInput{
+		TenantID: "tn-1", OperationKind: ports.DeliveryOperationDomain, ReleaseID: "rel-1",
+		Configurations: []ports.DeliveryConfigurationChange{domainChange(t, "op-1",
+			ports.DomainEntry{App: "api", Host: "shop.example.com", CertificateSource: ports.DomainCertificateCertManager},
+			ports.DomainEntry{App: "web", Host: "web.example.com", CertificateSource: ports.DomainCertificateCertManager})},
+	}
+
+	// Act
+	snapshot, err := renderer.Render(context.Background(), in)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("Render = %v, want a snapshot", err)
+	}
+	entries := snapshotEntries(t, snapshot)
+	if routes := objectsFor(entries, "IngressRoute", "shop.example.com"); len(routes) != 1 {
+		t.Errorf("IngressRoutes for shop.example.com = %v, want one", routes)
+	}
+	if routes := objectsFor(entries, "IngressRoute", "web.example.com"); len(routes) != 0 {
+		t.Errorf("IngressRoutes for web.example.com = %v, want none: the release has no app web", routes)
+	}
+}
+
+// A domain change refuses a domain still being provisioned for an app the release lacks: it
+// would never be routed, and only an active domain is left out.
+func TestADomainChangeRefusesAProvisioningDomainOfAnAppTheReleaseLacks(t *testing.T) {
+	// Arrange
+	renderer := shopRenderer(storeDomains{"web": {{ID: "d-1", Domain: "web.example.com", AppName: "web", Status: "provisioning"}}})
+	in := ports.DeliveryRenderInput{
+		TenantID: "tn-1", OperationKind: ports.DeliveryOperationDomain, ReleaseID: "rel-1",
+		Configurations: []ports.DeliveryConfigurationChange{domainChange(t, "op-1",
+			ports.DomainEntry{App: "web", Host: "web.example.com", CertificateSource: ports.DomainCertificateCertManager})},
+	}
+
+	// Act
+	_, err := renderer.Render(context.Background(), in)
+
+	// Assert
+	if !errors.Is(err, ports.ErrDeliveryDomainAppNotInRelease) || !errors.Is(err, ports.ErrDeliveryRenderRefused) {
+		t.Fatalf("Render = %v, want ErrDeliveryDomainAppNotInRelease, a refusal", err)
+	}
+}
+
+// A domain change whose entry of an app the release lacks cannot be checked against the store
+// is not refused: the store did not answer, and the render is tried again.
+func TestADomainChangeIsNotRefusedWhenTheStoreCannotSayADomainIsActive(t *testing.T) {
+	// Arrange
+	renderer := shopRenderer(storeDomains{})
+	renderer.Scaler.Domains = unreadableDomains{}
+	in := ports.DeliveryRenderInput{
+		TenantID: "tn-1", OperationKind: ports.DeliveryOperationDomain, ReleaseID: "rel-1",
+		Configurations: []ports.DeliveryConfigurationChange{domainChange(t, "op-1",
+			ports.DomainEntry{App: "web", Host: "web.example.com", CertificateSource: ports.DomainCertificateCertManager})},
+	}
+
+	// Act
+	_, err := renderer.Render(context.Background(), in)
+
+	// Assert
+	if err == nil || errors.Is(err, ports.ErrDeliveryRenderRefused) || errors.Is(err, ports.ErrDeliveryDomainAppNotInRelease) {
+		t.Fatalf("Render = %v, want an error that is not a refusal", err)
+	}
+}

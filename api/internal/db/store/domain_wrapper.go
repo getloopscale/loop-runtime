@@ -435,6 +435,22 @@ func (s *PostgresDomainStore) ListActiveByApp(ctx context.Context, tenantID, pro
 	return results, nil
 }
 
+// ListActiveByEnvironment returns every custom domain of the environment that is active or
+// being provisioned, whatever app it is routed to.
+func (s *PostgresDomainStore) ListActiveByEnvironment(ctx context.Context, tenantID, project, env string) ([]ports.CustomDomain, error) {
+	rows, err := generated.New().ListActiveCustomDomainsByEnvironment(ctx, s.bridge(), generated.ListActiveCustomDomainsByEnvironmentParams{
+		TenantID: tenantID, ProjectName: project, Environment: env,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("domain store: list active by environment: %w", err)
+	}
+	results := make([]ports.CustomDomain, 0, len(rows))
+	for _, r := range rows {
+		results = append(results, *customDomainFromActiveByApp(generated.ListActiveCustomDomainsByAppRow(r)))
+	}
+	return results, nil
+}
+
 // ListActiveHosts returns every active custom domain with its tenant. It spans
 // tenants, so the store must be on a cross-tenant pool.
 func (s *PostgresDomainStore) ListActiveHosts(ctx context.Context) ([]ports.DomainHost, error) {

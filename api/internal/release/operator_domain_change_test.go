@@ -85,8 +85,12 @@ func (w *domainChangeWorld) GetBuildApps(_ context.Context, buildID string) ([]d
 	return w.apps[buildID], nil
 }
 
-func (w *domainChangeWorld) ListActiveByApp(_ context.Context, _, _, app, _ string) ([]ports.CustomDomain, error) {
-	return w.domains[app], nil
+func (w *domainChangeWorld) ListActiveByEnvironment(context.Context, string, string, string) ([]ports.CustomDomain, error) {
+	var all []ports.CustomDomain
+	for _, listed := range w.domains {
+		all = append(all, listed...)
+	}
+	return all, nil
 }
 
 // shopWithDomains serves release rel-1 of build-1, with the apps web and api, and lists the
@@ -413,5 +417,28 @@ func TestAFailedRemovalIsAskedForAgainAfterAWhile(t *testing.T) {
 	}
 	if !after.Asked || after.OperationID == first.OperationID {
 		t.Errorf("after the retry = %+v, want another change asked for", after)
+	}
+}
+
+// The list is every domain of the environment, whatever apps the release the change renders
+// with has: a domain of an app a deploy in flight dropped keeps its place, so the change does
+// not take its route away on the release that still serves it (formal/delivery/DomainRoutes.tla,
+// ActiveKeepsItsRoute).
+func TestADomainChangeCarriesTheDomainsOfAppsTheReleaseLacks(t *testing.T) {
+	// Arrange
+	kept := domainOf("d-1", "admin", "admin.example.com", false)
+	adding := domainOf("d-2", "web", "shop.example.com", false)
+	w, change := shopWithDomains(map[string][]ports.CustomDomain{"admin": {kept}, "web": {adding}})
+
+	// Act
+	_, err := change.Request(context.Background(), adding, ports.DomainChangeAdd)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("Request = %v, want the change asked for", err)
+	}
+	want := `{"domains":[{"app":"admin","host":"admin.example.com","certificate_source":"cert_manager"},{"app":"web","host":"shop.example.com","certificate_source":"cert_manager"}]}`
+	if got := string(w.requests[0].Configuration); got != want {
+		t.Errorf("configuration = %s, want %s", got, want)
 	}
 }

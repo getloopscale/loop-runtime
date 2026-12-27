@@ -48,13 +48,16 @@ type DomainHealthStore interface {
 //
 // MEET-2026-04-05-033: Background health checker.
 type DomainHealthChecker struct {
-	store       DomainHealthStore
-	cnameTarget string // e.g., "cname.dev.getloopscale.com"
-	graceDays   int    // CNAME failure grace period (default: 14)
-	staleDays   int    // pending cleanup threshold (default: 7)
-	logger      *slog.Logger
-	interval    time.Duration
-	cellID      string // roadmap 03: cell scope for FindPendingForAutoVerify
+	// deliveryChanges asks, for a domain of an environment registered for delivery that
+	// fails, the change without it; nil when nothing is delivered by operator.
+	deliveryChanges ports.DeliveryDomainChanges
+	store           DomainHealthStore
+	cnameTarget     string // e.g., "cname.dev.getloopscale.com"
+	graceDays       int    // CNAME failure grace period (default: 14)
+	staleDays       int    // pending cleanup threshold (default: 7)
+	logger          *slog.Logger
+	interval        time.Duration
+	cellID          string // roadmap 03: cell scope for FindPendingForAutoVerify
 	// deployedApps is nil where the checker has no release data; the check for
 	// a removed app is skipped then.
 	deployedApps DeployedAppsReader
@@ -220,6 +223,7 @@ func (h *DomainHealthChecker) failDomainsOfRemovedApps(ctx context.Context) {
 		}
 		h.logger.Warn("domain health: domain failed, its app is no longer deployed",
 			"domain", d.Domain, "app", d.AppName, "environment", d.Environment)
+		leaveDomainList(ctx, h.deliveryChanges, d, h.logger)
 	}
 }
 
@@ -366,6 +370,13 @@ func (h *DomainHealthChecker) cleanupStalePending(ctx context.Context) {
 	}
 }
 
+// WithDeliveryDomainChanges asks for the domain change without a domain the checker fails,
+// when its environment is registered for delivery.
+func (h *DomainHealthChecker) WithDeliveryDomainChanges(c ports.DeliveryDomainChanges) *DomainHealthChecker {
+	h.deliveryChanges = c
+	return h
+}
+
 // checkProvisioningTimeout transitions domains stuck in "provisioning" > 1 hour to "failed".
 // F-006: MEET-034 action #4 — prevents permanent stuck state.
 func (h *DomainHealthChecker) checkProvisioningTimeout(ctx context.Context) {
@@ -391,6 +402,7 @@ func (h *DomainHealthChecker) checkProvisioningTimeout(ctx context.Context) {
 		} else {
 			metrics.DomainProvisioningTimeouts.Inc()
 			h.logger.Warn("domain health: domain provisioning timed out", "domain", d.Domain)
+			leaveDomainList(ctx, h.deliveryChanges, d, h.logger)
 		}
 	}
 }

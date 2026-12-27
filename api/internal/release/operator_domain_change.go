@@ -66,10 +66,10 @@ type DomainChangeBuilds interface {
 	GetBuildApps(ctx context.Context, buildID string) ([]db.BuildAppSpec, error)
 }
 
-// DomainChangeDomains lists the custom domains of an app the renderer routes: active or
-// being provisioned.
+// DomainChangeDomains lists the custom domains of an environment, active or being
+// provisioned, whatever app each is routed to.
 type DomainChangeDomains interface {
-	ListActiveByApp(ctx context.Context, tenantID, project, app, env string) ([]ports.CustomDomain, error)
+	ListActiveByEnvironment(ctx context.Context, tenantID, project, env string) ([]ports.CustomDomain, error)
 }
 
 // DomainChangeDeps holds the dependencies of OperatorDomainChange.
@@ -191,8 +191,8 @@ func (c *OperatorDomainChange) now() time.Time {
 	return time.Now()
 }
 
-// list is the canonical configuration of the change: the domains of every app of the release
-// the change renders with, d added or taken out.
+// list is the canonical configuration of the change: every domain of the environment, d
+// added or taken out. A domain added is checked against the release the change renders with.
 func (c *OperatorDomainChange) list(ctx context.Context, what, environmentUID string, d ports.CustomDomain, step ports.DomainChangeStep) ([]byte, error) {
 	releaseID, err := c.deps.Outbox.ChangeRelease(ctx, c.deps.Reader, d.TenantID, environmentUID)
 	if err != nil {
@@ -215,22 +215,24 @@ func (c *OperatorDomainChange) list(ctx context.Context, what, environmentUID st
 	if step == ports.DomainChangeAdd && !slices.ContainsFunc(apps, func(a db.BuildAppSpec) bool { return a.Name == d.AppName }) {
 		return nil, fmt.Errorf("%s: release %s has no app %q: %w", what, release.ID, d.AppName, ports.ErrDeliveryDomainAppNotInRelease)
 	}
+	// The list is the environment's, whatever apps this release has: a domain of an app it
+	// lacks is left out by the render when it is active, and an active domain left out of the
+	// list here would lose its route on the release that serves it
+	// (formal/delivery/DomainRoutes.tla, ActiveKeepsItsRoute).
+	domains, err := c.deps.Domains.ListActiveByEnvironment(ctx, d.TenantID, d.ProjectName, d.Environment)
+	if err != nil {
+		return nil, fmt.Errorf("%s: list the domains of the environment: %w", what, err)
+	}
 	entries := []ports.DomainEntry{}
 	listed := false
-	for _, app := range apps {
-		domains, err := c.deps.Domains.ListActiveByApp(ctx, d.TenantID, d.ProjectName, app.Name, d.Environment)
-		if err != nil {
-			return nil, fmt.Errorf("%s: list the domains of app %s: %w", what, app.Name, err)
-		}
-		for _, x := range domains {
-			if x.Domain == d.Domain {
-				if step == ports.DomainChangeRemove {
-					continue
-				}
-				listed = true
+	for _, x := range domains {
+		if x.Domain == d.Domain {
+			if step == ports.DomainChangeRemove {
+				continue
 			}
-			entries = append(entries, domainEntry(app.Name, x))
+			listed = true
 		}
+		entries = append(entries, domainEntry(x.AppName, x))
 	}
 	if step == ports.DomainChangeAdd && !listed {
 		entries = append(entries, domainEntry(d.AppName, d))

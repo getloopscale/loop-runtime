@@ -29,6 +29,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/middleware/policy"
 	"github.com/getloopscale/loop-runtime/api/internal/orchestrationbreaker"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
+	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/projects"
 	"github.com/getloopscale/loop-runtime/api/internal/registrycleanup"
 	"github.com/getloopscale/loop-runtime/api/internal/release"
@@ -319,16 +320,25 @@ func newDomainProvisioner(cfg config.Config, d Deps, logger *slog.Logger) *domai
 	}
 	// The domains of an environment registered for delivery go to its cell's operator as
 	// domain changes, which the delivery-decision loop renders.
-	if d.DeliveryHosts != nil && d.WorkerPool != nil && d.WorkerPool.Pool != nil {
-		outbox := &store.PostgresDeliveryOutbox{DB: d.WorkerPool, RendersStartingOperations: true,
-			RenderedConfigurationKinds: scaling.RenderedConfigurationKinds}
-		p.WithDeliveryDomainChanges(release.NewOperatorDomainChange(release.DomainChangeDeps{
-			Reader: d.WorkerPool, Outbox: outbox,
-			Requests: &release.LockedRequests{Pool: d.WorkerPool.Pool, Outbox: outbox},
-			Hosts:    d.DeliveryHosts, Releases: d.ReleaseStore, Builds: d.BuildStore, Domains: d.DomainStore,
-		}))
+	if changes := deliveryDomainChanges(d); changes != nil {
+		p.WithDeliveryDomainChanges(changes)
 	}
 	return p
+}
+
+// deliveryDomainChanges asks for the domain changes of the environments registered for
+// delivery, on the background pool; nil when nothing is delivered by operator.
+func deliveryDomainChanges(d Deps) ports.DeliveryDomainChanges {
+	if d.DeliveryHosts == nil || d.WorkerPool == nil || d.WorkerPool.Pool == nil {
+		return nil
+	}
+	outbox := &store.PostgresDeliveryOutbox{DB: d.WorkerPool, RendersStartingOperations: true,
+		RenderedConfigurationKinds: scaling.RenderedConfigurationKinds}
+	return release.NewOperatorDomainChange(release.DomainChangeDeps{
+		Reader: d.WorkerPool, Outbox: outbox,
+		Requests: &release.LockedRequests{Pool: d.WorkerPool.Pool, Outbox: outbox},
+		Hosts:    d.DeliveryHosts, Releases: d.ReleaseStore, Builds: d.BuildStore, Domains: d.DomainStore,
+	})
 }
 
 // newDeliveryRenderer renders the starting delivery operations as a scale renders a release
@@ -361,6 +371,10 @@ func newDomainHealthChecker(cfg config.Config, d Deps, logger *slog.Logger) *dom
 	})
 	checker.WithDeployedApps(domains.ReleaseDeployedApps{Releases: d.ReleaseStore, Builds: d.BuildStore})
 	checker.WithCertificates(domains.EdgeCertificateProber{})
+	// A domain the checker fails leaves the list of its environment's domain changes.
+	if changes := deliveryDomainChanges(d); changes != nil {
+		checker.WithDeliveryDomainChanges(changes)
+	}
 	return checker
 }
 

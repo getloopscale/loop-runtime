@@ -72,10 +72,19 @@ func (r *DeliveryRenderer) Render(ctx context.Context, in ports.DeliveryRenderIn
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	if domains != nil {
-		// A domain change was checked against the release it renders; a deploy, rollback or
-		// promote brings a release of its own, which may lack an app the list routes to.
+		// A deploy, rollback or promote brings a release of its own, which may lack an app
+		// the list routes to: the domain is left out, as the GitOps path leaves it out. A
+		// domain change leaves out only a domain that is active, whose app a release after it
+		// dropped; a domain it adds to an app the release lacks would never be routed, so the
+		// change is refused (formal/delivery/DomainRoutes.tla).
 		releaseKind := !ports.DeliveryConfigurationKinds[in.OperationKind]
-		if err := routeDomains(input.Apps, domains.Domains, releaseKind); err != nil {
+		leftOut := func(app, host string) (bool, error) {
+			if releaseKind {
+				return true, nil
+			}
+			return r.active(ctx, release, app, host)
+		}
+		if err := routeDomains(input.Apps, domains.Domains, leftOut); err != nil {
 			return nil, fmt.Errorf("%s: release %s: %w", what, release.ID, err)
 		}
 	}
@@ -105,9 +114,9 @@ func carriedDomains(changes []ports.DeliveryConfigurationChange) (*ports.DomainC
 }
 
 // routeDomains gives each app the custom domains the list routes to it. A domain of an app
-// the release does not have is ErrDeliveryDomainAppNotInRelease, or, with skipMissingApps,
-// left out as the GitOps path leaves it out.
-func routeDomains(apps []manifests.AppManifestInput, entries []ports.DomainEntry, skipMissingApps bool) error {
+// the release does not have is left out when leftOut says so, and is
+// ErrDeliveryDomainAppNotInRelease otherwise.
+func routeDomains(apps []manifests.AppManifestInput, entries []ports.DomainEntry, leftOut func(app, host string) (bool, error)) error {
 	byApp := make(map[string][]manifests.CustomDomainInput, len(apps))
 	for _, e := range entries {
 		byApp[e.App] = append(byApp[e.App], manifests.CustomDomainInput{
@@ -119,13 +128,37 @@ func routeDomains(apps []manifests.AppManifestInput, entries []ports.DomainEntry
 		apps[i].CustomDomains = byApp[apps[i].Name]
 		delete(byApp, apps[i].Name)
 	}
-	for app, domains := range byApp {
-		if skipMissingApps {
-			break
+	missing := make([]string, 0, len(byApp))
+	for app := range byApp {
+		missing = append(missing, app)
+	}
+	slices.Sort(missing)
+	for _, app := range missing {
+		for _, d := range byApp[app] {
+			out, err := leftOut(app, d.Domain)
+			if err != nil {
+				return err
+			}
+			if !out {
+				return fmt.Errorf("%w: %s routes to app %q", ports.ErrDeliveryDomainAppNotInRelease, d.Domain, app)
+			}
 		}
-		return fmt.Errorf("%w: %s routes to app %q", ports.ErrDeliveryDomainAppNotInRelease, domains[0].Domain, app)
 	}
 	return nil
+}
+
+// active reports whether host is an active custom domain of app in release's environment.
+func (r *DeliveryRenderer) active(ctx context.Context, release *db.Release, app, host string) (bool, error) {
+	if r.Scaler.Domains == nil {
+		return false, nil
+	}
+	listed, err := r.Scaler.Domains.ListActiveByApp(ctx, release.TenantID, release.ProjectID, app, release.Environment)
+	if err != nil {
+		return false, fmt.Errorf("read the custom domains of app %s: %w", app, err)
+	}
+	return slices.ContainsFunc(listed, func(d ports.CustomDomain) bool {
+		return d.Domain == host && d.Status == string(statemachine.DomainActive)
+	}), nil
 }
 
 // activeDomains lists the active custom domains of an app, out of what the store lists.

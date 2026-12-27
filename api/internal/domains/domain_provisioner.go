@@ -229,6 +229,25 @@ func (p *DomainProvisioner) failProvisioning(ctx context.Context, d ports.Custom
 	}
 	if err := p.store.UpdateFailure(ctx, d.Domain, failed, reason); err != nil {
 		log.Error("domain provisioner: failed to record failure", "error", err)
+		return
+	}
+	leaveDomainList(ctx, p.deliveryChanges, d, log)
+}
+
+// leaveDomainList asks, for a domain that failed in an environment registered for delivery,
+// the domain change without it. The failed change stays the environment's list otherwise,
+// and the next deploy routes the failed domain again (formal/delivery/DomainRoutes.tla,
+// FailedNotWanted). A change that cannot be asked for now is logged: the next domain change
+// of the environment leaves the domain out too, since a failed domain is never listed.
+func leaveDomainList(ctx context.Context, changes ports.DeliveryDomainChanges, d ports.CustomDomain, log *slog.Logger) {
+	if changes == nil {
+		return
+	}
+	_, err := changes.Request(ctx, d, ports.DomainChangeRemove)
+	switch {
+	case err == nil, errors.Is(err, ports.ErrDeliveryEnvironmentNotFound), errors.Is(err, ports.ErrDeliveryNoReleaseToRender):
+	default:
+		log.Warn("domain: the domain change without a failed domain was not asked for", "domain", d.Domain, "error", err)
 	}
 }
 

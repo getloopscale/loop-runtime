@@ -938,6 +938,89 @@ func (q *Queries) ListActiveCustomDomainsByApp(ctx context.Context, db DBTX, arg
 	return items, nil
 }
 
+const listActiveCustomDomainsByEnvironment = `-- name: ListActiveCustomDomainsByEnvironment :many
+SELECT id, tenant_id, project_name, app_name, environment, domain, status,
+       verification_token, verified_at, tls_status, tls_expires_at,
+       failure_reason, last_cname_check, cname_consecutive_failures, created_at, updated_at,
+       cf_zone_id, cf_zone_status, cf_nameservers, dns_records_imported
+FROM custom_domains
+WHERE tenant_id = $1 AND project_name = $2 AND environment = $3
+  AND status IN ('active', 'provisioning')
+ORDER BY domain
+`
+
+type ListActiveCustomDomainsByEnvironmentParams struct {
+	TenantID    string `json:"tenant_id"`
+	ProjectName string `json:"project_name"`
+	Environment string `json:"environment"`
+}
+
+type ListActiveCustomDomainsByEnvironmentRow struct {
+	ID                       string             `json:"id"`
+	TenantID                 string             `json:"tenant_id"`
+	ProjectName              string             `json:"project_name"`
+	AppName                  string             `json:"app_name"`
+	Environment              string             `json:"environment"`
+	Domain                   string             `json:"domain"`
+	Status                   string             `json:"status"`
+	VerificationToken        string             `json:"verification_token"`
+	VerifiedAt               pgtype.Timestamptz `json:"verified_at"`
+	TlsStatus                *string            `json:"tls_status"`
+	TlsExpiresAt             pgtype.Timestamptz `json:"tls_expires_at"`
+	FailureReason            *string            `json:"failure_reason"`
+	LastCnameCheck           pgtype.Timestamptz `json:"last_cname_check"`
+	CnameConsecutiveFailures int32              `json:"cname_consecutive_failures"`
+	CreatedAt                pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt                pgtype.Timestamptz `json:"updated_at"`
+	CfZoneID                 *string            `json:"cf_zone_id"`
+	CfZoneStatus             *string            `json:"cf_zone_status"`
+	CfNameservers            []string           `json:"cf_nameservers"`
+	DnsRecordsImported       bool               `json:"dns_records_imported"`
+}
+
+// Every custom domain of an environment, active or being provisioned, whatever app it is
+// routed to: the list a domain change of an environment delivered by operator carries.
+func (q *Queries) ListActiveCustomDomainsByEnvironment(ctx context.Context, db DBTX, arg ListActiveCustomDomainsByEnvironmentParams) ([]ListActiveCustomDomainsByEnvironmentRow, error) {
+	rows, err := db.Query(ctx, listActiveCustomDomainsByEnvironment, arg.TenantID, arg.ProjectName, arg.Environment)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActiveCustomDomainsByEnvironmentRow
+	for rows.Next() {
+		var i ListActiveCustomDomainsByEnvironmentRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.ProjectName,
+			&i.AppName,
+			&i.Environment,
+			&i.Domain,
+			&i.Status,
+			&i.VerificationToken,
+			&i.VerifiedAt,
+			&i.TlsStatus,
+			&i.TlsExpiresAt,
+			&i.FailureReason,
+			&i.LastCnameCheck,
+			&i.CnameConsecutiveFailures,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CfZoneID,
+			&i.CfZoneStatus,
+			&i.CfNameservers,
+			&i.DnsRecordsImported,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCustomDomainsByTenant = `-- name: ListCustomDomainsByTenant :many
 SELECT id, tenant_id, project_name, app_name, environment, domain, status,
        verification_token, verified_at, tls_status, tls_expires_at,
