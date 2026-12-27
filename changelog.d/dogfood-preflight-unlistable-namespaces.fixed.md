@@ -1,0 +1,1 @@
+The dogfood preflight records T0.10 as failed when the workload cluster cannot list namespaces, and T0.1 as failed when a context answers but cannot list pods, then prints its full report and exits 1, instead of stopping at that check with no report. (#1723)

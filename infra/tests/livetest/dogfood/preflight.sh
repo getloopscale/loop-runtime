@@ -123,8 +123,12 @@ check_cluster_health() {
   fi
 
   # Total pods sanity
-  local total
-  total=$(kubectl --context "$ctx" get pods -A --no-headers 2>/dev/null | wc -l)
+  local pods total
+  if ! pods=$(kubectl --context "$ctx" get pods -A --no-headers 2>/dev/null); then
+    record "$id" "FAIL" "could not list pods in $ctx"
+    return
+  fi
+  total=$(grep -c . <<<"$pods" || true)
   record "$id" "PASS" "$total pods, all Running/Succeeded (excluding kube-system + loop-runtime-test-* terminating)"
 }
 
@@ -476,8 +480,14 @@ check_eso_cluster_secret_store() {
 # Fix: scripts/cleanup-terminating-namespaces.sh (idempotent, allowlist-gated).
 check_no_terminating_namespaces() {
   local id="T0.10"
-  local count
-  count=$(kubectl --context "$WORKLOAD_CTX" get ns --no-headers 2>/dev/null | awk '$2=="Terminating"' | wc -l | tr -d '[:space:]')
+  local namespaces count
+  # Capture the listing first: under set -e a failed kubectl inside the pipeline
+  # assignment would end the script before the report is printed (#1723).
+  if ! namespaces=$(kubectl --context "$WORKLOAD_CTX" get ns --no-headers 2>/dev/null); then
+    record "$id" "FAIL" "could not list namespaces on the workload cluster"
+    return
+  fi
+  count=$(awk '$2=="Terminating"' <<<"$namespaces" | wc -l | tr -d '[:space:]')
   if [[ "$count" -gt 0 ]]; then
     record "$id" "FAIL" "$count namespaces stuck in Terminating on workload cluster. Run: bash infra/scripts/local/recover-mgmt-degraded.sh"
     return
