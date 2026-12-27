@@ -277,7 +277,8 @@
       "type": "stat",
       "targets": [
         {
-          "expr": "sum(max by (cluster, namespace, pod) (kube_pod_container_status_waiting_reason{reason=~\"CrashLoopBackOff|ImagePullBackOff\"}) * on (cluster, namespace, pod) group_left () loop_runtime_pod:kube_pod_labels:max{tenant_id=\"$tenant\"}) or vector(0)",
+          "expr": "label_replace(sum by (cluster) (max by (cluster, namespace, pod) (kube_pod_container_status_waiting_reason{reason=~\"CrashLoopBackOff|ImagePullBackOff\"}) * on (cluster, namespace, pod) group_left () loop_runtime_pod:kube_pod_labels:max{tenant_id=\"$tenant\"}), \"cluster\", \"core\", \"cluster\", \"\") or on () vector(0)",
+          "legendFormat": "{{cluster}}",
           "refId": "A"
         }
       ]
