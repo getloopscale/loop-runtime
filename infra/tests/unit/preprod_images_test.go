@@ -225,6 +225,9 @@ func TestPreprodImagesHoldAPullRequestToThePinsItMoves(t *testing.T) {
 	if out, _, err := checkPreprodImages(t, builds, "loopruntime-api"); err != nil {
 		t.Errorf("the pull request did not move the api pin, so a newer build of it is not its concern: %v\n%s", err, out)
 	}
+	if out, _, err := checkPreprodImages(t, "loopruntime-api:develop-aaaaaaa", "loopruntime-api"); err == nil || !strings.Contains(out, "loopruntime-api:develop-0123456") {
+		t.Errorf("err = %v; a pin the pull request did not move must still exist:\n%s", err, out)
+	}
 
 	if err := os.WriteFile(base, []byte("platformImages:\n  tags:\n    loopruntime-api: \""+olderCommit+"\"\n"), 0o644); err != nil {
 		t.Fatal(err)
