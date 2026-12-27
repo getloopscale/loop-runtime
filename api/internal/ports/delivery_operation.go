@@ -187,3 +187,12 @@ type DeliveryRenderer interface {
 
 // ErrDeliveryRenderRefused marks a render that no later attempt can make.
 var ErrDeliveryRenderRefused = errors.New("the operation cannot be rendered")
+
+// EndedDeliveryRollback is a rollback through the outbox whose record closed with its
+// operation's end (migration 000123), claimed once to be counted.
+type EndedDeliveryRollback struct {
+	TenantID    string
+	Environment string
+	// Succeeded is whether the record closed SUCCEEDED: the target is ACTIVE.
+	Succeeded bool
+}

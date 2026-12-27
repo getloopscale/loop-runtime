@@ -86,3 +86,10 @@ FROM delivery_render_operation(@environment_uid::uuid, @operation_id::uuid, @cha
 -- (MANIFEST_RENDER_FAILED). Raises LD001, LD006, LD007 or LD020.
 SELECT f.outcome::text AS outcome, COALESCE(f.event_id, 0)::bigint AS event_id
 FROM delivery_fail_render(@environment_uid::uuid, @operation_id::uuid, @changes::jsonb, @reason::text) AS f(outcome, event_id);
+
+-- tenantpredicate:exempt
+-- name: ClaimEndedDeliveryRollbacks :many
+-- Worker pool, across tenants: at most @batch rollbacks through the outbox whose record closed
+-- and that no claim took yet, marked counted (migration 000123). The rollback counter's pass.
+SELECT c.tenant_id::text AS tenant_id, c.environment::text AS environment, c.status::text AS status
+FROM delivery_claim_ended_rollbacks(@batch::int) AS c;

@@ -222,3 +222,28 @@ func (o *PostgresDeliveryOutbox) FailOnProgressDeadline(ctx context.Context, env
 	}
 	return decisionOf(what, row.Outcome, pgtypeUUIDToString(row.OperationID), row.Revision, row.Reason)
 }
+
+// ClaimEndedRollbacks marks, across tenants, at most limit rollbacks through the outbox whose
+// record closed and that no claim took yet as counted, and returns them (migration 000123).
+func (o *PostgresDeliveryOutbox) ClaimEndedRollbacks(ctx context.Context, limit int) ([]ports.EndedDeliveryRollback, error) {
+	if limit < 1 || limit > 1000 {
+		return nil, fmt.Errorf("delivery outbox: claim ended rollbacks: a limit of %d is not 1 to 1000: %w", limit, ports.ErrDeliveryInvalidRequest)
+	}
+	pool, err := o.ownPool("claim ended rollbacks")
+	if err != nil {
+		return nil, err
+	}
+	rows, err := InDeliveryWorkerTransaction(ctx, pool, func(tx pgx.Tx) ([]generated.ClaimEndedDeliveryRollbacksRow, error) {
+		return generated.New().ClaimEndedDeliveryRollbacks(ctx, tx, int32(limit))
+	})
+	if err != nil {
+		return nil, deliveryError("claim ended rollbacks", err)
+	}
+	out := make([]ports.EndedDeliveryRollback, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, ports.EndedDeliveryRollback{
+			TenantID: r.TenantID, Environment: r.Environment, Succeeded: r.Status == db.RollbackSucceeded,
+		})
+	}
+	return out, nil
+}

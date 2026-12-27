@@ -160,4 +160,37 @@ REVOKE ALL ON FUNCTION delivery_end_rollback(TEXT, UUID, UUID, TEXT, TEXT, TEXT,
     delivery_record_operation_end(TEXT, UUID, UUID, TEXT, TEXT, TEXT, UUID, TEXT)
     FROM PUBLIC;
 
+-- A rollback through the outbox ends here, in the transaction that ends its operation, where
+-- no Go code counts it in loop_runtime_rollbacks_total (a GitOps rollback is counted by the
+-- rollback orchestrator, and its record names no operation). The rollback counter of the
+-- background loops claims each closed record once, setting counted_at, and counts what the
+-- claim returns. SKIP LOCKED keeps two claims at once from returning the same record, and a
+-- claim that waited on a record another claim then committed reads its counted_at again.
+-- A counter that dies between its commit and its count loses that count; none is counted twice.
+ALTER TABLE rollbacks ADD COLUMN counted_at TIMESTAMPTZ;
+CREATE INDEX rollbacks_to_count ON rollbacks (finished_at, id)
+    WHERE operation_id IS NOT NULL AND counted_at IS NULL AND status <> 'IN_PROGRESS';
+
+-- The claim runs as the schema's owner, across tenants, only for the worker's session.
+CREATE POLICY rollbacks_worker_functions ON rollbacks TO CURRENT_USER
+    USING (session_user = 'loop_runtime_worker') WITH CHECK (session_user = 'loop_runtime_worker');
+
+CREATE FUNCTION delivery_claim_ended_rollbacks(p_batch INT)
+RETURNS TABLE (tenant_id TEXT, environment TEXT, status TEXT)
+LANGUAGE sql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+    UPDATE public.rollbacks b SET counted_at = clock_timestamp()
+    WHERE b.id IN (
+        SELECT r.id FROM public.rollbacks r
+        WHERE r.operation_id IS NOT NULL AND r.counted_at IS NULL AND r.status <> 'IN_PROGRESS'
+        ORDER BY r.finished_at, r.id
+        LIMIT p_batch
+        FOR UPDATE SKIP LOCKED)
+    RETURNING b.tenant_id, b.environment, b.status;
+$$;
+
+REVOKE ALL ON FUNCTION delivery_claim_ended_rollbacks(INT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION delivery_claim_ended_rollbacks(INT) TO loop_runtime_worker;
+
 COMMIT;

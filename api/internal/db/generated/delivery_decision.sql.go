@@ -46,6 +46,40 @@ func (q *Queries) CancelDelivery(ctx context.Context, db DBTX, arg CancelDeliver
 	return i, err
 }
 
+const claimEndedDeliveryRollbacks = `-- name: ClaimEndedDeliveryRollbacks :many
+SELECT c.tenant_id::text AS tenant_id, c.environment::text AS environment, c.status::text AS status
+FROM delivery_claim_ended_rollbacks($1::int) AS c
+`
+
+type ClaimEndedDeliveryRollbacksRow struct {
+	TenantID    string `json:"tenant_id"`
+	Environment string `json:"environment"`
+	Status      string `json:"status"`
+}
+
+// tenantpredicate:exempt
+// Worker pool, across tenants: at most @batch rollbacks through the outbox whose record closed
+// and that no claim took yet, marked counted (migration 000123). The rollback counter's pass.
+func (q *Queries) ClaimEndedDeliveryRollbacks(ctx context.Context, db DBTX, batch int32) ([]ClaimEndedDeliveryRollbacksRow, error) {
+	rows, err := db.Query(ctx, claimEndedDeliveryRollbacks, batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ClaimEndedDeliveryRollbacksRow
+	for rows.Next() {
+		var i ClaimEndedDeliveryRollbacksRow
+		if err := rows.Scan(&i.TenantID, &i.Environment, &i.Status); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const decideDelivery = `-- name: DecideDelivery :one
 SELECT d.outcome::text AS outcome, d.operation_id::uuid AS operation_id, d.revision::bigint AS revision,
     d.reason::text AS reason

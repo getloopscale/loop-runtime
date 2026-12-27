@@ -163,6 +163,11 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 		}).Start})
 		loops = append(loops, Loop{"delivery-activation-effects",
 			(&release.DeliveryActivationEffects{Queue: effects, Logger: logger}).Start})
+		// A rollback through the outbox ends in the database, where no Go code counts it
+		// (#1727): the counter counts each one once its record closed.
+		loops = append(loops, Loop{"delivery-rollback-counter", (&deliverydecision.RollbackCounter{
+			Store: &store.PostgresDeliveryOutbox{DB: d.WorkerPool}, Logger: logger,
+		}).Start})
 	}
 	if d.SourceObjects != nil {
 		collector := &sourcearchive.Collector{
