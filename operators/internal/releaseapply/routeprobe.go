@@ -75,9 +75,8 @@ func (a *Applier) retire(ctx context.Context, release *loopruntimev1.Environment
 // operator meets GDrainInstalled of formal/delivery/ApplyDesign.tla for its roots, which
 // roots.Store.Drained does not look into (it reads only roots that are core Services).
 //
-// The pass of the confirmed revision calls it (retire), and so does the step that abandons a
-// candidate, whose roots no revision uses from then on: a stalled generation applies nothing
-// more, so its pass never reaches retire.
+// Only the pass of the confirmed revision calls it (retire). The roots of a candidate the cell
+// gave up wait for that pass: a stalled generation applies nothing more.
 func (a *Applier) retireUnused(ctx context.Context, release *loopruntimev1.EnvironmentRelease, rec roots.Record,
 	served []routes.Served, servedErr error) (reconcile.Result, error) {
 	env := Environment(release)
