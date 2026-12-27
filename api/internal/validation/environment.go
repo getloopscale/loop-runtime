@@ -6,6 +6,8 @@ package validation
 import (
 	"fmt"
 	"regexp"
+
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // rfc1123Label is the Kubernetes name rule: lowercase alphanumerics and
@@ -30,6 +32,20 @@ func IsRFC1123Name(s string) bool {
 func ValidateEnvironmentName(name string) error {
 	if !environmentName.MatchString(name) {
 		return fmt.Errorf("environment name %q must start with a lowercase letter, contain only lowercase letters, digits and hyphens, not end with a hyphen, and be at most 63 characters", name)
+	}
+	return nil
+}
+
+// ValidatePermanentEnvironmentName refuses a name that a pull-request preview
+// deploys as (naming.PreviewEnvName, "preview-pr-{N}"). Applied by every user
+// route that can create an environment (POST /environments, POST /builds, the
+// promote target); previews reach the build orchestrator directly and do not
+// pass through it. A permanent environment with a preview's name would share
+// its Argo CD Application, release rows and hostname
+// (getloopscale/loop-runtime#1423).
+func ValidatePermanentEnvironmentName(name string) error {
+	if naming.IsPRPreviewEnvName(name) {
+		return fmt.Errorf("environment name %q is the name of a pull request preview; previews are created from pull requests, so pick another name", name)
 	}
 	return nil
 }

@@ -858,3 +858,26 @@ func TestEnvs_List_NoFilter_LegacyShapeUnchanged(t *testing.T) {
 		t.Errorf("no-filter must return all 2 envs (legacy shape), got total=%d", resp.Total)
 	}
 }
+
+// #1423: preview-pr-<n> is the identity of a PR preview; creating a permanent
+// environment with it is refused before the environment manager is reached
+// (addErr would otherwise answer a different status).
+func TestEnvs_Create_RefusesPreviewEnvironmentName(t *testing.T) {
+	h := NewEnvironmentHandler(&fakeEnvMgr{addErr: errors.New("must not be called")})
+
+	body := `{"name":"preview-pr-42","project":"shop"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/environments", bytes.NewBufferString(body))
+	req = routestest.WithAuth(req, routestest.DefaultUserContext())
+	w := httptest.NewRecorder()
+
+	h.Create(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("want 400, got %d body=%s", w.Code, w.Body.String())
+	}
+	var resp map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	if code, _ := resp["code"].(string); code != "INVALID_NAME" {
+		t.Fatalf("want code INVALID_NAME, got %q body=%s", code, w.Body.String())
+	}
+}

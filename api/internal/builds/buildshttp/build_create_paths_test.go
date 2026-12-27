@@ -187,3 +187,36 @@ func TestCreate_InvalidHealthcheckIsRefused(t *testing.T) {
 		t.Errorf("the refusal does not name the app: %s", w.Body.String())
 	}
 }
+
+// #1423: a build into preview-pr-<n> (fresh, or a redeploy of a preview
+// build) would create a permanent environment with a PR preview's identity.
+func TestCreate_PreviewEnvironmentNameIsRefusedBeforeTheEnvironmentIsProvisioned(t *testing.T) {
+	t.Run("fresh", func(t *testing.T) {
+		ensurer := &recordingEnsurer{}
+		orch := submittingOrch()
+		h := NewBuildHandler(orch, slog.Default()).WithEnvironmentEnsurer(ensurer)
+		w := postBuild(h, `{"project_id":"shop","environment":"preview-pr-42","apps":[{"name":"web","path":"apps/web"}]}`)
+		if w.Code != http.StatusBadRequest || codeOf(t, w) != "INVALID_ENVIRONMENT" {
+			t.Fatalf("want 400 INVALID_ENVIRONMENT, got %d %s", w.Code, w.Body.String())
+		}
+		if ensurer.calls != 0 || len(orch.submitted) != 0 {
+			t.Fatalf("refused request reached provisioning (ensures=%d submits=%d)", ensurer.calls, len(orch.submitted))
+		}
+	})
+	t.Run("redeploy", func(t *testing.T) {
+		ensurer := &recordingEnsurer{}
+		orch := submittingOrch()
+		orch.redeploySource = &RedeploySource{
+			ProjectID: "shop", Environment: "preview-pr-42", CommitSHA: "abc123",
+			Apps: []AppInput{{Name: "web", Path: "apps/web"}}, SourceDigest: testSourceDigest, SourceSize: 1,
+		}
+		h := NewBuildHandler(orch, slog.Default()).WithEnvironmentEnsurer(ensurer)
+		w := postBuild(h, `{"redeploy_of":"bld-preview"}`)
+		if w.Code != http.StatusBadRequest || codeOf(t, w) != "INVALID_ENVIRONMENT" {
+			t.Fatalf("want 400 INVALID_ENVIRONMENT, got %d %s", w.Code, w.Body.String())
+		}
+		if ensurer.calls != 0 || len(orch.submitted) != 0 {
+			t.Fatalf("refused redeploy reached provisioning (ensures=%d submits=%d)", ensurer.calls, len(orch.submitted))
+		}
+	})
+}

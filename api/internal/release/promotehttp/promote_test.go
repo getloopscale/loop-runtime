@@ -433,3 +433,37 @@ func TestPromote_EnsureEnvironment_Failure_ShortCircuits(t *testing.T) {
 		t.Errorf("promote service ran despite ensure failure — #158 short-circuit missing")
 	}
 }
+
+// #1423: promoting into preview-pr-<n> would create a permanent environment
+// with a PR preview's identity; it is refused before the target is ensured.
+func TestPromote_RefusesPreviewTargetEnvironment(t *testing.T) {
+	projects := &fakePromoteProjectStore{project: &ports.ProjectResult{ID: "p1", Name: "shop"}}
+	svc := &fakePromoteService{result: &PromoteOutput{PromotionID: "should-not-reach"}}
+	ensurer := &fakePromoteEnsurer{}
+	h := NewPromoteHandler(projects, svc, "prod-dev.getloopscale.app").WithEnvironmentEnsurer(ensurer)
+
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/shop/promote", bytes.NewBufferString(body))
+		req = routestest.WithAuth(req, routestest.DefaultUserContext())
+		req = routestest.WithChiParam(req, "name", "shop")
+		w := httptest.NewRecorder()
+		h.Create(w, req)
+		return w
+	}
+
+	w := post(`{"from":"staging","to":"preview-pr-42"}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("want 400, got %d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "pull request preview") {
+		t.Errorf("want the pull request preview message, got %s", w.Body.String())
+	}
+	if len(ensurer.calls) != 0 {
+		t.Fatalf("refused promote ensured the target (%d calls)", len(ensurer.calls))
+	}
+
+	// A preview stays a valid source.
+	if w := post(`{"from":"preview-pr-42","to":"production"}`); w.Code == http.StatusBadRequest {
+		t.Fatalf("from=preview-pr-42 must not be refused, got %d body=%s", w.Code, w.Body.String())
+	}
+}
