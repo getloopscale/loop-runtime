@@ -1,3 +1,4 @@
+{{- /* installs: cell */}}
 {{- if .Values.vaps.cellDelivery }}
 {{- $registry := printf "system:serviceaccount:loop-runtime-system:%s" .Values.cellDelivery.registryWriterServiceAccount }}
 {{- $label := .Values.cellDelivery.namespaceLabel }}

@@ -1,3 +1,4 @@
+{{- /* installs: core */}}
 {{- if .Values.vaps.tenantCrShape }}
 # M14 gap #2 — validate the shape + immutability of runtime.getloopscale.com Tenant CRs at the
 # Kubernetes API-server boundary (plan ADR D1, blueprint Q8).

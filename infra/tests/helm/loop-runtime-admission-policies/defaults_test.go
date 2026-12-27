@@ -4,7 +4,7 @@
 // loop-runtime-admission-policies chart (Plan 2026-05-20 v1.1 T3.1 chart 9/10).
 //
 // The chart emits:
-//   - the ValidatingAdmissionPolicies expectedPoliciesByInstall lists for each install
+//   - the ValidatingAdmissionPolicies each template declares for each install
 //   - one ValidatingAdmissionPolicyBinding per policy
 //   - 1 ClusterImagePolicy (cosign signature gate)
 //   - expectedPRs PrometheusRules
@@ -39,42 +39,13 @@ const (
 	expectedPRs  = 4
 )
 
-// The policies each install receives, by name, and the values file of the chart the
-// install adds to values.yaml. The cells take the chart defaults; core takes the
-// values-mgmt.yaml overlay. The three cell delivery policies (#1066)
-// are on cells only.
-var expectedPoliciesByInstall = map[string]struct {
-	valuesFile string
-	policies   []string
-}{
-	"cell": {"", []string{
-		"loop-runtime-argocd-managed-by",
-		"loop-runtime-cell-operator-cleanup-namespaces",
-		"loop-runtime-cell-operator-holds",
-		"loop-runtime-cell-operator-namespaces",
-		"loop-runtime-cell-operator-writes",
-		"loop-runtime-cell-registry-writes",
-		"loop-runtime-cleanup-namespaces-stay-closed",
-		"loop-runtime-cleanup-namespaces-take-no-objects",
-		"loop-runtime-crd-forward-only-" + releaseName,
-		"loop-runtime-delivery-namespaces",
-		"loop-runtime-delivery-records-deletion",
-		"loop-runtime-disallow-latest-tag",
-		"loop-runtime-environment-registration-restore-generation",
-		"loop-runtime-environment-release",
-		"loop-runtime-no-httpscaledobjects",
-		"loop-runtime-ownership-roots",
-		"loop-runtime-protect-platform-networkpolicies",
-		"loop-runtime-require-image-digest",
-		"loop-runtime-require-image-signature",
-		"loop-runtime-require-resource-limits",
-		"loop-runtime-restrict-image-registries",
-	}},
-	"core": {"values-mgmt.yaml", []string{
-		"loop-runtime-crd-forward-only-" + releaseName,
-		"loop-runtime-protect-platform-deletes",
-		"loop-runtime-tenant-cr-shape",
-	}},
+// The installs of the chart and the values file of the chart each one adds to
+// values.yaml. The cells take the chart defaults; core takes the values-mgmt.yaml
+// overlay. Which policies each install renders is declared by the templates
+// (policies_per_install_test.go).
+var installValues = map[string]string{
+	"cell": "",
+	"core": "values-mgmt.yaml",
 }
 
 // VAP minimal schema — full type is in k8s.io/api/admissionregistration/v1

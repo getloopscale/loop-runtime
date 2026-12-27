@@ -1,3 +1,4 @@
+{{- /* installs: cell */}}
 {{- if .Values.vaps.requireImageSignature }}
 # ValidatingAdmissionPolicy: Require cosign-signed images for tenant workloads.
 # Sprint 6: Supply chain security — only signed images can run in tenant namespaces.

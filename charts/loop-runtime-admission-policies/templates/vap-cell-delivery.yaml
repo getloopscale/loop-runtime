@@ -1,3 +1,4 @@
+{{- /* installs: cell */}}
 {{- if .Values.vaps.cellDelivery }}
 {{- $agent := printf "system:serviceaccount:loop-runtime-system:%s" .Values.cellDelivery.agentServiceAccount }}
 {{- $operator := printf "system:serviceaccount:loop-runtime-system:%s" .Values.cellDelivery.operatorServiceAccount }}

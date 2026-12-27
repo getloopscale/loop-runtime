@@ -1,3 +1,4 @@
+{{- /* installs: cell */}}
 {{- if .Values.vaps.requireImageDigest }}
 # ValidatingAdmissionPolicy: Require image@sha256:<digest> references for
 # platform (control-plane) pods. T2.3 of maturity-3-62-to-4-0-roadmap plan.

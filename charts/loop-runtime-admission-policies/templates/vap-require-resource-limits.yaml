@@ -1,3 +1,4 @@
+{{- /* installs: cell */}}
 {{- if .Values.vaps.requireResourceLimits }}
 # ValidatingAdmissionPolicy: Require resource limits on all tenant containers.
 # Prevents unbounded resource consumption in multi-tenant cluster.
