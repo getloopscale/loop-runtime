@@ -105,13 +105,13 @@ func TestLoopEdgeReadsTheRoutesStoreAsItsOwnRole(t *testing.T) {
 		"name: EDGE_RESOLVER_METRICS_LISTEN",
 		`value: ":9182"`,
 		"containerPort: 9182",
-		"name: resolver-metrics",
+		"name: resolver-metric",
 	)
 	resolver := deployment[strings.Index(deployment, "- name: edge-resolver"):]
 	wantAll(t, "the resolver container", resolver,
 		"readinessProbe:",
 		"path: /healthz",
-		"port: resolver-metrics",
+		"port: resolver-metric",
 		"readOnlyRootFilesystem: true",
 	)
 	if strings.Contains(resolver, "livenessProbe:") {
