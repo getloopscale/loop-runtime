@@ -506,14 +506,35 @@ func TestRootStoredWithoutItsUIDIsAdopted(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var f *effectsFixture
-			var created atomic.Bool
-			f = effectsFor(t, faults{lose: func(req *http.Request) bool { return lost(f, req, &created) }})
+			var created, watching atomic.Bool
+			// The attempts the record holds open when the next pass sends its first write in
+			// the namespace, or -1 before it does.
+			var openAtFirstWrite atomic.Int64
+			openAtFirstWrite.Store(-1)
+			f = effectsFor(t, faults{
+				lose: func(req *http.Request) bool { return lost(f, req, &created) },
+				refuse: func(req *http.Request) error {
+					if watching.Load() && req.Method != http.MethodGet && strings.Contains(req.URL.Path, "/namespaces/"+f.release.Namespace+"/") && openAtFirstWrite.Load() == -1 {
+						r, err := f.writes.Get(context.Background(), releaseapply.Environment(f.release))
+						if err != nil {
+							return err
+						}
+						openAtFirstWrite.Store(int64(len(r.Pending)))
+					}
+					return nil
+				},
+			})
 			if err := f.apply(t); err == nil {
 				t.Fatal("the pass that lost an answer succeeded, want its error")
 			}
 			stored := f.liveRoot(t, "web-r1")
 			before := len(f.sink.all())
+			watching.Store(true)
 			err := f.apply(t)
+			watching.Store(false)
+			if n := openAtFirstWrite.Load(); n != 0 {
+				t.Fatalf("the next pass wrote in the namespace with %d attempts left open by the pass before", n)
+			}
 			for _, e := range f.sink.all()[before:] {
 				if e.Resource.Resource == "ownershiproots" {
 					t.Fatalf("the next pass wrote the root again: %+v", e)

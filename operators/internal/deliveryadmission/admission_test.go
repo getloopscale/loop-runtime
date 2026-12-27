@@ -638,6 +638,11 @@ func TestDeliveryIdentitiesHoldOnlyTheirAuthority(t *testing.T) {
 	expectPolicy(t, "agent writes another status field with the outcome",
 		c.agent.Status().Patch(ctx, get("r1"), statusPatch(`{"status":{"observedRevision":2,"candidateOutcome":{"epoch":1,"revision":2,"outcome":"Failed"}}}`)),
 		releasePolicy, "changes no status field but")
+	for _, field := range []string{"confirmedRevision", "candidateRevision"} {
+		expectPolicy(t, "agent writes the "+field+" the operator restates from its record",
+			c.agent.Status().Patch(ctx, get("r1"), statusPatch(`{"status":{"`+field+`":2}}`)),
+			releasePolicy, "changes no status field but")
+	}
 	expectPolicy(t, "operator records an outcome",
 		c.operator.Status().Patch(ctx, get("r1"), statusPatch(`{"status":{"candidateOutcome":{"epoch":1,"revision":2,"outcome":"Failed"}}}`)),
 		releasePolicy, "Only the delivery agent")

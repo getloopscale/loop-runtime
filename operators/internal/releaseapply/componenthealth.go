@@ -415,7 +415,7 @@ const (
 // long-running component is not certified here: it has states of its own (§6.3).
 func (a *Applier) certify(ctx context.Context, release *loopruntimev1.EnvironmentRelease, components []Component) (reconcile.Result, error) {
 	if len(components) == 0 {
-		return reconcile.Result{}, nil
+		return a.restateAfter(ctx, release)
 	}
 	intent := release.Status.Intent
 	if intent == nil {
@@ -460,10 +460,19 @@ func (a *Applier) certify(ctx context.Context, release *loopruntimev1.Environmen
 		deferred = fmt.Sprintf("its deferred objects cannot be checked: %v", err)
 	}
 	Certify(release, &st, declared, deferred)
+	// The pass may have prepared a candidate that only the record names yet: the same write
+	// names it, and the next pass starts at once, as after restateAfter.
+	restated, err := a.restate(ctx, release, &st)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
 	if !equality.Semantic.DeepEqual(st, release.Status) {
 		if err := a.RecordStatus(ctx, release, st); err != nil {
 			return reconcile.Result{}, err
 		}
+	}
+	if restated {
+		return reconcile.Result{RequeueAfter: nextStep}, nil
 	}
 	return reconcile.Result{RequeueAfter: a.nextRead(st.Components)}, nil
 }
