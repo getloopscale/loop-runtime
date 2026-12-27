@@ -434,10 +434,15 @@ func (a *Applier) Settle(ctx context.Context, release *loopruntimev1.Environment
 		return reconcile.Result{}, false, nil
 	}
 	if out := release.Status.CandidateOutcome; out != nil && out.Revision == candidate {
+		// Confirm writes the objects the candidate deferred on the roots it shares with the
+		// confirmed revision, and Abandon writes the confirmed revision's back there, before
+		// the record moves. A refused confirmation (ErrConfirmRefused, Stalled) is retried
+		// with the controller's backoff: the API activated the candidate, so it is never
+		// given up for it (ApplyDesign.tla NoAbandonedActivation).
 		if out.Outcome == loopruntimev1.CandidateSucceeded {
-			err = a.Roots.Confirm(ctx, env, a.Generation, candidate)
+			err = a.Confirm(ctx, release, candidate)
 		} else {
-			err = a.Roots.Abandon(ctx, env, a.Generation, candidate)
+			err = a.Abandon(ctx, release, candidate)
 		}
 		if err != nil {
 			return reconcile.Result{}, true, fmt.Errorf("settle candidate revision %d on its outcome %s: %w", candidate, out.Outcome, err)

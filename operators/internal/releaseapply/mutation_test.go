@@ -236,6 +236,18 @@ var mutants = []mutationtest.Mutant{
 		{File: "restore.go", From: "\t\t\tif _, err := a.stall(ctx, release, ReasonConfirmRefused, refused); err != nil {", To: "\t\t\tif _, err := a.stall(ctx, release, end.stall, refused); err != nil {"}},
 		CaughtBy: []string{"TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused"},
 		Cause:    "Stalled after the refused confirmation"},
+	{Name: "a settled success confirms the record alone", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\t\terr = a.Confirm(ctx, release, candidate)", To: "\t\t\terr = a.Roots.Confirm(ctx, env, a.Generation, candidate)"}},
+		CaughtBy: []string{"TestASettledSuccessWritesTheDeferredObjects", "TestARefusedSettlementIsRetriedAndNeverGivesUpTheCandidate"},
+		Cause:    "want its own 3 and one"},
+	{Name: "a settled end gives up the record alone", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\t\terr = a.Abandon(ctx, release, candidate)", To: "\t\t\terr = a.Roots.Abandon(ctx, env, a.Generation, candidate)"}},
+		CaughtBy: []string{"TestASettledEndLeavesTheConfirmedReplicasOnASharedRoot"},
+		Cause:    "want revision 1's 2"},
+	{Name: "a refused settlement gives up the candidate", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\t\terr = a.Confirm(ctx, release, candidate)", To: "\t\t\tif err = a.Confirm(ctx, release, candidate); errors.Is(err, ErrConfirmRefused) {\n\t\t\t\terr = a.Abandon(ctx, release, candidate)\n\t\t\t}"}},
+		CaughtBy: []string{"TestARefusedSettlementIsRetriedAndNeverGivesUpTheCandidate"},
+		Cause:    "want the step ended with"},
 	{Name: "the shared roots are written before their dry run", Edits: []mutationtest.Edit{
 		{File: "restore.go", From: "\tif end, err := a.dryRunObjects(ctx, release, scaled, written, owners); err != nil || end.stall != \"\" {", To: "\tif end, err := (passEnd{}), error(nil); err != nil || end.stall != \"\" {"}},
 		CaughtBy: []string{"TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused"},
@@ -749,7 +761,7 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "if served, ok := confirmed[r.Name]; ok && rec.Confirmed != 0 {", To: "if served, ok := confirmed[r.Name]; ok && false {"}},
 		CaughtBy: []string{"TestAChangedWorkloadIsPreparedBesideTheConfirmedOne"}, Cause: "the stable route leads to Service"},
 	{Name: "a candidate is confirmed whatever its outcome", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "if out.Outcome == loopruntimev1.CandidateSucceeded {\n\t\t\terr = a.Roots.Confirm(", To: "if out.Outcome != \"\" {\n\t\t\terr = a.Roots.Confirm("}},
+		{File: "effects.go", From: "if out.Outcome == loopruntimev1.CandidateSucceeded {\n\t\t\terr = a.Confirm(", To: "if out.Outcome != \"\" {\n\t\t\terr = a.Confirm("}},
 		CaughtBy: []string{"TestAnEndedCandidateIsGivenUpAndItsRevisionStalls"}, Cause: "want nothing confirmed and no candidate"},
 	{Name: "a candidate is settled on the outcome of another revision", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "out != nil && out.Revision == candidate {", To: "out != nil {"}},
