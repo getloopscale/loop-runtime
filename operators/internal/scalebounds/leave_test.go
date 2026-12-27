@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,25 +37,6 @@ func routeOf(t *testing.T, ns, name string) string {
 	services, _ := routes[0].(map[string]any)["services"].([]any)
 	name, _ = services[0].(map[string]any)["name"].(string)
 	return name
-}
-
-// observeGeneration plays the Deployment controller, which envtest does not run: the API
-// server counts a change of the annotations as a new generation of a Deployment, so the
-// fence of CertifyFloor starts one, and the controller reports the same replicas for it.
-func observeGeneration(t *testing.T, ns, name string) {
-	t.Helper()
-	ctx := context.Background()
-	dep := &appsv1.Deployment{}
-	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, dep); err != nil {
-		t.Fatal(err)
-	}
-	if dep.Status.ObservedGeneration >= dep.Generation {
-		return
-	}
-	dep.Status.ObservedGeneration = dep.Generation
-	if err := admin.Status().Update(ctx, dep); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // The exit of HTTP at zero fences the writes of /scale decided under minimum 0 before its
@@ -108,7 +88,6 @@ func TestLeaveFencesAWriteOfScaleDecidedAtZero(t *testing.T) {
 			t.Fatalf("the route did not go back to the Service while the write was held; last step: %v", last)
 		}
 		_, last = mode.Leave(ctx, app, to)
-		observeGeneration(t, ns, "web")
 		if last != nil && !errors.Is(last, scaletozero.ErrNotYet) {
 			var notYet *scalebounds.NotCertifiedError
 			if !errors.As(last, &notYet) {

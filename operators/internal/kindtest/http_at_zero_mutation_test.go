@@ -34,8 +34,10 @@ var httpAtZeroMutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestHTTPAtZeroStepsWaitForTheirConditions"},
 		Cause:    "without the HTTP one"},
 	{Name: "RouteToService: the route goes back before the floor's replicas are available", Edits: []mutationtest.Edit{
-		{File: "../scaletozero/scaletozero.go", From: "if err := m.available(ctx, app, floor); err != nil {",
-			To: "if err := m.available(ctx, app, floor); err != nil && false {"}},
+		{File: "../scaletozero/scaletozero.go", From: "seen, err := m.available(ctx, app, int32(to.Min), 0)\n\t\tif err != nil {",
+			To: "seen, err := m.available(ctx, app, int32(to.Min), 0)\n\t\tif err != nil && false {"},
+		{File: "../scaletozero/scaletozero.go", From: "if _, err := m.available(ctx, app, floor, seen); err != nil {",
+			To: "if _, err := m.available(ctx, app, floor, seen); err != nil && false {"}},
 		CaughtBy: []string{"TestHTTPAtZeroStepsWaitForTheirConditions"},
 		Cause:    "replicas available"},
 	{Name: "GDropAfterRoute: the trigger and the InterceptorRoute go before every router serves the Service", Edits: []mutationtest.Edit{

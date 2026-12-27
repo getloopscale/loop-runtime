@@ -280,13 +280,20 @@ func (m Mode) Leave(ctx context.Context, app App, to Bounds) (bool, error) {
 		}
 		// The step went on only because the ScaledObject read holds to.Min, the floor
 		// CertifyFloor certifies; the operator is the only writer of the ScaledObject.
+		// The model reads the capacity before the fence (FenceForService) and again right
+		// before the route moves (RouteToService): the floor is the count the Deployment is
+		// scaled to, not the replicas that serve. The fence writes an annotation, which starts
+		// a generation of the Deployment with the same pods, so the read after it accepts the
+		// controller's report of the generation the read before it saw.
+		seen, err := m.available(ctx, app, int32(to.Min), 0)
+		if err != nil {
+			return false, err
+		}
 		floor, err := m.Chain.CertifyFloor(ctx, app.Namespace, app.Name)
 		if err != nil {
 			return false, err
 		}
-		// The model reads the capacity again right before the route moves (RouteToService):
-		// the floor is the count the Deployment is scaled to, not the replicas that serve.
-		if err := m.available(ctx, app, floor); err != nil {
+		if _, err := m.available(ctx, app, floor, seen); err != nil {
 			return false, err
 		}
 		return false, m.routeTo(ctx, st.ingress, app.Name)
@@ -315,15 +322,21 @@ func (m Mode) Leave(ctx context.Context, app App, to Bounds) (bool, error) {
 	return true, nil
 }
 
-// available returns nil once floor replicas of the app's Deployment are available, as its
-// controller reported them for the Deployment's current generation.
-func (m Mode) available(ctx context.Context, app App, floor int32) error {
+// available returns the Deployment's generation once floor replicas of the app's Deployment
+// are available, as its controller reported them for that generation, or for generation since
+// and later when since is set.
+func (m Mode) available(ctx context.Context, app App, floor int32, since int64) (int64, error) {
 	dep := &appsv1.Deployment{}
 	if err := m.Reader.Get(ctx, client.ObjectKey{Namespace: app.Namespace, Name: app.Name}, dep); err != nil {
-		return fmt.Errorf("scaletozero: read deployment %s/%s: %w", app.Namespace, app.Name, err)
+		return 0, fmt.Errorf("scaletozero: read deployment %s/%s: %w", app.Namespace, app.Name, err)
 	}
-	if dep.Status.ObservedGeneration < dep.Generation || dep.Status.AvailableReplicas < floor {
-		return fmt.Errorf("%w: deployment %s/%s has %d of %d replicas available", ErrNotYet, app.Namespace, app.Name, dep.Status.AvailableReplicas, floor)
+	reported := dep.Generation
+	if since > 0 {
+		reported = since
 	}
-	return nil
+	if dep.Status.ObservedGeneration < reported || dep.Status.AvailableReplicas < floor {
+		return 0, fmt.Errorf("%w: deployment %s/%s has %d of %d replicas available (generation %d reported, %d wanted)", ErrNotYet,
+			app.Namespace, app.Name, dep.Status.AvailableReplicas, floor, dep.Status.ObservedGeneration, reported)
+	}
+	return dep.Generation, nil
 }
