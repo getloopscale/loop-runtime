@@ -26,6 +26,8 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/cellrouting"
+	"github.com/getloopscale/loop-runtime/operators/internal/constants"
 	"github.com/getloopscale/loop-runtime/operators/internal/environment"
 	"github.com/getloopscale/loop-runtime/operators/internal/envtestguard"
 )
@@ -340,7 +342,8 @@ func setupControllers(h *EnvtestHandle, cfg EnvtestConfig) error {
 				return SetupTenantController(mgr, h.FakeGit, h.FakeArgoCD, h.BuildClient, h.CellAwareFactory)
 			}},
 			{"SetupEnvironmentControllerWithFactory", func() error {
-				return environment.SetupEnvironmentControllerWithFactory(mgr, h.CellAwareFactory)
+				return environment.SetupEnvironmentControllerWithFactory(mgr, h.CellAwareFactory,
+					cellrouting.NewCellAwareRegistryWriterFactory(mgr.GetClient(), constants.NamespacePlatformSystem))
 			}},
 		}},
 		{cfg.EnableApp, []namedSetup{

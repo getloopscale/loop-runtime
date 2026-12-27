@@ -369,4 +369,32 @@ subjects:
   - kind: ServiceAccount
     name: {{ .Values.cellDelivery.registryWriterServiceAccount }}
     namespace: loop-runtime-system
+---
+# The registry writer renews its own bound token before it expires (the platform's
+# CellAwareRegistryWriterFactory), and no other: no identity of the GitOps path may issue
+# the writer's token. To revoke every token of the writer, recreate its ServiceAccount.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: loop-runtime-cell-registry-writer-token
+  namespace: loop-runtime-system
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    resourceNames: [{{ .Values.cellDelivery.registryWriterServiceAccount | quote }}]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: loop-runtime-cell-registry-writer-token
+  namespace: loop-runtime-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: loop-runtime-cell-registry-writer-token
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.cellDelivery.registryWriterServiceAccount }}
+    namespace: loop-runtime-system
 {{- end }}
