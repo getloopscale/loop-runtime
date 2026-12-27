@@ -350,6 +350,7 @@
         "operatorServiceAccount",
         "registryWriterServiceAccount",
         "namespaceLabel",
+        "appServiceAccount",
         "routerNamespace"
       ],
       "properties": {
@@ -366,6 +367,10 @@
           "minLength": 1
         },
         "namespaceLabel": {
+          "type": "string",
+          "minLength": 1
+        },
+        "appServiceAccount": {
           "type": "string",
           "minLength": 1
         },

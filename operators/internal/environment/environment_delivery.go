@@ -277,10 +277,42 @@ func pinnedUID(ctx context.Context, w client.Client, nsName string) (string, err
 	return "", nil
 }
 
+// ensureAppServiceAccount creates the ServiceAccount the environment's pods run as, as the
+// registry writer and only by CREATE: the snapshot's pods name it, the cell operator's
+// policy admits no other, and the API server refuses a pod whose ServiceAccount does not
+// exist. It mounts no token and holds no Secret. One already under the name is accepted
+// only as the registry writer creates it (loop-runtime-registry-writer-serviceaccounts
+// refuses any other from it).
+func ensureAppServiceAccount(ctx context.Context, w client.Client, nsName, name string) error {
+	automount := false
+	sa := &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{Namespace: nsName, Name: name,
+			Labels: map[string]string{constants.LabelManagedBy: constants.ManagedByEnvironmentController}},
+		AutomountServiceAccountToken: &automount,
+	}
+	err := w.Create(ctx, sa)
+	if err == nil {
+		return nil
+	}
+	if !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("create ServiceAccount %s/%s: %w", nsName, name, err)
+	}
+	existing := &corev1.ServiceAccount{}
+	if err := w.Get(ctx, client.ObjectKeyFromObject(sa), existing); err != nil {
+		return fmt.Errorf("read ServiceAccount %s/%s: %w", nsName, name, err)
+	}
+	if existing.AutomountServiceAccountToken == nil || *existing.AutomountServiceAccountToken ||
+		len(existing.Secrets) > 0 || len(existing.ImagePullSecrets) > 0 {
+		return fmt.Errorf("ServiceAccount %s/%s mounts a token or holds a Secret: the environment's pods do not run as it", nsName, name)
+	}
+	return nil
+}
+
 // provisionDelivery provisions the environment in a cell that delivers by operator, as the
-// cell's registry writer: the App namespace, the tenant NetworkPolicies, the registration and
-// its parameter, in that order, so the cell operator's writes are admitted only once the
-// namespace is closed to the network the tenant must not reach.
+// cell's registry writer: the App namespace, the tenant NetworkPolicies, the ServiceAccount
+// the environment's pods run as, the registration and its parameter, in that order, so the
+// cell operator's writes are admitted only once the namespace is closed to the network the
+// tenant must not reach and holds the identity its pods run as.
 func (r *EnvironmentReconciler) provisionDelivery(ctx context.Context, cellID, nsName, tenantName string, block *loopruntimev1.EnvironmentDelivery) (*corev1.Namespace, error) {
 	if r.RegistryWriters == nil {
 		return nil, fmt.Errorf("cell %s delivers by operator and the tenant controller has no registry writer client", cellID)
@@ -298,6 +330,9 @@ func (r *EnvironmentReconciler) provisionDelivery(ctx context.Context, cellID, n
 		return nil, err
 	}
 	if err := tenantpolicy.ApplyTenantNetworkPolicies(ctx, w, nsName, r.ingressNS(), "networkpolicy", constants.ManagedByEnvironmentController, r.Egress); err != nil {
+		return ns, err
+	}
+	if err := ensureAppServiceAccount(ctx, w, nsName, block.ExecutionProfile.ServiceAccountName); err != nil {
 		return ns, err
 	}
 	reg, err := writeRegistration(ctx, w, nsName, desiredRegistration(block, ns))

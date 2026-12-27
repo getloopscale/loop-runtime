@@ -321,6 +321,11 @@ rules:
   - apiGroups: ["networking.k8s.io"]
     resources: ["networkpolicies"]
     verbs: ["get", "list", "watch", "create", "update", "patch"]
+  # The ServiceAccount the pods of a delivery namespace run as, and only that one
+  # (loop-runtime-registry-writer-serviceaccounts). Created once, never updated.
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["get", "create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
