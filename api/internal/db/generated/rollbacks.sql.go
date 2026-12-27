@@ -113,7 +113,7 @@ func (q *Queries) LastRollbackTo(ctx context.Context, db DBTX, arg LastRollbackT
 }
 
 const listRollbacksByProject = `-- name: ListRollbacksByProject :many
-SELECT id, tenant_id, project_id, environment, from_release_id, from_build_id, to_release_id, to_build_id, status, failure_reason, created_by, correlation_id, created_at, finished_at, project_ref, operation_id FROM rollbacks
+SELECT id, tenant_id, project_id, environment, from_release_id, from_build_id, to_release_id, to_build_id, status, failure_reason, created_by, correlation_id, created_at, finished_at, project_ref, operation_id, counted_at FROM rollbacks
 WHERE rollbacks.tenant_id = $1
   AND project_ref = (SELECT p.id FROM projects p
                       WHERE p.tenant_id = $1 AND p.name = $2)
@@ -155,6 +155,7 @@ func (q *Queries) ListRollbacksByProject(ctx context.Context, db DBTX, arg ListR
 			&i.FinishedAt,
 			&i.ProjectRef,
 			&i.OperationID,
+			&i.CountedAt,
 		); err != nil {
 			return nil, err
 		}

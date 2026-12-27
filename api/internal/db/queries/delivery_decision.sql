@@ -39,3 +39,10 @@ JOIN delivery_operations o ON o.environment_uid = e.environment_uid AND o.operat
 WHERE e.recovery_mode = 'serving' AND e.environment_uid > @after::uuid
 ORDER BY e.environment_uid
 LIMIT @batch::int;
+
+-- tenantpredicate:exempt
+-- name: ClaimEndedDeliveryRollbacks :many
+-- Worker pool, across tenants: at most @batch rollbacks through the outbox whose record closed
+-- and that no claim took yet, marked counted (migration 000117). The rollback counter's pass.
+SELECT c.tenant_id::text AS tenant_id, c.environment::text AS environment, c.status::text AS status
+FROM delivery_claim_ended_rollbacks(@batch::int) AS c;

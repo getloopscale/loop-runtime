@@ -505,6 +505,22 @@ BEGIN
 END
 $$;
 
+-- Name: delivery_claim_ended_rollbacks(integer); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_claim_ended_rollbacks(p_batch integer) RETURNS TABLE(tenant_id text, environment text, status text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+    UPDATE public.rollbacks b SET counted_at = clock_timestamp()
+    WHERE b.id IN (
+        SELECT r.id FROM public.rollbacks r
+        WHERE r.operation_id IS NOT NULL AND r.counted_at IS NULL AND r.status <> 'IN_PROGRESS'
+        ORDER BY r.finished_at, r.id
+        LIMIT p_batch
+        FOR UPDATE SKIP LOCKED)
+    RETURNING b.tenant_id, b.environment, b.status;
+$$;
+
 -- Name: delivery_commands_guard(); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.delivery_commands_guard() RETURNS trigger
@@ -4289,6 +4305,7 @@ CREATE TABLE public.rollbacks (
     finished_at timestamp with time zone,
     project_ref text,
     operation_id uuid,
+    counted_at timestamp with time zone,
     CONSTRAINT rollbacks_status_check CHECK ((status = ANY (ARRAY['IN_PROGRESS'::text, 'SUCCEEDED'::text, 'FAILED'::text])))
 );
 
@@ -5859,6 +5876,10 @@ CREATE INDEX idx_workspace_webhooks_owner ON public.workspace_webhooks USING btr
 
 CREATE UNIQUE INDEX rollbacks_operation_id ON public.rollbacks USING btree (operation_id) WHERE (operation_id IS NOT NULL);
 
+-- Name: rollbacks_to_count; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX rollbacks_to_count ON public.rollbacks USING btree (finished_at, id) WHERE ((operation_id IS NOT NULL) AND (counted_at IS NULL) AND (status <> 'IN_PROGRESS'::text));
+
 -- Name: storage_objects_tenant_prefix; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX storage_objects_tenant_prefix ON public.storage_objects USING btree (tenant_id, name text_pattern_ops);
@@ -7009,6 +7030,10 @@ ALTER TABLE public.rollbacks ENABLE ROW LEVEL SECURITY;
 -- Name: rollbacks rollbacks_tenant_isolation; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY rollbacks_tenant_isolation ON public.rollbacks USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: rollbacks rollbacks_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY rollbacks_worker_functions ON public.rollbacks TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
 
 -- Name: scale_sync_queue; Type: ROW SECURITY; Schema: public; Owner: -
 

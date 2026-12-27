@@ -1,0 +1,1 @@
+`loop_runtime_rollbacks_total` counts a rollback of an environment registered for delivery once its operation ends, with `status` success or failed. Before, only GitOps rollbacks were counted. (#1727)

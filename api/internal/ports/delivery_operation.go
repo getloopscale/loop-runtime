@@ -100,3 +100,12 @@ var (
 	// ends only through its terminal transition.
 	ErrDeliveryOperationEndsByTerminal = errors.New("the operation ends through its terminal transition, not a settlement")
 )
+
+// EndedDeliveryRollback is a rollback through the outbox whose record closed with its
+// operation's end (migration 000117), claimed once to be counted.
+type EndedDeliveryRollback struct {
+	TenantID    string
+	Environment string
+	// Succeeded is whether the record closed SUCCEEDED: the target is ACTIVE.
+	Succeeded bool
+}
