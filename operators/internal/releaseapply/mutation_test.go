@@ -17,7 +17,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestARouteThatLeadsToTheConfirmedInstanceProvesNothingOfTheCandidate"},
 		Cause:    "want none, the confirmed instance serving"},
 	{Name: "a route the routers do not serve from the instance yet fails the read", Edits: []mutationtest.Edit{
-		{File: "route_prover.go", From: "\tcase errors.Is(err, routes.ErrNotConverged):\n", To: "\tcase false:\n"}},
+		{File: "route_prover.go", From: "\tcase errors.Is(err, routes.ErrNotConverged):\n", To: "\tcase false && errors.Is(err, routes.ErrNotConverged):\n"}},
 		CaughtBy: []string{"TestAServerIsReadyOnceTheRoutersServeItsHostFromItsInstance"},
 		Cause:    "want reason RouteNotProven"},
 	{Name: "a component no route leads to is asked about", Edits: []mutationtest.Edit{
@@ -29,14 +29,14 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestAServerIsReadyOnceTheRoutersServeItsHostFromItsInstance"},
 		Cause:    "want ready false"},
 	{Name: "a refusal to ask the routers is waited out", Edits: []mutationtest.Edit{{File: "route_prover.go",
-		From: "case apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err):", To: "case false:"}},
+		From: "case apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err):", To: "case false && (apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err)):"}},
 		CaughtBy: []string{"TestAServerIsReadyOnceTheRoutersServeItsHostFromItsInstance"}, Cause: "want reason HealthUnreadable"},
 	{Name: "two workloads of one component are applied", Edits: []mutationtest.Edit{
 		{File: "componenthealth.go", From: "if other, ok := names[name]; ok {", To: "if other, ok := names[name]; ok && false {"}},
 		CaughtBy: []string{"TestARevisionWithTwoWorkloadsOfOneComponentStalls"},
 		Cause:    "want True with reason SnapshotInvalid"},
 	{Name: "a prover that fails to ask is taken for a route not proven", Edits: []mutationtest.Edit{
-		{File: "componenthealth.go", From: "\tcase errors.Is(err, ErrRouteNotProven):\n\t\treturn res, nil", To: "\tcase err != nil:\n\t\treturn res, nil"}},
+		{File: "componenthealth.go", From: "\tcase errors.Is(err, ErrRouteNotProven):\n\t\t// Why", To: "\tcase err != nil:\n\t\t// Why"}},
 		CaughtBy: []string{"TestAProverThatFailsMakesTheServersHealthUnreadable"},
 		Cause:    "want Unknown with HealthUnreadable"},
 	{Name: "a component that could not be read repeats the pass every few seconds", Edits: []mutationtest.Edit{
