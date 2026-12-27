@@ -137,7 +137,7 @@ var _ = Describe("Alerts have a signal", Label("live", "dogfood", "alert-signals
 		Expect(err).ToNot(HaveOccurred())
 		unseen, err = withFirstEventCounters(unseen)
 		Expect(err).ToNot(HaveOccurred())
-		unseen, err = withBarrierOff(unseen, barrierRegistrationsFile)
+		unseen, err = withBarrierServed(unseen, barrierRegistrationsFile)
 		Expect(err).ToNot(HaveOccurred())
 
 		query := alertsignals.PrometheusQuery(&http.Client{Timeout: 30 * time.Second}, store)
