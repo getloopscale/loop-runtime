@@ -341,24 +341,31 @@ check_traefik_lb() {
 # This check guarantees the regression does not come back.
 check_networkpolicy_traefik_target() {
   local id="T0.6"
-  # Requires an active Environment in tn-e2etest. If not, graceful SKIP.
-  if ! kubectl --context "$WORKLOAD_CTX" get ns loop-runtime-tn-e2etest-production >/dev/null 2>&1; then
-    record "$id" "SKIP" "namespace loop-runtime-tn-e2etest-production absent (no active Environment)"
+  # Requires an active Environment of tenant tn-e2etest. pkg/naming composes its namespaces
+  # from tenant, project and environment, so they are found by the tenant label the
+  # operators set, not by a name spelled here (#1429). None: graceful SKIP.
+  local namespaces
+  namespaces=$(kubectl --context "$WORKLOAD_CTX" get ns -l runtime.getloopscale.com/tenant=tn-e2etest -o name 2>/dev/null || true)
+  if [[ -z "$namespaces" ]]; then
+    record "$id" "SKIP" "no namespace labelled runtime.getloopscale.com/tenant=tn-e2etest (no active Environment)"
     return
   fi
-  local target
-  target=$(kubectl --context "$WORKLOAD_CTX" -n loop-runtime-tn-e2etest-production \
-    get networkpolicy allow-ingress-traefik \
-    -o jsonpath='{.spec.ingress[0].from[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name}' 2>/dev/null || true)
-  if [[ -z "$target" ]]; then
-    record "$id" "FAIL" "NetworkPolicy allow-ingress-traefik missing or has empty namespaceSelector"
-    return
-  fi
-  if [[ "$target" != "traefik" ]]; then
-    record "$id" "FAIL" "NetworkPolicy targets ns=$target (expected: traefik) — operator regression, see CHG-2026-04-29-DOGFOOD-FB-INGRESSNS"
-    return
-  fi
-  record "$id" "PASS" "NetworkPolicy allow-ingress-traefik targets traefik (operator OK)"
+  local ns target
+  for ns in $namespaces; do
+    ns=${ns#namespace/}
+    target=$(kubectl --context "$WORKLOAD_CTX" -n "$ns" \
+      get networkpolicy allow-ingress-traefik \
+      -o jsonpath='{.spec.ingress[0].from[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name}' 2>/dev/null || true)
+    if [[ -z "$target" ]]; then
+      record "$id" "FAIL" "NetworkPolicy allow-ingress-traefik in $ns missing or has empty namespaceSelector"
+      return
+    fi
+    if [[ "$target" != "traefik" ]]; then
+      record "$id" "FAIL" "NetworkPolicy in $ns targets ns=$target (expected: traefik) — operator regression, see CHG-2026-04-29-DOGFOOD-FB-INGRESSNS"
+      return
+    fi
+  done
+  record "$id" "PASS" "NetworkPolicy allow-ingress-traefik targets traefik in every tn-e2etest namespace (operator OK)"
 }
 
 # -----------------------------------------------------------------------------
