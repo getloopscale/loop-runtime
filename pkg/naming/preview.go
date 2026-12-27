@@ -5,6 +5,7 @@ package naming
 
 import (
 	"fmt"
+	"regexp"
 )
 
 // PreviewEnvName returns the canonical synthetic environment label used
@@ -22,6 +23,21 @@ import (
 // of truth alongside pkg/naming.Namespace + pkg/naming.IsPreviewEnv.
 func PreviewEnvName(prNumber int) string {
 	return fmt.Sprintf("preview-pr-%d", prNumber)
+}
+
+// prPreviewEnvName matches every name PreviewEnvName can produce.
+var prPreviewEnvName = regexp.MustCompile(`^preview-pr-[0-9]+$`)
+
+// IsPRPreviewEnvName reports whether envName has the form PreviewEnvName
+// gives the preview of a pull request ("preview-pr-{N}"). Such a name is the
+// identity of that preview: a permanent environment with the same name would
+// share its Argo CD Application, release rows and hostname
+// (getloopscale/loop-runtime#1423), so user routes refuse it.
+//
+// Narrower than IsPreviewEnv, which also matches the legacy "preview" and
+// "preview-{anything}" names.
+func IsPRPreviewEnvName(envName string) bool {
+	return prPreviewEnvName.MatchString(envName)
 }
 
 // PreviewSubdomain returns the canonical hostname label that addresses

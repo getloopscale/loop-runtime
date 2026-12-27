@@ -460,6 +460,12 @@ func validateBuildRequest(req createBuildRequest) *loopruntimeerrors.LoopRuntime
 	if err := validation.ValidateEnvironmentName(req.Environment); err != nil {
 		return loopruntimeerrors.NewLoopRuntimeError("INVALID_ENVIRONMENT", err.Error())
 	}
+	// #1423: previews submit their builds directly to the orchestrator; a
+	// preview-pr-<n> environment here would create a permanent environment
+	// with a preview's identity (also for a redeploy of a preview build).
+	if err := validation.ValidatePermanentEnvironmentName(req.Environment); err != nil {
+		return loopruntimeerrors.NewLoopRuntimeError("INVALID_ENVIRONMENT", err.Error())
+	}
 	for _, app := range req.Apps {
 		if err := validation.ValidateAppName(app.Name); err != nil {
 			return loopruntimeerrors.NewLoopRuntimeError("INVALID_APP_NAME", fmt.Sprintf("Invalid name for app: %s", err.Error()))

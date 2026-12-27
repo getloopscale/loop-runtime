@@ -485,6 +485,11 @@ func (h *EnvironmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInvalidName.Wrap("environment name is reserved and cannot be used"))
 		return
 	}
+	// #1423: preview-pr-<n> is the identity of a PR preview.
+	if err := validation.ValidatePermanentEnvironmentName(req.Name); err != nil {
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInvalidName.Wrap(err.Error()))
+		return
+	}
 
 	// M2 v1.2 T4.1 — `project` is REQUIRED.
 	if req.Project == "" {

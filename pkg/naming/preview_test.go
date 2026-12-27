@@ -95,3 +95,17 @@ func TestPreviewSubdomain_TruncationNeverEndsWithAHyphen(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+// #1423: user routes refuse the names a PR preview deploys as, and only those.
+func TestIsPRPreviewEnvName(t *testing.T) {
+	for _, n := range []int{1, 42, 12345} {
+		if name := PreviewEnvName(n); !IsPRPreviewEnvName(name) {
+			t.Errorf("IsPRPreviewEnvName(%q) = false; every PreviewEnvName output must match", name)
+		}
+	}
+	for _, name := range []string{"preview", "preview-pr", "preview-pr-", "preview-pr-abc", "preview-pr-4x", "preview-42", "production", "staging", "my-preview-pr-1"} {
+		if IsPRPreviewEnvName(name) {
+			t.Errorf("IsPRPreviewEnvName(%q) = true; want false", name)
+		}
+	}
+}
