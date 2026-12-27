@@ -561,6 +561,15 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "\t\tref.UID == root.UID && ref.Name == root.Name {", To: "\t\t(ref.UID == root.UID || ref.UID != \"\") {"}},
 		CaughtBy: []string{"TestObjectOfAnotherRootOfTheEnvironmentIsNotWritten"},
 		Cause:    "want True with reason ObjectNotOwned"},
+	{Name: "a pass declares the replicas of an autoscaled Deployment", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\t\tcelldelivery.LeaveReplicasToTheAutoscaler(obj, o.Root, scaled, live)\n", To: "\t\t\t_ = live\n"}},
+		CaughtBy: []string{"TestAPassLeavesTheReplicasOfAnAutoscaledDeploymentToItsAutoscaler"},
+		Cause:    "the pass after the scale up stalled the release"},
+	{Name: "the health read dry-runs the replicas the autoscaler owns", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\tif scaled[o.Root] == obj.GetName()", To: "\t\trendered := obj.DeepCopy()\n\t\tif scaled[o.Root] == obj.GetName()"},
+		{File: "effects.go", From: "append(applied[o.Root], obj.DeepCopy())", To: "append(applied[o.Root], rendered)"}},
+		CaughtBy: []string{"TestAnAutoscaledComponentIsReadyAtTheReplicasOfItsAutoscaler"},
+		Cause:    "want both ready"},
 	{Name: "an object the API server refuses is retried", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\t\tcase apierrors.IsInvalid(err):\n", To: "\t\tcase apierrors.IsInvalid(err) && false:\n"}},
 		CaughtBy: []string{"TestAnObjectTheAPIServerRefusesStallsTheRevision"},
