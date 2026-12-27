@@ -1,0 +1,1 @@
+A root that an earlier revision created and a later one reuses is protected for what its objects reference now, not for what they referenced when it was created: once the confirmed revision has written every root it reuses again, the server or worker those roots no longer lead to is retired instead of being kept forever. No root is retired before that write is on record (#1719)

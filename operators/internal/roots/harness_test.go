@@ -152,14 +152,31 @@ func create(t *testing.T, env string, root roots.Root) types.UID {
 	return created.GetUID()
 }
 
-// confirmed prepares a revision and confirms it.
+// confirmed prepares a revision, confirms it and records its pass, as the operator does once
+// it wrote every object of the revision.
 func confirmed(t *testing.T, env string, gen, rev int64, components ...roots.Component) map[string]string {
+	t.Helper()
+	snapshot := confirmedUnwritten(t, env, gen, rev, components...)
+	written(t, env, gen, rev, components...)
+	return snapshot
+}
+
+// confirmedUnwritten prepares a revision and confirms it, with no pass of it recorded.
+func confirmedUnwritten(t *testing.T, env string, gen, rev int64, components ...roots.Component) map[string]string {
 	t.Helper()
 	snapshot := revision(t, env, gen, rev, components...)
 	if err := store().Confirm(context.Background(), env, gen, rev); err != nil {
 		t.Fatalf("confirm revision %d: %v", rev, err)
 	}
 	return snapshot
+}
+
+// written records the pass of a revision.
+func written(t *testing.T, env string, gen, rev int64, components ...roots.Component) {
+	t.Helper()
+	if err := store().Written(context.Background(), env, gen, rev, components); err != nil {
+		t.Fatalf("record the pass of revision %d: %v", rev, err)
+	}
 }
 
 // retire plans and commits the retirement of a root as generation gen.

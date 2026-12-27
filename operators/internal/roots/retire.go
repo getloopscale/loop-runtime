@@ -30,7 +30,8 @@ func (p Plan) Root() string { return p.root }
 
 // PlanRetire decides to retire a root, on one read of the environment's record: the
 // environment must be open and the caller its current generation, no revision may be in
-// preparation, the root must be Preparing or Retained, unprotected, without a write pending at
+// preparation, every root of the confirmed revision must be written by it last (Store.Written),
+// the root must be Preparing or Retained, unprotected, without a write pending at
 // the barrier, and, when the store has a Drained check, drained of routes with no write of its
 // namespace pending.
 func (s *Store) PlanRetire(ctx context.Context, environment string, generation int64, name string) (Plan, error) {
@@ -54,6 +55,12 @@ func (s *Store) PlanRetire(ctx context.Context, environment string, generation i
 	}
 	if r.Candidate != 0 {
 		return Plan{}, fmt.Errorf("%w: revision %d is being prepared", ErrNotRetirable, r.Candidate)
+	}
+	// The references of a root a revision reuses are those of the revision that wrote it
+	// last: until the confirmed revision wrote every root of its own again, one may still
+	// lead to a root no protected revision names.
+	if other, by := r.unwritten(); other != "" {
+		return Plan{}, fmt.Errorf("%w: root %s of the confirmed revision %d was last written by revision %d", ErrNotRetirable, other, r.Confirmed, by)
 	}
 	if r.Protected()[name] {
 		return Plan{}, fmt.Errorf("%w: %s", ErrProtected, name)

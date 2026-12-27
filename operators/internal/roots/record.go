@@ -57,12 +57,25 @@ type Root struct {
 	Version  string `json:"version"`
 	Resource string `json:"resource"`
 	State    State  `json:"state"`
-	// Refs are the roots this one uses, by name.
+	// Refs are the roots this one's objects use, by name: those of the revision that last
+	// wrote them (Written).
 	Refs []string `json:"refs,omitempty"`
 	// UID is the UID of the object, known once the root is ready.
 	UID types.UID `json:"uid,omitempty"`
 	// Revision is the revision the root was created for.
 	Revision int64 `json:"revision"`
+	// Written is the revision whose pass last wrote every object of the root, when it is not
+	// Revision: a revision that reuses the root writes its objects again, with the references
+	// of its own content (Store.Written).
+	Written int64 `json:"written,omitempty"`
+}
+
+// WrittenBy is the revision whose pass last wrote the root's objects.
+func (r Root) WrittenBy() int64 {
+	if r.Written != 0 {
+		return r.Written
+	}
+	return r.Revision
 }
 
 // GVR is the resource of the root object.
@@ -91,8 +104,7 @@ var (
 	// ErrStaleDecision: the record changed between the read a decision was taken on and its
 	// commit.
 	ErrStaleDecision = errors.New("the record changed since the decision was taken")
-	// ErrProtected: the root is used by the confirmed or the candidate revision, directly or
-	// through the roots that reference it.
+	// ErrProtected: the root is one of the confirmed or the candidate revision.
 	ErrProtected = errors.New("the root is protected")
 	// ErrNotRetirable: the root is not in a state retirement starts from, or a revision is
 	// being prepared, or a write to the root is pending.
@@ -223,29 +235,37 @@ func leading(b barrier.Record, generation int64) error {
 }
 
 // Protected returns the roots the record protects: those of the confirmed and the candidate
-// revision, and every root a protected root references, to the end of the chain.
+// revision. A root they reference is one of theirs once the confirmed revision wrote again
+// every root it reuses (PlanRetire waits for that, Store.Written records it): the references
+// a root had when an earlier revision created it say nothing of what its objects use now
+// (GContentProtect and GRewriteFirst of formal/delivery/ApplyDesign.tla).
 func (r Record) Protected() map[string]bool {
 	protected := map[string]bool{}
-	var queue []string
 	for _, rev := range []int64{r.Confirmed, r.Candidate} {
 		for _, name := range r.Snapshots[rev] {
-			if !protected[name] {
-				protected[name] = true
-				queue = append(queue, name)
-			}
-		}
-	}
-	for len(queue) > 0 {
-		name := queue[0]
-		queue = queue[1:]
-		for _, ref := range r.Roots[name].Refs {
-			if !protected[ref] {
-				protected[ref] = true
-				queue = append(queue, ref)
-			}
+			protected[name] = true
 		}
 	}
 	return protected
+}
+
+// unwritten returns a root of the confirmed revision whose objects another revision wrote
+// last, and that revision, or "" once the confirmed revision wrote every root of its own.
+func (r Record) unwritten() (string, int64) {
+	if r.Confirmed == 0 {
+		return "", 0
+	}
+	names := make([]string, 0, len(r.Snapshots[r.Confirmed]))
+	for _, name := range r.Snapshots[r.Confirmed] {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if by := r.Roots[name].WrittenBy(); by != r.Confirmed {
+			return name, by
+		}
+	}
+	return "", 0
 }
 
 // reusable reports whether name and everything it references, transitively, are Retained.
