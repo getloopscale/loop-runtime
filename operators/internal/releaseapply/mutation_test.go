@@ -216,7 +216,8 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestAConfirmationWritesTheDeferredObjectsWhenTheSpecMovedOn"},
 		Cause:    "after its confirmation revision 2 runs 2 replicas"},
 	{Name: "the record confirms before the deferred objects are written", Edits: []mutationtest.Edit{
-		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tend, err := a.writeShared(ctx, release, rec, revision)", To: "\tif err := a.Roots.Confirm(ctx, env, a.Generation, revision); err != nil {\n\t\treturn err\n\t}\n\tif rec.Confirmed != 0 {\n\t\tend, err := a.writeShared(ctx, release, rec, revision)"}},
+		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tend, err := a.writeShared(ctx, release, rec, revision)", To: "\tif err := a.Roots.Confirm(ctx, env, a.Generation, revision); err != nil {\n\t\treturn err\n\t}\n\tif rec.Confirmed != 0 {\n\t\tend, err := a.writeShared(ctx, release, rec, revision)"},
+		{File: "restore.go", From: "\tif err := a.Roots.Confirm(ctx, env, a.Generation, revision); err != nil {\n\t\treturn err\n\t}\n\treturn a.endConfirmRefusal(ctx, release)", To: "\treturn a.endConfirmRefusal(ctx, release)"}},
 		CaughtBy: []string{"TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused"},
 		Cause:    "after the refused confirmation the record confirms 2"},
 	{Name: "a refused confirmation leaves no stall", Edits: []mutationtest.Edit{
