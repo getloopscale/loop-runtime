@@ -76,6 +76,42 @@ var mutants = []mutationtest.Mutant{
 		{File: "componenthealth.go", From: `if o.GetKind() == "IngressRoute" && routesTo(o, svc.GetName()) {`, To: `if o != nil {`}},
 		CaughtBy: []string{"TestTheProverIsAskedAboutTheServersOwnObjects"},
 		Cause:    "want Deployment"},
+	{Name: "a route of more than hosts is asked by its hosts", Edits: []mutationtest.Edit{
+		{File: "served_routes.go", From: "if !hostRule.MatchString(match) {", To: "if !hostRule.MatchString(match) && false {"}},
+		CaughtBy: []string{"TestARouteTheProbeCannotTellAboutIsNotProvable"},
+		Cause:    "not hosts alone"},
+	{Name: "a route to two services is asked", Edits: []mutationtest.Edit{
+		{File: "served_routes.go", From: "if len(services) != 1 {", To: "if len(services) > 2 {"}},
+		CaughtBy: []string{"TestARouteTheProbeCannotTellAboutIsNotProvable"},
+		Cause:    "leads to 2 services"},
+	{Name: "a route to something other than an instance is asked", Edits: []mutationtest.Edit{
+		{File: "served_routes.go", From: "if !ok || (kind != \"\" && kind != \"Service\") {", To: "if !ok {"}},
+		CaughtBy: []string{"TestARouteTheProbeCannotTellAboutIsNotProvable"},
+		Cause:    "not a workload instance"},
+	{Name: "a route without the revision Middleware last is asked", Edits: []mutationtest.Edit{
+		{File: "served_routes.go", From: "if !revisionOf[workload][last] {", To: "if !revisionOf[workload][last] && false {"}},
+		CaughtBy: []string{"TestARouteTheProbeCannotTellAboutIsNotProvable"},
+		Cause:    "does not end with the revision Middleware"},
+	{Name: "a serving root without a revision is asked for revision 0", Edits: []mutationtest.Edit{
+		{File: "served_routes.go", From: "if revision <= 0 {", To: "if revision < 0 {"}},
+		CaughtBy: []string{"TestServedRoutesNeedTheServingRevisionOnRecord"},
+		Cause:    "want the serving root's revision missing from the record"},
+	{Name: "a domain's routes are left out", Edits: []mutationtest.Edit{
+		{File: "served_routes.go", From: "if u.GetKind() != \"IngressRoute\" || (units[o.Root] != loopruntimev1.OwnershipUnitRoutes && units[o.Root] != loopruntimev1.OwnershipUnitDomain) {", To: "if u.GetKind() != \"IngressRoute\" || units[o.Root] != loopruntimev1.OwnershipUnitRoutes {"}},
+		CaughtBy: []string{"TestServedRoutesAreTheStableRoutesWithTheServingRevision"},
+		Cause:    "want [{Namespace:app"},
+	{Name: "the routes are written before the revision Middleware they name", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "for _, o := range workloadsFirst(snap, objects) {", To: "for _, o := range objects {"}},
+		CaughtBy: []string{"TestNoRouteNamesARevisionMiddlewareTheNamespaceDoesNotHold"},
+		Cause:    "which the namespace did not hold"},
+	{Name: "a route names the revision Middleware of a serving instance that has none", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\t\tp.Unrevisioned[p.Serving[r.Name]] = true", To: "\t\t\tp.Unrevisioned[p.Serving[r.Name]] = false"}},
+		CaughtBy: []string{"TestNoRouteNamesARevisionMiddlewareTheNamespaceDoesNotHold"},
+		Cause:    "which the namespace did not hold"},
+	{Name: "a Middleware carries no revision", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\t\tp.Revisions[root] = rec.Roots[root].Revision\n", To: "\t\t\t_ = root\n"}},
+		CaughtBy: []string{"TestNoRouteNamesARevisionMiddlewareTheNamespaceDoesNotHold"},
+		Cause:    "revision is not known"},
 	{Name: "the intent hashes the snapshot as it travels", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "digest, err := cellapi.StoredSnapshotDigest(r.Spec.Snapshot)", To: "digest, err := cellapi.SnapshotDigest(cellapi.SnapshotEncodingIdentity, r.Spec.Snapshot)"}},
 		CaughtBy: []string{"TestTheIntentHoldsTheCanonicalDigestInEitherEncoding"}, Cause: "want {Epoch:1 Revision:3"},

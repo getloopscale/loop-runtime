@@ -52,9 +52,11 @@ func buildService(ri renderScope, app AppManifestInput, port int) k8sService {
 // disables a route whose middleware does not exist. The entry point's rate limit runs before
 // it, so a flood is refused before a body is buffered.
 //
-// No other middleware: one that sets headers would replace the per-request CSP nonce apps
-// send (#59), and the cells' body-limit buffers the whole response, which would hold a
-// streamed answer until it ends.
+// No other middleware here: one that sets security headers would replace the per-request CSP
+// nonce apps send (#59), and the cells' body-limit buffers the whole response, which would
+// hold a streamed answer until it ends. The cell snapshot adds one more at the end of each
+// stable route, its workload's revision Middleware (snapshot.go), which writes only the
+// X-LoopScale-Revision response header.
 
 // The route of an app that scales to zero leads to InterceptorService, an ExternalName Service
 // of the environment's namespace whose external name is the KEDA HTTP interceptor

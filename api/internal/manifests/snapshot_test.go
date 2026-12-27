@@ -236,6 +236,7 @@ func TestSnapshotGroupsEachObjectUnderItsUnit(t *testing.T) {
 		"Service/shop-api":                                           "shop-api-workload",
 		"ExternalSecret/shop-api-secrets-" + fixtureEnvSecretVersion: "shop-api-workload",
 		"ExternalSecret/shop-api-secrets-" + fixtureAppSecretVersion: "shop-api-workload",
+		"Middleware/shop-api-revision":                               "shop-api-workload",
 		"Certificate/tls-shop-api":                                   "shop-api-routes",
 		"Middleware/shop-api-body-limit":                             "shop-api-routes",
 		"IngressRoute/shop-api":                                      "shop-api-routes",
