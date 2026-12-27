@@ -554,6 +554,30 @@ releases:
               trustDomain: {{ required "cellIdentity.trustDomain is not set" .trustDomain | quote }}
 {{- end }}
 {{- end }}
+{{- $operatorCells := list }}
+{{- range .Values | get "cells" list }}
+{{- if eq (. | get "delivery" "GitOps") "Operator" }}
+{{- $operatorCells = append $operatorCells .id }}
+{{- end }}
+{{- end }}
+{{- if .Values | get "cellIdentity.enabled" false }}
+{{- $identityCells := .Values | get "cellIdentity.cells" list }}
+{{- if ne ($identityCells | sortAlpha | join ",") ($operatorCells | sortAlpha | join ",") }}
+{{- fail (printf "cellIdentity.cells %v must be the cells whose cells[].delivery is Operator, %v: the delivery agent claims commands only where the barrier fences the operator" $identityCells $operatorCells) }}
+{{- end }}
+{{- end }}
+{{- $thisCell := env "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$" }}
+{{- if and $thisCell (has $thisCell $operatorCells) }}
+      # The cell delivers by operator (cells[].delivery, #1296): it serves and registers the
+      # write barrier, from the build of the cell operator its delivery agent runs. Its
+      # registrations fail closed, so the chart runs three pods on three nodes with a
+      # disruption budget of two; the deploy's rollout check fails while fewer are ready.
+      - cellBarrier:
+          enabled: true
+          image:
+            registry: {{ required "platformImages.registry is not set" .Values.platformImages.registry | trimSuffix "/" | quote }}
+            tag: {{ required "platformImages.tags.loopruntime-cell-operator is not set" (index .Values.platformImages.tags "loopruntime-cell-operator") | quote }}
+{{- end }}
 {{- if eq (.Values | get "clusterTopology" "single-cluster") "multi-cluster" }}
       # B64 (end-to-end-deploy-validation-plan T2.3) — standalone-multi uses
       # prometheus-community/prometheus (no Operator CRDs). Disable PrometheusRule.
