@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -282,5 +284,97 @@ func TestTheRecordsRevisionsCountTowardNoSchema(t *testing.T) {
 	got, _, _ := unstructured.NestedMap(c.sent, "status")
 	if got["schemaVersion"] != float64(1) || got["confirmedRevision"] != float64(1) || got["candidateRevision"] != float64(2) {
 		t.Fatalf("status sent %v, want schemaVersion 1 with confirmedRevision 1 and candidateRevision 2", got)
+	}
+}
+
+// publishedFieldSince is the status field table of the newest published release of the
+// operator, as genpublished recorded it in published_status_schemas.json.
+func publishedFieldSince(t *testing.T) (string, map[string]int64) {
+	t.Helper()
+	raw, err := os.ReadFile("published_status_schemas.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var releases []struct {
+		Tag   string              `json:"tag"`
+		Table map[string][]string `json:"table"`
+	}
+	if err := json.Unmarshal(raw, &releases); err != nil {
+		t.Fatal(err)
+	}
+	for i := len(releases) - 1; i >= 0; i-- {
+		if releases[i].Table == nil {
+			continue
+		}
+		table, err := json.Marshal(releases[i].Table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		since, err := releaseapply.ParseFieldSince(table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return releases[i].Tag, since
+	}
+	t.Fatal("published_status_schemas.json records no release with a status field table")
+	return "", nil
+}
+
+// An operator that does not know the two fields, the newest published one, keeps operating
+// on a release whose status holds them: it decodes the release into types without them and
+// writes its status under the same field manager with the table it was released with. The
+// write is not refused, it drops the two fields and nothing else, and the roots record is
+// left as it was. The operator that knows them, rolled forward, writes them again before
+// any effect.
+func TestAnOperatorThatDoesNotKnowTheRestatedRevisionsKeepsOperating(t *testing.T) {
+	f := effectsFor(t, faults{snapshot: func(ns string) []byte { return imageSnapshot(t, ns, strings.Repeat("a", 64)) }})
+	p := reconcilerFor(t, f)
+	p.created()
+	if c, k := revisionsOnTheWire(t, p.key); c != 0 || k != 1 {
+		t.Fatalf("status confirmedRevision %d candidateRevision %d, want the candidate 1 before the rollback", c, k)
+	}
+	recordBefore := f.record(t)
+
+	tag, since := publishedFieldSince(t)
+	for _, field := range []string{"confirmedRevision", "candidateRevision"} {
+		if _, ok := since[field]; ok {
+			t.Fatalf("release %s already knows %s: the test needs a release that does not", tag, field)
+		}
+	}
+	held := read(t, p.key)
+	// The older operator refuses a status stamped with a schema it does not know: the
+	// restated revisions must not raise the stamp past its own.
+	if known := releaseapply.KnownSchema(since); held.Status.SchemaVersion > known {
+		t.Fatalf("status.schemaVersion %d with the restated revisions, and the operator of %s knows schema %d: it would refuse the release", held.Status.SchemaVersion, tag, known)
+	}
+	// What the older operator decodes: its types have no such fields.
+	held.Status.ConfirmedRevision, held.Status.CandidateRevision = 0, 0
+	st := stalledStatus(held, "OlderOperator")
+	if err := releaseapply.RecordStatusWith(context.Background(), admin, held, st, since, 1); err != nil {
+		t.Fatalf("the status write of the operator of %s on a release whose status holds the restated revisions: %v", tag, err)
+	}
+	after := stored(t, p.key)
+	for _, field := range []string{"confirmedRevision", "candidateRevision"} {
+		if _, found, _ := unstructured.NestedFieldNoCopy(after.Object, "status", field); found {
+			t.Errorf("status.%s kept after the write of an operator that does not know it, want it dropped with its manager's write", field)
+		}
+	}
+	if got := read(t, p.key); got.Status.Intent == nil || got.Status.Intent.Revision != 1 || got.Status.SchemaVersion != 1 {
+		t.Errorf("after the older operator's write: intent %+v, schemaVersion %d; want the intent of revision 1 kept, under schema 1", got.Status.Intent, got.Status.SchemaVersion)
+	}
+	if rec := f.record(t); !reflect.DeepEqual(rec, recordBefore) {
+		t.Fatalf("the roots record changed under the older operator's write: %+v, before %+v", rec, recordBefore)
+	}
+
+	// Rolled forward: the first pass restates the record and writes nothing else.
+	before := len(f.sink.all())
+	p.pass()
+	for _, e := range f.inNamespace(before) {
+		if e.Resource.Resource != "environmentreleases" {
+			t.Fatalf("the first pass after the roll forward wrote %s %s %s before the restated revisions", e.Verb, e.Resource.Resource, e.Name)
+		}
+	}
+	if c, k := revisionsOnTheWire(t, p.key); c != 0 || k != 1 {
+		t.Fatalf("status confirmedRevision %d candidateRevision %d after the roll forward, want the record's 0 and 1", c, k)
 	}
 }
