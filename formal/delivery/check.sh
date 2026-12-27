@@ -82,7 +82,7 @@ listing=${FORMAL_LIST_GROUPS:-false}
 # a job of their own.
 group_of() {
   case "$1" in
-    ChildWrites|AckAttempt|DeliveryProtocol|DeliveryProgress|AbsenceProof|RouteHysteresis|PendingConfiguration) echo delivery ;;
+    ChildWrites|AckAttempt|DeliveryProtocol|DeliveryProgress|AbsenceProof|RouteHysteresis|PendingConfiguration|DomainRoutes) echo delivery ;;
     StatusVersion)
       case "$2" in
         status-version-certification*|status-version-without-reactivation*) echo status-version-certification ;;
@@ -228,6 +228,10 @@ check pending-configuration-deadline-supersedes-pending PendingConfiguration inv
 check pending-configuration-registry-after-operation PendingConfiguration invariant:RegistryAdmitsEveryRevision 5
 check pending-configuration-render-without-changes-check PendingConfiguration invariant:SucceededIsServed 5
 check pending-configuration-set-renders-desired PendingConfiguration invariant:CarriesOnlyItsChanges 5
+check domain-routes DomainRoutes pass 5
+check domain-routes-deep DomainRoutes pass 60 extended
+check domain-routes-candidate-apps DomainRoutes invariant:ActiveKeepsItsRoute 5
+check domain-routes-failed-kept DomainRoutes invariant:FailedNotWanted 5
 
 # The one decision that activates or cancels a delivery operation (#1094, part (d)).
 check activation-decision ActivationDecision pass 5
