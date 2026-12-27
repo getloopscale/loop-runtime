@@ -153,7 +153,6 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if err != nil {
 		return reconcile.Result{}, err
 	}
-	scaled := snap.ScaledDeployments()
 	owners := map[string]*loopruntimev1.OwnershipRoot{}
 	for _, r := range snap.Roots {
 		root, err := a.root(ctx, w, release, r, names[r.Name])
@@ -173,6 +172,9 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if err != nil {
 		return a.stall(ctx, release, ReasonSnapshotInvalid, err)
 	}
+	// The Deployment each ScaledObject scales, by the instance names the cell applies them
+	// under: the snapshot's own names are not the ones in the cell.
+	scaled := celldelivery.Snapshot{Roots: snap.Roots, Objects: objects}.ScaledDeployments()
 	applied := map[string][]*unstructured.Unstructured{}
 	for _, o := range objects {
 		doc, err := json.Marshal(o.Manifest)
