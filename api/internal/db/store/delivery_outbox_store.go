@@ -42,6 +42,10 @@ type PostgresDeliveryOutbox struct {
 	// Deadlines are the observation timeout and the progress budget; zero values take
 	// the defaults (DefaultObservationTimeout, DefaultProgressBudget).
 	Deadlines DeliveryDeadlineSettings
+	// RendersStartingOperations is set only where a ports.DeliveryRenderer is wired into the
+	// decision worker: without one, RequestOperation refuses what the worker would have to
+	// render (ErrDeliveryRenderNotWired), so no operation starts that nothing can render.
+	RendersStartingOperations bool
 }
 
 var (
@@ -81,6 +85,7 @@ var deliveryFunctionErrors = map[string]error{
 	"LD032": ports.ErrDeliveryNotAcknowledged,
 	"LD033": ports.ErrDeliveryOperationEndsByTerminal,
 	"LD034": ports.ErrDeliveryCertificationRequestUnknown,
+	"LD038": ports.ErrDeliveryConfigurationChanged,
 }
 
 // deliveryError wraps err with what failed, and with the outbox's own error when a

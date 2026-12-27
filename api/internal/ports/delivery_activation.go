@@ -21,7 +21,8 @@ import (
 // delivery_finish_operation and delivery_record_revision use. In the same transaction it
 // records the operation's terminal through delivery_finish_operation (phase 6a), with the
 // DeliveryOperationTerminal below. That terminal is the only event of the operation's end
-// (deploy.succeeded, rollback.succeeded or deploy.cancelled); the decision emits no event
+// (deploy.succeeded, rollback.succeeded, or <kind>.cancelled with a promote reported as a
+// deploy, since 000115); the decision emits no event
 // of its own for it.
 
 // DeliveryDecisionOutcome is what the decision answered.

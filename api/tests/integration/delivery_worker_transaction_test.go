@@ -59,7 +59,7 @@ func TestDeliveryWorkerCallsAfterAClaimInItsTransactionAreRefused(t *testing.T) 
 			digest + `', '\x00'::bytea)`,
 		"settle": `SELECT delivery_settle_operation('` + doutTenant + `', '` + env.UID + `', '` + op + `')`,
 		"request": `SELECT delivery_request_operation('` + doutTenant + `', '` + env.UID + `', '` + op + `', 'deploy', '` +
-			digest + `', '{"roots":[]}'::bytea, 'rel', NULL, '')`,
+			digest + `', '{"roots":[]}'::bytea, 'rel', NULL, '', '{}'::jsonb, 0)`,
 		"claim": `SELECT delivery_claim_commands('cell-0', 60, 1)`,
 		"defer": `SELECT delivery_defer_command('cell-0', '` + id + `', '` + op + `', 0, 'x')`,
 		"fail":  `SELECT delivery_fail_command('cell-0', '` + id + `', '` + op + `', 'x')`,
