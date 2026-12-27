@@ -445,6 +445,18 @@ BEGIN
 END
 $$;
 
+-- Name: delivery_cell_claims_register(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_cell_claims_register() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+    INSERT INTO public.delivery_cell_claims (cell_id) VALUES (NEW.cell_id) ON CONFLICT DO NOTHING;
+    RETURN NULL;
+END
+$$;
+
 -- Name: delivery_claim_commands(text, double precision, integer); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.delivery_claim_commands(p_cell_id text, p_lease_seconds double precision, p_batch integer) RETURNS TABLE(id uuid, tenant_id text, environment_uid uuid, cell_id text, placement_epoch bigint, revision bigint, kind text, snapshot_digest text, claim_id uuid, claim_expires_at timestamp with time zone, attempts integer, operation_id uuid, operation_kind text, snapshot bytea)
@@ -483,6 +495,13 @@ BEGIN
     RETURNING c.id, c.tenant_id, c.environment_uid, c.cell_id, c.placement_epoch, c.revision,
         c.kind, c.snapshot_digest, c.claim_id, c.claim_expires_at, c.attempts,
         r.operation_id, r.operation_kind, r.snapshot;
+    UPDATE public.delivery_cell_claims k
+    SET last_claim_at = GREATEST(k.last_claim_at, clock_timestamp())
+    WHERE k.cell_id = ANY(ARRAY(
+        SELECT x.cell_id FROM public.delivery_cell_claims x
+        WHERE x.cell_id = p_cell_id
+        FOR NO KEY UPDATE SKIP LOCKED
+    ));
 END
 $$;
 
@@ -3502,6 +3521,13 @@ CREATE TABLE public.custom_domains (
 
 ALTER TABLE ONLY public.custom_domains FORCE ROW LEVEL SECURITY;
 
+-- Name: delivery_cell_claims; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.delivery_cell_claims (
+    cell_id text NOT NULL,
+    last_claim_at timestamp with time zone
+);
+
 -- Name: delivery_cell_observation_sessions; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.delivery_cell_observation_sessions (
@@ -4840,6 +4866,11 @@ ALTER TABLE ONLY public.cost_counters
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_pkey PRIMARY KEY (id);
 
+-- Name: delivery_cell_claims delivery_cell_claims_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_cell_claims
+    ADD CONSTRAINT delivery_cell_claims_pkey PRIMARY KEY (cell_id);
+
 -- Name: delivery_cell_observation_sessions delivery_cell_observation_sessions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.delivery_cell_observation_sessions
@@ -5813,6 +5844,10 @@ CREATE TRIGGER accounts_add_owner_member AFTER INSERT ON public.accounts FOR EAC
 
 CREATE TRIGGER custom_domains_notify_work AFTER INSERT OR UPDATE OF status ON public.custom_domains FOR EACH ROW EXECUTE FUNCTION public.custom_domains_notify_work();
 
+-- Name: cells delivery_cell_claims_register; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER delivery_cell_claims_register AFTER INSERT ON public.cells FOR EACH ROW EXECUTE FUNCTION public.delivery_cell_claims_register();
+
 -- Name: delivery_commands delivery_commands_guard; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE TRIGGER delivery_commands_guard BEFORE UPDATE ON public.delivery_commands FOR EACH ROW EXECUTE FUNCTION public.delivery_commands_guard();
@@ -5974,6 +6009,11 @@ ALTER TABLE ONLY public.cost_counters
 
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE RESTRICT;
+
+-- Name: delivery_cell_claims delivery_cell_claims_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_cell_claims
+    ADD CONSTRAINT delivery_cell_claims_cell_id_fkey FOREIGN KEY (cell_id) REFERENCES public.cells(cell_id) ON UPDATE CASCADE ON DELETE CASCADE;
 
 -- Name: delivery_cell_observation_sessions delivery_cell_observation_sessions_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 

@@ -87,7 +87,7 @@ func TestAddDeliveryGivesTheReporterTheBoundedReader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, reporter, err := addDelivery(mgr, cfg, newElectionGateway(func() bool { return true }))
+	_, reporter, err := addDelivery(mgr, cfg, newElectionGateway(func() bool { return true }), nil)
 	if err != nil {
 		t.Fatalf("addDelivery = %v", err)
 	}

@@ -26,6 +26,7 @@ import (
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/deliveryagent"
+	"github.com/getloopscale/loop-runtime/operators/internal/deliveryprogress"
 	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 	"github.com/getloopscale/loop-runtime/pkg/healthcheck"
 )
@@ -80,13 +81,16 @@ func run(cfg config) error {
 	if err != nil {
 		return fmt.Errorf("create manager: %w", err)
 	}
-	if _, _, err := addDelivery(mgr, cfg, gateway); err != nil {
+	// The leader is ready while the gateway answers it; a standby is ready while it waits
+	// for the lease (#1395).
+	progress := deliveryprogress.New(deliveryprogress.DefaultStale, time.Now)
+	if _, _, err := addDelivery(mgr, cfg, gateway, progress); err != nil {
 		return err
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		return fmt.Errorf("add health check: %w", err)
 	}
-	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+	if err := mgr.AddReadyzCheck("delivery-progress", progress.Check); err != nil {
 		return fmt.Errorf("add ready check: %w", err)
 	}
 	ctrl.Log.WithName("setup").Info("starting cell-operator", "controller", cfg.controller, "cell", cfg.cellID,
@@ -139,7 +143,8 @@ type cellGateway interface {
 
 // addDelivery adds the delivery agent and the status reporter to mgr, both under its
 // election, and returns them.
-func addDelivery(mgr ctrl.Manager, cfg config, gateway cellGateway) (*deliveryagent.Agent, *deliveryagent.Reporter, error) {
+// progress, when not nil, hears of the agent's work (deliveryagent.Config.Progress).
+func addDelivery(mgr ctrl.Manager, cfg config, gateway cellGateway, progress deliveryagent.Progress) (*deliveryagent.Agent, *deliveryagent.Reporter, error) {
 	// Reads go to the API server, never to an informer: the agent has no list or watch on
 	// releases to feed one, and a read-back must see the write.
 	kube, err := boundedClient(mgr.GetConfig(), mgr.GetScheme(), cfg.requestTimeout)
@@ -156,6 +161,7 @@ func addDelivery(mgr ctrl.Manager, cfg config, gateway cellGateway) (*deliveryag
 		PollInterval:      cfg.pollInterval,
 		MaxBackoff:        cfg.maxBackoff,
 		ReplyAttempts:     cfg.replyAttempts,
+		Progress:          progress,
 		Log:               ctrl.Log.WithName("delivery-agent"),
 	})
 	if err != nil {

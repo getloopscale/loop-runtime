@@ -142,7 +142,7 @@ func round(t *testing.T, restCfg *rest.Config, scheme *runtime.Scheme, cmd cella
 		t.Fatal(err)
 	}
 	gateway := &commandGateway{cmds: []cellapi.Command{cmd}}
-	agent, _, err := addDelivery(mgr, cfg, gateway)
+	agent, _, err := addDelivery(mgr, cfg, gateway, nil)
 	if err != nil {
 		t.Fatalf("addDelivery = %v", err)
 	}

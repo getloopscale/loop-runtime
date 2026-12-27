@@ -85,6 +85,10 @@ var unseenOnStaging = map[string]alertsignals.Unseen{
 		Reason:   "labelled by tenant, so the series starts when a tenant first reaches its build limit",
 		Evidence: `loop_runtime_builds_total{status="succeeded"}`,
 	},
+	`loop_runtime_delivery_last_claim_age_seconds`: {
+		Reason:   "set only for a cell whose delivery agent claimed once, and no cell runs the agent while cellDelivery.agent.enabled is false (#1094)",
+		Evidence: `loop_runtime_delivery_pending_commands`,
+	},
 	`loop_runtime_domain_tls_expiry_days`: {
 		Reason:   "set only for a custom domain whose certificate ends within 30 days",
 		Evidence: `loop_runtime_domain_health_checker_errors_total{check="tls_expiry"}`,

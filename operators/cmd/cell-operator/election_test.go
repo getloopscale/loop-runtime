@@ -184,7 +184,7 @@ func TestOnlyTheElectedAgentReports(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := addDelivery(mgr, cfg, g); err != nil {
+		if _, _, err := addDelivery(mgr, cfg, g, nil); err != nil {
 			t.Fatal(err)
 		}
 		mctx, cancel := context.WithCancel(ctx)
