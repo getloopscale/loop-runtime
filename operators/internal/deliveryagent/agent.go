@@ -387,7 +387,11 @@ func (a *Agent) target(ctx context.Context, cmd cellapi.Command) (target, *outco
 	case cmd.PlacementEpoch < reg.Spec.Epoch:
 		o := failWith("the command is for epoch %d and the cell authorizes epoch %d", cmd.PlacementEpoch, reg.Spec.Epoch)
 		return target{}, &o
-	case cmd.PlacementEpoch > reg.Spec.Epoch:
+	// A retire above the registration's epoch is for a cell the environment moved out of: the
+	// tenant controller registers only the cell that serves, so this one keeps the epoch it
+	// served in, and the move's retire and the deletion's carry the newer one (CheckRetireAhead
+	// in DeliveryProtocol). Refused, the deletion would wait for this cell for ever.
+	case cmd.PlacementEpoch > reg.Spec.Epoch && cmd.Kind != cellapi.CommandRetire:
 		o := giveBack(RetryNotRegistered, "the command is for epoch %d and the cell authorizes epoch %d so far", cmd.PlacementEpoch, reg.Spec.Epoch)
 		return target{}, &o
 	}

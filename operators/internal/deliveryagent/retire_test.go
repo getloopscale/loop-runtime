@@ -173,20 +173,39 @@ func TestAgentNeverRetiresBelowTheRetirementUnderWay(t *testing.T) {
 	wantRetired(t, roundOn(t, a, g, deletion), deletion)
 }
 
-// The registration's epoch holds for a retirement as for an apply, but a retirement is never
-// failed (the outbox refuses it, LD043): a retire of an epoch the cell does not authorize is
-// given back, and the cell is not asked.
-func TestAgentRetiresOnlyInTheEpochTheCellAuthorizes(t *testing.T) {
+// A retirement below the registration's epoch is not current: the cell authorizes a newer
+// placement, so the outbox holds a newer command. It is never failed (the outbox refuses it,
+// LD043): it is given back, and the cell is not asked.
+func TestAgentNeverRetiresBelowTheEpochTheCellAuthorizes(t *testing.T) {
 	e := newEnv(t, 2)
 	g := &gateway{}
 	r := &retirer{done: true}
 	a := newAgent(t, g, withRetirer(r))
 	older := e.retirement(1, 5)
 	wantDeferral(t, roundOn(t, a, g, older), older, deliveryagent.RetryNotRegistered, "the cell authorizes epoch 2")
-	newer := e.retirement(3, 5)
-	wantDeferral(t, roundOn(t, a, g, newer), newer, deliveryagent.RetryNotRegistered, "the cell authorizes epoch 2")
 	if asked := r.asked(); len(asked) != 0 {
-		t.Fatalf("the cell was asked %+v for an epoch it does not authorize", asked)
+		t.Fatalf("the cell was asked %+v for an epoch it no longer authorizes", asked)
+	}
+}
+
+// CheckRetireAhead in DeliveryProtocol (without-retire-ahead.cfg): the tenant controller
+// registers only the cell that serves, so a cell the environment moved out of keeps the
+// registration of the epoch it served in. The move's retire and the deletion's retire carry
+// the newer epoch, and the cell takes them at that key: refused, the deletion would wait for
+// that cell for ever.
+func TestAgentRetiresACellTheEnvironmentMovedOutOf(t *testing.T) {
+	e := newEnv(t, 1)
+	g := &gateway{}
+	r := &retirer{done: true}
+	a := newAgent(t, g, withRetirer(r))
+	apply := e.command(1, 1, "snapshot one")
+	wantAck(t, e, apply, roundOn(t, a, g, apply))
+
+	deletion := e.retirement(2, 3)
+	wantRetired(t, roundOn(t, a, g, deletion), deletion)
+	asked := r.asked()
+	if len(asked) != 1 || asked[0].Key != (deliveryagent.Key{Epoch: 2, Revision: 3}) || asked[0].Identity != e.id {
+		t.Fatalf("the cell was asked %+v, want one retirement of %s at epoch 2 revision 3", asked, e.id.EnvironmentUID)
 	}
 }
 
