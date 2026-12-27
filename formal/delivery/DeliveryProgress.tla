@@ -21,7 +21,10 @@
 (* - progress-broken: a broken content is cancelled and the content that  *)
 (*   served before comes back;                                            *)
 (* - progress-cell-down: with a cell lost for good a deletion that needs  *)
-(*   it never completes, and the safety invariants keep it pending.      *)
+(*   it never completes, and the safety invariants keep it pending;      *)
+(* - without-retire-ahead: a cell that takes a retire only at the epoch   *)
+(*   of its registration never takes the retire of a move, nor the       *)
+(*   deletion's after a move, and the deletion never completes.          *)
 (***************************************************************************)
 EXTENDS DeliveryProtocol
 
@@ -35,7 +38,7 @@ Fairness ==
          /\ WF_vars(RemoveCR(c)) /\ WF_vars(ReportDeleted(c))
          /\ \A o \in Objs : WF_vars(ApplyChild(c, o)) /\ WF_vars(Prune(c, o))
                             /\ WF_vars(DeleteChild(c, o))
-         /\ WF_vars(CloseRegistry(c)) /\ WF_vars(DeleteNamespace(c))
+         /\ WF_vars(CloseRegistry(c)) /\ WF_vars(DeleteNamespace(c)) /\ WF_vars(RegisterCell(c))
 
 LiveSpec == Spec /\ Fairness
 
@@ -78,6 +81,7 @@ ReturnLiveSpec ==
          /\ WF_vars(RemoveCR(c)) /\ WF_vars(ReportDeleted(c))
          /\ \A o \in Objs : WF_vars(ApplyChild(c, o)) /\ WF_vars(Prune(c, o))
                             /\ WF_vars(DeleteChild(c, o))
+         /\ WF_vars(RegisterCell(c))
 
 ReturnCompletes == <>[](desired.epoch = MaxEpoch /\ Converged)
 =============================================================================
