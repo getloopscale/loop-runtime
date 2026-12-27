@@ -72,6 +72,16 @@
    - an environment with no ACTIVE release: a change with nothing to start on
      stays desired and its operation waits for the next deploy, which folds it.
 
+ The deletion of the environment (delivery_record_deletion, migration
+ delivery_environment_deletion) is one transaction: it ends every operation that
+ has not ended as cancelled, with ENVIRONMENT_DELETED, and from then on no
+ operation is asked for and no revision is recorded (LD040). The operations
+ that wait (the pending set's carrier, its members, the changes folded into the
+ operation in flight) end first; the operation in flight, or starting, ends
+ last, so its terminal transition finds nothing to hand on or to start.
+ AllowDelete = FALSE leaves the deletion out, as every configuration but the
+ deletion's does, so their state space is the one they were measured with.
+
  Mutants, one guard removed each:
    - FoldIntoDeploy = FALSE: a configuration change supersedes the pending deploy;
    - FoldIntoNewDeploy = FALSE: a deploy supersedes the pending configuration set;
@@ -86,7 +96,11 @@
    - SameKindOnly = FALSE: a configuration change supersedes the changes of every
      kind in its set;
    - DeadlineStartsPending = FALSE: a deploy that fails on its deadline supersedes
-     the pending set, as the first draft of the progress deadline did.
+     the pending set, as the first draft of the progress deadline did;
+   - CancelPendingFirst = FALSE: the deletion ends the operation in flight first,
+     whose terminal transition starts the next operation, and then cancels the
+     operations still pending;
+   - RefuseAfterDelete = FALSE: an operation is still asked for after the deletion.
 *)
 EXTENDS Naturals, FiniteSets
 
@@ -101,7 +115,10 @@ CONSTANTS
     RenderEveryKind,
     FoldIntoStartingDeploy,
     SameKindOnly,
-    DeadlineStartsPending
+    DeadlineStartsPending,
+    AllowDelete,         \* the environment may be deleted
+    CancelPendingFirst,
+    RefuseAfterDelete
 
 Kinds == {"domain", "scale"}
 None == 0
@@ -119,9 +136,13 @@ VARIABLES
     wantCfg,         \* the desired value of each kind
     failedRels,      \* releases whose deploy failed because of the release
     failedVals,      \* <<kind, value>> pairs whose apply failed
-    cancels
+    cancels,
+    deleted          \* the environment's deletion was recorded
 
-vars == <<ops, inflight, pending, active, nextRel, wantCfg, failedRels, failedVals, cancels>>
+vars == <<ops, inflight, pending, active, nextRel, wantCfg, failedRels, failedVals, cancels, deleted>>
+
+\* No operation is asked for once the deletion was recorded (LD040).
+Open == ~deleted \/ ~RefuseAfterDelete
 
 Ids == DOMAIN ops
 NextId == Cardinality(Ids) + 1
@@ -155,9 +176,11 @@ Init ==
     /\ nextRel = 1 /\ wantCfg = Base
     /\ failedRels = {} /\ failedVals = {}
     /\ cancels = 0
+    /\ deleted = FALSE
 
 \* A deploy of a new release is asked for. It is rendered when it starts.
 RequestDeploy ==
+    /\ Open
     /\ nextRel < MaxReleases
     /\ nextRel' = nextRel + 1
     /\ LET id == NextId
@@ -176,9 +199,10 @@ RequestDeploy ==
                                  ELSE IF i \in MembersF(f, P)
                                  THEN [f[i] EXCEPT !.state = "superseded", !.by = id, !.folded = None]
                                  ELSE f[i]]
-    /\ UNCHANGED <<active, wantCfg, failedRels, failedVals, cancels>>
+    /\ UNCHANGED <<active, wantCfg, failedRels, failedVals, cancels, deleted>>
 
 RequestConfig(k) ==
+    /\ Open
     /\ wantCfg[k] < MaxConfigs
     /\ LET c == wantCfg[k] + 1
            rel == IF inflight # None /\ ~RenderAtStart THEN ops[inflight].rel ELSE AtStart
@@ -228,7 +252,7 @@ RequestConfig(k) ==
                                     THEN [f[i] EXCEPT !.folded = id]
                                     ELSE f[i]]
                        /\ pending' = carrier /\ inflight' = inflight
-    /\ UNCHANGED <<active, nextRel, failedRels, failedVals, cancels>>
+    /\ UNCHANGED <<active, nextRel, failedRels, failedVals, cancels, deleted>>
 
 \* The user cancels the pending deploy. Its folded changes wait as a set of their own.
 CancelPending ==
@@ -243,12 +267,13 @@ CancelPending ==
                        ELSE ops[i]]
           /\ pending' = h
     /\ cancels' = cancels + 1
-    /\ UNCHANGED <<inflight, active, nextRel, wantCfg, failedRels, failedVals>>
+    /\ UNCHANGED <<inflight, active, nextRel, wantCfg, failedRels, failedVals, deleted>>
 
 \* The worker renders the starting operation under the environment's lock: a
 \* deploy with its release and the desired configuration, a configuration set
 \* with the active release, the active values and its own changes.
 RenderStart ==
+    /\ ~deleted
     /\ inflight # None /\ ops[inflight].state = "starting"
     /\ RenderEveryKind \/ ops[inflight].kind = "deploy"
     /\ LET c == inflight
@@ -257,7 +282,7 @@ RenderStart ==
                              ![c].rel = IF o.rel = AtStart THEN active.rel ELSE o.rel,
                              ![c].cfg = IF o.kind = "deploy" THEN wantCfg
                                         ELSE [k \in Kinds |-> ValOf(ops, MembersF(ops, c), k, active.cfg[k])]]
-    /\ UNCHANGED <<inflight, pending, active, nextRel, wantCfg, failedRels, failedVals, cancels>>
+    /\ UNCHANGED <<inflight, pending, active, nextRel, wantCfg, failedRels, failedVals, cancels, deleted>>
 
 Outcomes == {"ok", "release", "deadline", "render"} \cup Kinds
 
@@ -313,10 +338,47 @@ Finish(b) ==
                                  ELSE failedVals \cup {<<j, o.cfg[j]>> : j \in changed}
                 /\ ops' = IF next = None THEN e ELSE Start(e, next)
                 /\ inflight' = next /\ pending' = None
-    /\ UNCHANGED <<nextRel, wantCfg, cancels>>
+    /\ UNCHANGED <<nextRel, wantCfg, cancels, deleted>>
+
+\* The environment is deleted. Cancelled is a terminal of its own, with the cause
+\* "deleted"; the served revision stays until the cells retire it.
+Cancelled(f, i) == [f[i] EXCEPT !.state = "cancelled", !.cause = "deleted", !.folded = None]
+
+\* The operations that wait end as cancelled.
+CancelWaiting(f) == [i \in DOMAIN f |-> IF f[i].state = "pending" THEN Cancelled(f, i) ELSE f[i]]
+
+\* The operation io in flight, or starting, ends as cancelled through the terminal
+\* transition (delivery_finish_operation): the pending set P starts next, or with none
+\* the live changes folded into io start as a set of their own. Gives the operations and
+\* the operation that started, or None.
+FinishCancelled(f, io, P) ==
+    LET M == IF io = None THEN {} ELSE FoldedF(f, io)
+        next == IF io = None THEN None
+                ELSE IF P # None THEN P
+                ELSE IF M # {} THEN CHOOSE m \in M : TRUE ELSE None
+        f1 == [i \in DOMAIN f |->
+                 IF i = io THEN Cancelled(f, i)
+                 ELSE IF i \in M /\ i = next THEN [f[i] EXCEPT !.folded = None, !.rel = AtStart]
+                 ELSE IF i \in M THEN [f[i] EXCEPT !.folded = next]
+                 ELSE f[i]]
+    IN [ops |-> IF next = None THEN f1 ELSE Start(f1, next), next |-> next]
+
+\* delivery_record_deletion: it clears the pending pointer, cancels the operations that
+\* wait, then ends the one in flight, whose terminal transition finds nothing to start.
+\* The mutant ends the one in flight first and cancels what is still pending after.
+Delete ==
+    /\ AllowDelete /\ ~deleted
+    /\ deleted' = TRUE
+    /\ IF CancelPendingFirst
+       THEN LET r == FinishCancelled(CancelWaiting(ops), inflight, None)
+            IN /\ ops' = r.ops /\ inflight' = r.next
+       ELSE LET r == FinishCancelled(ops, inflight, pending)
+            IN /\ ops' = CancelWaiting(r.ops) /\ inflight' = r.next
+    /\ pending' = None
+    /\ UNCHANGED <<active, nextRel, wantCfg, failedRels, failedVals, cancels>>
 
 Next ==
-    \/ RequestDeploy \/ CancelPending \/ RenderStart
+    \/ RequestDeploy \/ CancelPending \/ RenderStart \/ Delete
     \/ \E k \in Kinds : RequestConfig(k)
     \/ \E b \in Outcomes : Finish(b)
 
@@ -329,6 +391,7 @@ TypeOK ==
     /\ (inflight = None) => (pending = None)
     /\ \A i \in Ids : ops[i].state \in Terminal \cup {"pending", "starting", "in_flight"}
     /\ \A i \in Ids : (ops[i].state = "starting") => (i = inflight)
+    /\ deleted \in BOOLEAN
 
 \* Every operation that has not ended is in flight, pending, or folded into one of
 \* those: none is orphaned.
@@ -367,9 +430,10 @@ NewestSucceeded ==
 
 \* 2. With nothing running, the environment serves the desired value of each
 \* kind unless that value's apply failed, and the newest release that succeeded.
+\* A deletion cancels the changes that wait, so their values stay desired and unserved.
 ServesTheNewest ==
     (inflight = None) =>
-        /\ \A k \in Kinds : active.cfg[k] = wantCfg[k] \/ <<k, wantCfg[k]>> \in failedVals
+        /\ ~deleted => \A k \in Kinds : active.cfg[k] = wantCfg[k] \/ <<k, wantCfg[k]>> \in failedVals
         /\ active.rel = NewestSucceeded
 
 \* A release reaches a cell, in flight or active, only as a deploy of it or after
@@ -397,6 +461,11 @@ RenderedOnlyItsSet ==
 StartingEnds ==
     \A i \in 1..(MaxReleases + 2 * MaxConfigs) :
         (i \in Ids /\ ops[i].state = "starting") ~> (i \in Ids /\ ops[i].state \in {"in_flight", "failed"})
+
+\* 4. Once the deletion was recorded, no operation is in flight, starting or pending,
+\* and none is folded into another: every one of them ended.
+NothingOpenAfterDelete ==
+    deleted => (inflight = None /\ pending = None /\ \A i \in Ids : ~Live(i))
 
 \* Every operation ends.
 EveryOperationEnds ==

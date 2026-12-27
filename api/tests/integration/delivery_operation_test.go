@@ -765,7 +765,7 @@ func TestDeliveryReasonCodesMatchTheSchema(t *testing.T) {
 	env := f.environment(t, doutTenant, "op-codes", "cell-0")
 	transitionOf := func(code events.FailureReason) ports.DeliveryTransition {
 		switch code {
-		case events.FailureCancelledByUser:
+		case events.FailureCancelledByUser, events.FailureEnvironmentDeleted:
 			return ports.DeliveryTransitionCancelled
 		case events.FailureSuperseded:
 			return ports.DeliveryTransitionSuperseded

@@ -69,6 +69,8 @@ const (
 	FailureEnvironmentRecovering FailureReason = "ENVIRONMENT_RECOVERING"
 	// The deploy's operation already asked the environment for another release.
 	FailureDeliveryConflict FailureReason = "DELIVERY_OPERATION_CONFLICT"
+	// The environment was deleted before the operation became ACTIVE.
+	FailureEnvironmentDeleted FailureReason = "ENVIRONMENT_DELETED"
 )
 
 // FailureReasons is every code, in a fixed order.
@@ -80,6 +82,7 @@ var FailureReasons = []FailureReason{
 	FailureAppSpecInvalid, FailureBuildSubmit, FailureBuildLost, FailureImageSize,
 	FailureCellCapacity, FailureManifest, FailurePlatform, FailureCancelledByUser,
 	FailureEnvironmentRecovering, FailureDeliveryConflict,
+	FailureEnvironmentDeleted,
 }
 
 // Valid reports whether r is one of FailureReasons.

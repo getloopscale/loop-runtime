@@ -288,6 +288,9 @@ check pending-configuration-render-skips-configuration PendingConfiguration prop
 check pending-configuration-render-carries-waiting PendingConfiguration invariant:RenderedOnlyItsSet 5
 check pending-configuration-cross-kind-supersede PendingConfiguration invariant:IndependentKindsSurvive 5
 check pending-configuration-deadline-supersedes-pending PendingConfiguration invariant:NoDeployLost 5
+check pending-configuration-delete PendingConfiguration pass 5
+check pending-configuration-delete-in-flight-first PendingConfiguration invariant:NothingOpenAfterDelete 5
+check pending-configuration-delete-open-after PendingConfiguration invariant:NothingOpenAfterDelete 5
 
 # The one decision that activates or cancels a delivery operation (#1094, part (d)).
 check activation-decision ActivationDecision pass 5
@@ -509,6 +512,8 @@ check without-compensation DeliveryProtocol invariant:ServedNeverCancelled 20
 check without-ack-read-back DeliveryProtocol invariant:AckTruthful 20
 check without-prepare-first DeliveryProtocol invariant:TrafficTargetIntact 20
 check without-route-confirmation DeliveryProtocol invariant:TrafficTargetIntact 20
+check without-delete-every-cell DeliveryProtocol invariant:NoForgottenCell 20
+check without-confirm-all-cells DeliveryProtocol invariant:NoLeftoverAfterDelete 20
 
 if [ "$profile" = quick ]; then
   check safety DeliveryProtocol pass 30
