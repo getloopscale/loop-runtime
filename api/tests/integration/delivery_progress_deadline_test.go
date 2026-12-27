@@ -602,3 +602,18 @@ func TestProgressDeadlineKeepsTheCellsClock(t *testing.T) {
 		t.Fatalf("the cell's clock is %s after the judgement, want the instant it judged at, after %s", after, before)
 	}
 }
+
+// The failure ends the operation under READ COMMITTED, as every terminal transition must
+// (000113, LD035), even when the worker's sessions default to REPEATABLE READ.
+func TestProgressDeadlineFailsUnderReadCommitted(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, op, rev := f.newDeployed(t, "dl-read-committed", "web")
+	isolation := f.recordIsolation(t, "platform_events", "NEW.event_type = 'deploy.failed'")
+	f.spent(t, env, rev, uuid.NewString())
+	if d := f.fail(t, env, op); d.Outcome != ports.DeliveryDecisionFailed {
+		t.Fatalf("progress deadline under a REPEATABLE READ default = %+v, want failed", d)
+	}
+	if got := isolation(); got != "read committed" {
+		t.Fatalf("the failure ran under %q, want read committed", got)
+	}
+}
