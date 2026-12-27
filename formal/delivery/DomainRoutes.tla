@@ -22,18 +22,22 @@
      domain is active, by leaving it out; an entry of a domain that is not active yet is
      refused, and the change fails with every domain it was adding;
    - a domain that fails, by its change or by the provisioning timeout, asks for a change
-     without it, so the next deploy does not route it again. Without that, the failed
-     change stays the newest list and the next deploy carries the failed domain;
+     without it. That request may fail (a write to the registration, the database), and
+     nothing asks again, so the failed change can stay the newest list;
+   - a deploy renders the newest list without the domains the store no longer lists as
+     active or being provisioned: one that failed, or whose row was deleted, since the list
+     was recorded;
    - a removed domain is deleted once a change without it succeeded.
 
  Invariants:
    - ActiveKeepsItsRoute: an active domain whose app the served release has is routed;
-   - FailedNotWanted: a failed domain is not in the list the next deploy carries.
+   - DeployRendersOnlyListedDomains: no deploy rendered a domain the store did not list.
 
  Mutants (constants that turn one rule off, each with a configuration that expects the
  invariant it breaks to be violated):
    - WholeList = FALSE builds the list from the candidate's apps (ActiveKeepsItsRoute);
-   - RemoveFailed = FALSE asks for nothing when a domain fails (FailedNotWanted).
+   - StoreFilter = FALSE renders a deploy's list as it was recorded
+     (DeployRendersOnlyListedDomains).
 *)
 EXTENDS Naturals, FiniteSets
 
@@ -41,7 +45,7 @@ CONSTANTS
   MaxDeploys,     \* deploys asked for in a behaviour
   MaxChanges,     \* domain changes asked for by an add or a removal
   WholeList,      \* the list holds every domain, not only those of the candidate's apps
-  RemoveFailed    \* a domain that fails asks for a change without it
+  StoreFilter     \* a deploy leaves out what the store no longer lists
 
 Apps == {"api", "web"}
 Hosts == {"x", "y"}
@@ -58,9 +62,10 @@ VARIABLES
     pend,       \* the domain change that waits for its turn
     desired,    \* the newest list asked for: what the next deploy carries
     deploys,
-    changes
+    changes,
+    unlisted    \* a deploy rendered a domain the store did not list
 
-vars == <<status, served, inflight, pend, desired, deploys, changes>>
+vars == <<status, served, inflight, pend, desired, deploys, changes, unlisted>>
 
 Listed == {g \in Hosts : status[g] \in {"active", "provisioning"}}
 CandApps == IF inflight.on THEN inflight.apps ELSE served.apps
@@ -71,14 +76,15 @@ Ask(list) ==
     /\ pend' = [on |-> TRUE, list |-> list]
     /\ desired' = list
 
-\* Domains of S fail with st as their rows; with RemoveFailed, a change without them is asked
-\* for when the newest list still carries one.
-FailWith(S, st) ==
+\* Domains of S fail with st as their rows; a change without them is asked for when the newest
+\* list still carries one, and that request may fail. The change waiting is idle otherwise.
+FailWith(S, st, idle) ==
     LET left == {g \in Hosts : st[g] \in {"active", "provisioning"}}
     IN /\ status' = st
-       /\ IF RemoveFailed /\ desired \cap S # {}
-            THEN Ask(ListOf(left))
-            ELSE UNCHANGED <<pend, desired>>
+       /\ \/ /\ desired \cap S # {}
+             /\ Ask(ListOf(left))
+          \/ /\ pend' = idle
+             /\ UNCHANGED desired
 
 Init ==
     /\ status = [h \in Hosts |-> "none"]
@@ -88,12 +94,13 @@ Init ==
     /\ desired = {}
     /\ deploys = 0
     /\ changes = 0
+    /\ unlisted = FALSE
 
 \* A domain is verified (again, after it failed) and claimed for provisioning.
 Claim(h) ==
     /\ status[h] \in {"none", "failed"}
     /\ status' = [status EXCEPT ![h] = "provisioning"]
-    /\ UNCHANGED <<served, inflight, pend, desired, deploys, changes>>
+    /\ UNCHANGED <<served, inflight, pend, desired, deploys, changes, unlisted>>
 
 \* The provisioner asks for the change that adds h.
 RequestAdd(h) ==
@@ -102,16 +109,16 @@ RequestAdd(h) ==
     /\ changes < MaxChanges
     /\ changes' = changes + 1
     /\ IF HostApp[h] \notin CandApps
-         THEN /\ FailWith({h}, [status EXCEPT ![h] = "failed"])
+         THEN /\ FailWith({h}, [status EXCEPT ![h] = "failed"], pend)
          ELSE /\ Ask(ListOf(Listed))
               /\ UNCHANGED status
-    /\ UNCHANGED <<served, inflight, deploys>>
+    /\ UNCHANGED <<served, inflight, deploys, unlisted>>
 
 \* The provisioning of h takes too long, and the health checker fails it.
 Timeout(h) ==
     /\ status[h] = "provisioning"
-    /\ FailWith({h}, [status EXCEPT ![h] = "failed"])
-    /\ UNCHANGED <<served, inflight, deploys, changes>>
+    /\ FailWith({h}, [status EXCEPT ![h] = "failed"], pend)
+    /\ UNCHANGED <<served, inflight, deploys, changes, unlisted>>
 
 \* The owner removes an active domain; the provisioner asks for the change without it.
 Remove(h) ==
@@ -120,20 +127,22 @@ Remove(h) ==
     /\ changes' = changes + 1
     /\ status' = [status EXCEPT ![h] = "removing"]
     /\ Ask(ListOf(Listed \ {h}))
-    /\ UNCHANGED <<served, inflight, deploys>>
+    /\ UNCHANGED <<served, inflight, deploys, unlisted>>
 
 Deploy(apps) ==
     /\ ~inflight.on
     /\ deploys < MaxDeploys
     /\ deploys' = deploys + 1
-    /\ inflight' = [on |-> TRUE, apps |-> apps, list |-> desired]
+    /\ LET list == IF StoreFilter THEN desired \cap Listed ELSE desired
+       IN /\ inflight' = [on |-> TRUE, apps |-> apps, list |-> list]
+          /\ unlisted' = (unlisted \/ ~(list \subseteq Listed))
     /\ UNCHANGED <<status, served, pend, desired, changes>>
 
 DeployEnds(ok) ==
     /\ inflight.on
     /\ inflight' = NoDeploy
     /\ served' = IF ok THEN [apps |-> inflight.apps, list |-> inflight.list] ELSE served
-    /\ UNCHANGED <<status, pend, desired, deploys, changes>>
+    /\ UNCHANGED <<status, pend, desired, deploys, changes, unlisted>>
 
 \* The waiting change renders on the served release, and its revision is applied or not.
 ChangeEnds(applied) ==
@@ -155,9 +164,8 @@ ChangeEnds(applied) ==
                        /\ pend' = NoChange
                        /\ UNCHANGED <<status, desired>>
                     \/ /\ adding # {}
-                       /\ pend' = NoChange
-                       /\ FailWith(adding, [g \in Hosts |-> IF g \in adding THEN "failed" ELSE status[g]])
-    /\ UNCHANGED <<inflight, deploys, changes>>
+                       /\ FailWith(adding, [g \in Hosts |-> IF g \in adding THEN "failed" ELSE status[g]], NoChange)
+    /\ UNCHANGED <<inflight, deploys, changes, unlisted>>
 
 Next ==
     \/ \E h \in Hosts : Claim(h) \/ RequestAdd(h) \/ Timeout(h) \/ Remove(h)
@@ -174,11 +182,11 @@ TypeOK ==
     /\ pend.on \in BOOLEAN /\ pend.list \subseteq Hosts
     /\ desired \subseteq Hosts
     /\ deploys \in 0..MaxDeploys
+    /\ unlisted \in BOOLEAN
 
 ActiveKeepsItsRoute ==
     \A h \in Hosts : (status[h] = "active" /\ HostApp[h] \in served.apps) => h \in Routed
 
-FailedNotWanted ==
-    \A h \in Hosts : status[h] = "failed" => h \notin desired
+DeployRendersOnlyListedDomains == ~unlisted
 
 =============================================================================

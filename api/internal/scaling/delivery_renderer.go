@@ -78,13 +78,22 @@ func (r *DeliveryRenderer) Render(ctx context.Context, in ports.DeliveryRenderIn
 		// dropped; a domain it adds to an app the release lacks would never be routed, so the
 		// change is refused (formal/delivery/DomainRoutes.tla).
 		releaseKind := !ports.DeliveryConfigurationKinds[in.OperationKind]
+		entries := domains.Domains
+		if releaseKind {
+			// The list was recorded before the deploy; a domain that failed or was deleted
+			// since is not routed, even when the change without it could not be asked for
+			// (formal/delivery/DomainRoutes.tla, DeployRendersOnlyListedDomains).
+			if entries, err = r.stillListed(ctx, release, entries); err != nil {
+				return nil, fmt.Errorf("%s: %w", what, err)
+			}
+		}
 		leftOut := func(app, host string) (bool, error) {
 			if releaseKind {
 				return true, nil
 			}
 			return r.active(ctx, release, app, host)
 		}
-		if err := routeDomains(input.Apps, domains.Domains, leftOut); err != nil {
+		if err := routeDomains(input.Apps, entries, leftOut); err != nil {
 			return nil, fmt.Errorf("%s: release %s: %w", what, release.ID, err)
 		}
 	}
@@ -145,6 +154,34 @@ func routeDomains(apps []manifests.AppManifestInput, entries []ports.DomainEntry
 		}
 	}
 	return nil
+}
+
+// stillListed is the entries whose host the store lists for its app as active or being
+// provisioned.
+func (r *DeliveryRenderer) stillListed(ctx context.Context, release *db.Release, entries []ports.DomainEntry) ([]ports.DomainEntry, error) {
+	if r.Scaler.Domains == nil {
+		return entries, nil
+	}
+	listed := map[string]map[string]bool{}
+	kept := make([]ports.DomainEntry, 0, len(entries))
+	for _, e := range entries {
+		hosts, read := listed[e.App]
+		if !read {
+			rows, err := r.Scaler.Domains.ListActiveByApp(ctx, release.TenantID, release.ProjectID, e.App, release.Environment)
+			if err != nil {
+				return nil, fmt.Errorf("read the custom domains of app %s: %w", e.App, err)
+			}
+			hosts = map[string]bool{}
+			for _, d := range rows {
+				hosts[d.Domain] = d.Status == string(statemachine.DomainActive) || d.Status == string(statemachine.DomainProvisioning)
+			}
+			listed[e.App] = hosts
+		}
+		if hosts[e.Host] {
+			kept = append(kept, e)
+		}
+	}
+	return kept, nil
 }
 
 // active reports whether host is an active custom domain of app in release's environment.

@@ -170,16 +170,18 @@ const FailedRemovalRetry = 10 * time.Minute
 // the same list. A superseded change never does. A failed one does only when it was asked
 // for in d's current attempt, after the domain entered its status: a domain verified again
 // after its change failed asks again. A failed removal is asked for again once it is
-// FailedRemovalRetry old.
+// FailedRemovalRetry old, whatever its UpdatedAt.
 func (c *OperatorDomainChange) stillAnswers(newest ports.DeliveryChangeRecord, d ports.CustomDomain, step ports.DomainChangeStep) bool {
 	switch newest.State {
 	case ports.DeliveryOperationState(ports.DeliveryTransitionSuperseded):
 		return false
 	case ports.DeliveryOperationState(ports.DeliveryTransitionFailed):
-		if newest.RequestedAt.Before(d.UpdatedAt) {
-			return false
+		// The provisioner claims a removing domain on every scan, which moves its UpdatedAt,
+		// so a removal waits by the age of the failed change alone.
+		if step == ports.DomainChangeRemove {
+			return c.now().Sub(newest.RequestedAt) < FailedRemovalRetry
 		}
-		return step == ports.DomainChangeAdd || c.now().Sub(newest.RequestedAt) < FailedRemovalRetry
+		return !newest.RequestedAt.Before(d.UpdatedAt)
 	}
 	return true
 }

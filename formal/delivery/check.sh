@@ -231,7 +231,7 @@ check pending-configuration-set-renders-desired PendingConfiguration invariant:C
 check domain-routes DomainRoutes pass 5
 check domain-routes-deep DomainRoutes pass 60 extended
 check domain-routes-candidate-apps DomainRoutes invariant:ActiveKeepsItsRoute 5
-check domain-routes-failed-kept DomainRoutes invariant:FailedNotWanted 5
+check domain-routes-recorded-list DomainRoutes invariant:DeployRendersOnlyListedDomains 5
 
 # The one decision that activates or cancels a delivery operation (#1094, part (d)).
 check activation-decision ActivationDecision pass 5

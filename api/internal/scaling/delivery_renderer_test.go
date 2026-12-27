@@ -352,7 +352,10 @@ func TestTheRenderRefusesAListThatMakesNoValidSnapshot(t *testing.T) {
 // fail for the domain the app had.
 func TestADeployRendersOnlyTheDomainsOfTheAppsItsReleaseHas(t *testing.T) {
 	// Arrange
-	renderer := shopRenderer(storeDomains{})
+	renderer := shopRenderer(storeDomains{
+		"api": {{ID: "d-1", Domain: "shop.example.com", AppName: "api", Status: "active"}},
+		"web": {{ID: "d-2", Domain: "web.example.com", AppName: "web", Status: "active"}},
+	})
 	in := ports.DeliveryRenderInput{
 		TenantID: "tn-1", OperationKind: ports.DeliveryOperationDeploy, ReleaseID: "rel-1",
 		Configurations: []ports.DeliveryConfigurationChange{domainChange(t, "op-1",
@@ -442,6 +445,60 @@ func TestADomainChangeIsNotRefusedWhenTheStoreCannotSayADomainIsActive(t *testin
 
 	// Assert
 	if err == nil || errors.Is(err, ports.ErrDeliveryRenderRefused) || errors.Is(err, ports.ErrDeliveryDomainAppNotInRelease) {
+		t.Fatalf("Render = %v, want an error that is not a refusal", err)
+	}
+}
+
+// A deploy leaves out a domain of its list that the store no longer lists as active or being
+// provisioned: one that failed, or whose row was deleted, after the list was recorded. The
+// list may still carry it when the change without it could not be asked for
+// (formal/delivery/DomainRoutes.tla, DeployRendersOnlyListedDomains).
+func TestADeployLeavesOutADomainTheStoreNoLongerLists(t *testing.T) {
+	// Arrange
+	renderer := shopRenderer(storeDomains{"api": {
+		{ID: "d-1", Domain: "shop.example.com", AppName: "api", Status: "active"},
+		{ID: "d-2", Domain: "new.example.com", AppName: "api", Status: "provisioning"},
+	}})
+	in := ports.DeliveryRenderInput{
+		TenantID: "tn-1", OperationKind: ports.DeliveryOperationDeploy, ReleaseID: "rel-1",
+		Configurations: []ports.DeliveryConfigurationChange{domainChange(t, "op-1",
+			ports.DomainEntry{App: "api", Host: "shop.example.com", CertificateSource: ports.DomainCertificateCertManager},
+			ports.DomainEntry{App: "api", Host: "new.example.com", CertificateSource: ports.DomainCertificateCertManager},
+			ports.DomainEntry{App: "api", Host: "failed.example.com", CertificateSource: ports.DomainCertificateCertManager})},
+	}
+
+	// Act
+	snapshot, err := renderer.Render(context.Background(), in)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("Render = %v, want a snapshot", err)
+	}
+	entries := snapshotEntries(t, snapshot)
+	for host, want := range map[string]int{"shop.example.com": 1, "new.example.com": 1, "failed.example.com": 0} {
+		if routes := objectsFor(entries, "IngressRoute", host); len(routes) != want {
+			t.Errorf("IngressRoutes for %s = %v, want %d", host, routes, want)
+		}
+	}
+}
+
+// A deploy whose list cannot be checked against the store is not refused: the render is tried
+// again.
+func TestADeployIsNotRefusedWhenTheStoreCannotBeRead(t *testing.T) {
+	// Arrange
+	renderer := shopRenderer(storeDomains{})
+	renderer.Scaler.Domains = unreadableDomains{}
+	in := ports.DeliveryRenderInput{
+		TenantID: "tn-1", OperationKind: ports.DeliveryOperationDeploy, ReleaseID: "rel-1",
+		Configurations: []ports.DeliveryConfigurationChange{domainChange(t, "op-1",
+			ports.DomainEntry{App: "api", Host: "shop.example.com", CertificateSource: ports.DomainCertificateCertManager})},
+	}
+
+	// Act
+	_, err := renderer.Render(context.Background(), in)
+
+	// Assert
+	if err == nil || errors.Is(err, ports.ErrDeliveryRenderRefused) {
 		t.Fatalf("Render = %v, want an error that is not a refusal", err)
 	}
 }

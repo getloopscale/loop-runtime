@@ -235,10 +235,11 @@ func (p *DomainProvisioner) failProvisioning(ctx context.Context, d ports.Custom
 }
 
 // leaveDomainList asks, for a domain that failed in an environment registered for delivery,
-// the domain change without it. The failed change stays the environment's list otherwise,
-// and the next deploy routes the failed domain again (formal/delivery/DomainRoutes.tla,
-// FailedNotWanted). A change that cannot be asked for now is logged: the next domain change
-// of the environment leaves the domain out too, since a failed domain is never listed.
+// the domain change without it, so the cell stops serving a route the change gave it. A
+// change that cannot be asked for now is logged and not asked again: a deploy leaves out a
+// domain the store no longer lists (formal/delivery/DomainRoutes.tla,
+// DeployRendersOnlyListedDomains), and the next domain change of the environment leaves it
+// out too, since a failed domain is never listed.
 func leaveDomainList(ctx context.Context, changes ports.DeliveryDomainChanges, d ports.CustomDomain, log *slog.Logger) {
 	if changes == nil {
 		return

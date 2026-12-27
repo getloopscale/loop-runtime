@@ -340,8 +340,7 @@ func (s *domainRows) FindPendingNS(context.Context) ([]ports.CustomDomain, error
 func (s *domainRows) FindNSActive(context.Context) ([]ports.CustomDomain, error)  { return nil, nil }
 func (s *domainRows) UpdateCFZoneStatus(context.Context, string, string) error    { return nil }
 
-// The model's counterexample of RemoveFailed (DomainRoutes, domain-routes-failed-kept): the
-// change that adds y fails, the provisioner fails y, and the next deploy does not route y:
+// The change that adds y fails, the provisioner fails y, and the next deploy does not carry y:
 // a failed change stays the newest list unless a change without the domain is asked for.
 func TestDeliveryAFailedDomainIsNotRoutedByTheNextDeploy(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)

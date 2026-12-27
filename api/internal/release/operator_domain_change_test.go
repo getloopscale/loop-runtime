@@ -420,6 +420,36 @@ func TestAFailedRemovalIsAskedForAgainAfterAWhile(t *testing.T) {
 	}
 }
 
+// The provisioner claims a removing domain on every scan, which moves its UpdatedAt: a failed
+// removal still waits FailedRemovalRetry before it is asked for again, instead of a new
+// operation on every scan.
+func TestAFailedRemovalClaimedOnEveryScanWaitsBeforeItIsAskedForAgain(t *testing.T) {
+	// Arrange
+	removing := domainOf("d-2", "web", "shop.example.com", false)
+	w, change := shopWithDomains(map[string][]ports.CustomDomain{"web": {removing}})
+	scan := func() (ports.DomainChangeAnswer, error) {
+		removing.UpdatedAt = w.clock
+		return change.Request(context.Background(), removing, ports.DomainChangeRemove)
+	}
+	first, err := scan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.newest.State = ports.DeliveryOperationState(ports.DeliveryTransitionFailed)
+
+	// Act
+	w.clock = w.clock.Add(30 * time.Second)
+	next, err := scan()
+
+	// Assert
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Asked || next.OperationID != first.OperationID || len(w.requests) != 1 {
+		t.Errorf("the next scan = %+v after %d requests, want the failure and no other request", next, len(w.requests))
+	}
+}
+
 // The list is every domain of the environment, whatever apps the release the change renders
 // with has: a domain of an app a deploy in flight dropped keeps its place, so the change does
 // not take its route away on the release that still serves it (formal/delivery/DomainRoutes.tla,
