@@ -17,6 +17,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -164,6 +165,10 @@ func TestEachLeaderOfTheReleaseOperatorRaisesTheGeneration(t *testing.T) {
 		if p, ok := prover.Routers.(routes.Prober); !ok || p.Namespace != cfg.routerNamespace || p.Selector != cfg.routerSelector ||
 			p.Port != cfg.routerPort || p.Consecutive != cfg.routeProbeAnswers || p.Kube == nil || p.Config == nil {
 			t.Fatalf("%s: the route probe %+v, want the routers of the flags", what, prover.Routers)
+		}
+		// A router list that never answers holds the release's worker no longer than a write.
+		if rc, ok := prover.Routers.(routes.Prober).Kube.CoreV1().RESTClient().(*rest.RESTClient); !ok || rc.Client.Timeout != cfg.requestTimeout {
+			t.Fatalf("%s: the route probe's requests are not bounded by --request-timeout %s", what, cfg.requestTimeout)
 		}
 		return applier.Generation
 	}

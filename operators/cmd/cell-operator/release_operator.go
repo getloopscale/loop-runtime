@@ -95,7 +95,11 @@ func addReleaseOperator(mgr ctrl.Manager, cfg config, restCfg *rest.Config, log 
 	}
 	// The route probe reads and forwards outside the barrier: it writes nothing an
 	// environment holds.
-	kube, err := kubernetes.NewForConfig(restCfg)
+	// Each request of its client is bounded like the writes; the port forwards are bounded by
+	// the probe itself, and a client timeout would cut their streams.
+	probeCfg := rest.CopyConfig(restCfg)
+	probeCfg.Timeout = cfg.requestTimeout
+	kube, err := kubernetes.NewForConfig(probeCfg)
 	if err != nil {
 		return fmt.Errorf("create the route probe's client: %w", err)
 	}

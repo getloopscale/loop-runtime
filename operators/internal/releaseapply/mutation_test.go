@@ -28,6 +28,9 @@ var mutants = []mutationtest.Mutant{
 		{File: "route_prover.go", From: "\terr := p.Routers.Serves(ctx, *c.Served)\n", To: "\t_ = p.Routers.Serves(ctx, *c.Served)\n\tvar err error\n"}},
 		CaughtBy: []string{"TestAServerIsReadyOnceTheRoutersServeItsHostFromItsInstance"},
 		Cause:    "want ready false"},
+	{Name: "a refusal to ask the routers is waited out", Edits: []mutationtest.Edit{{File: "route_prover.go",
+		From: "case apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err):", To: "case false:"}},
+		CaughtBy: []string{"TestAServerIsReadyOnceTheRoutersServeItsHostFromItsInstance"}, Cause: "want reason HealthUnreadable"},
 	{Name: "two workloads of one component are applied", Edits: []mutationtest.Edit{
 		{File: "componenthealth.go", From: "if other, ok := names[name]; ok {", To: "if other, ok := names[name]; ok && false {"}},
 		CaughtBy: []string{"TestARevisionWithTwoWorkloadsOfOneComponentStalls"},
