@@ -499,6 +499,29 @@
             "image",
             "resources"
           ]
+        },
+        "runGate": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The start gate of the cell's workflow runs (cell-operator --controller=run-gate). It speaks to the cell gateway with the agent's cell ID, gateway URL, credentials and image.",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "replicas": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "resources": {
+              "type": "object",
+              "description": "Container resources of the run gate."
+            }
+          },
+          "required": [
+            "enabled",
+            "replicas",
+            "resources"
+          ]
         }
       }
     },

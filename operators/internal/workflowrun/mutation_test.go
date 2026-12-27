@@ -58,6 +58,14 @@ var mutants = []mutationtest.Mutant{
 		{File: runPolicyTemplate, From: "variables.finalizers == variables.oldFinalizers || variables.finalizers.size() == 0", To: "true"}},
 		CaughtBy: []string{"TestEachIdentityWritesOnlyItsPartOfARun"},
 		Cause:    "only to release it"},
+	{Name: "the agent changes a run's Job", Edits: []mutationtest.Edit{
+		{File: runPolicyTemplate, From: "object.spec == oldObject.spec &&", To: "true || object.spec == oldObject.spec &&"}},
+		CaughtBy: []string{"TestTheAgentOnlyLetsGoOfTheRunsFinalizers"},
+		Cause:    "the agent relabels the Job"},
+	{Name: "the agent adds or removes any finalizer", Edits: []mutationtest.Edit{
+		{File: runPolicyTemplate, From: "variables.finalizers.all(f, f in variables.oldFinalizers) &&", To: "true || variables.finalizers.all(f, f in variables.oldFinalizers) &&"}},
+		CaughtBy: []string{"TestTheAgentOnlyLetsGoOfTheRunsFinalizers"},
+		Cause:    "only removes the run's"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

@@ -169,6 +169,22 @@ cellDelivery:
         cpu: 500m
         memory: 256Mi
 
+  # The start gate of the cell's workflow runs (cell-operator --controller=run-gate): a
+  # run's pod asks it, with its projected token, to be admitted before its program starts.
+  # It reaches the cell gateway as the agent does, with the agent's cell ID, gateway URL,
+  # credentials and image, so it runs only with the agent.
+  runGate:
+    enabled: false
+    # Two pods: a run's pod asks again while the gate cannot answer, up to its deadline.
+    replicas: 2
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        cpu: 500m
+        memory: 128Mi
+
 # The cell's barrier server (cell-operator --controller=barrier-server, #1296) and its
 # webhook registrations (files/cell-barrier-registrations.yaml). Off until the cell
 # operator writes through it: every registration fails closed.

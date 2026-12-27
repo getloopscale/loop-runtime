@@ -203,6 +203,58 @@ spec:
     name: environment
     parameterNotFoundAction: Deny
 ---
+# The delivery agent writes a run's pods and Job only to let go of the run's finalizers, once
+# the API holds what they kept (operators/internal/runagent): it removes them and changes
+# nothing else.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-run-finalizers
+spec:
+  failurePolicy: Fail
+  # Its role grants the agent patch on the pods and Jobs themselves and nothing else of them:
+  # no create, no delete and no subresource.
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods"]
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["jobs"]
+  matchConditions:
+    - name: delivery-agent-only
+      expression: "request.userInfo.username == '{{ $agent }}'"
+  variables:
+    - name: finalizers
+      expression: "has(object.metadata.finalizers) ? object.metadata.finalizers : []"
+    - name: oldFinalizers
+      expression: "has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : []"
+  validations:
+    - expression: >-
+        object.spec == oldObject.spec &&
+        (has(object.metadata.labels) ? object.metadata.labels : {}) == (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) &&
+        (has(object.metadata.annotations) ? object.metadata.annotations : {}) == (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) &&
+        (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) == (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : [])
+      message: "The delivery agent changes nothing of a run's pod or Job but its finalizers."
+      reason: Forbidden
+    - expression: >-
+        variables.finalizers.all(f, f in variables.oldFinalizers) &&
+        variables.oldFinalizers.all(f, f in variables.finalizers ||
+          f in ['runtime.getloopscale.com/run-outcome', 'runtime.getloopscale.com/run-condition'])
+      message: "The delivery agent only removes the run's outcome and condition finalizers."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-run-finalizers
+spec:
+  policyName: loop-runtime-run-finalizers
+  validationActions: [Deny]
+---
 # What the cell operator writes into a tenant namespace. Only the operator's own
 # requests match: the controllers that derive objects from these (Rollouts,
 # KEDA, cert-manager) keep their own permissions.

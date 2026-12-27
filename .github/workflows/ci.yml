@@ -1036,7 +1036,7 @@ jobs:
             run: ^TestMutationsAreCaught$
             mutants: 3/4
           - shard: controllers-units
-            packages: ./internal/preview/ ./cmd/ ./cmd/app-operator/... ./cmd/platform-operator/... ./cmd/preview-operator/... ./cmd/registry-token-minter/... ./cmd/tenant-operator/... ./hack/... ./operatortest/ ./third_party/... ./internal/argocd/ ./internal/conditions/ ./internal/environment/ ./internal/gitea/ ./internal/httpclient/ ./internal/metrics/ ./internal/operatorboot/ ./internal/planentitlements/ ./internal/reconcileloop/ ./internal/registrytoken/ ./internal/tenantpolicy/ ./internal/vault/
+            packages: ./internal/preview/ ./cmd/ ./cmd/app-operator/... ./cmd/platform-operator/... ./cmd/preview-operator/... ./cmd/registry-token-minter/... ./cmd/run-entry/ ./cmd/tenant-operator/... ./hack/... ./operatortest/ ./third_party/... ./internal/argocd/ ./internal/conditions/ ./internal/environment/ ./internal/gitea/ ./internal/httpclient/ ./internal/metrics/ ./internal/operatorboot/ ./internal/planentitlements/ ./internal/reconcileloop/ ./internal/registrytoken/ ./internal/runagent/ ./internal/rungate/ ./internal/tenantpolicy/ ./internal/vault/
           - shard: controllers-tenant
             packages: ./internal/tenant/ ./internal/platform/
           - shard: controllers-routes

@@ -24,6 +24,10 @@ const ControllerDeliveryAgent = "delivery-agent"
 // webhooks (barrierserver, #1296).
 const ControllerBarrierServer = "barrier-server"
 
+// ControllerRunGate is the start gate of the cell's workflow runs: it admits a run's pod
+// into its run once the API decided (operators/internal/rungate).
+const ControllerRunGate = "run-gate"
+
 // ControllerPausedResponder answers every request the routers send for a paused app
 // (pausedpage). It holds no credentials and reads no API.
 const ControllerPausedResponder = "paused-responder"
@@ -42,6 +46,7 @@ var errInvalidSetting = errors.New("invalid setting")
 type config struct {
 	controller        string
 	pausedAddr        string
+	runGateAddr       string
 	cellID            string
 	gatewayURL        string
 	credentialsDir    string
@@ -99,7 +104,8 @@ func loadConfig(args []string) (config, error) {
 	var cfg config
 	fs := flag.NewFlagSet("cell-operator", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	fs.StringVar(&cfg.controller, "controller", "", "The controller this process runs: "+ControllerDeliveryAgent+", "+ControllerBarrierServer+", "+ControllerPausedResponder+" or "+ControllerReleaseOperator+".")
+	fs.StringVar(&cfg.controller, "controller", "", "The controller this process runs: "+ControllerDeliveryAgent+", "+ControllerBarrierServer+", "+ControllerRunGate+", "+ControllerPausedResponder+" or "+ControllerReleaseOperator+".")
+	fs.StringVar(&cfg.runGateAddr, "run-gate-bind-address", ":8443", "Run gate: the address the gate is served on, over TLS.")
 	fs.StringVar(&cfg.pausedAddr, "paused-bind-address", ":8080", "Paused responder: the address the paused page is served on.")
 	fs.StringVar(&cfg.cellID, "cell-id", "", "The cell this process runs in, as its certificate names it.")
 	fs.StringVar(&cfg.gatewayURL, "gateway-url", "", "The https URL of the API's cell gateway, without a path.")
@@ -133,6 +139,18 @@ func loadConfig(args []string) (config, error) {
 	case ControllerDeliveryAgent:
 	case ControllerBarrierServer:
 		return cfg, cfg.validateBarrierServer()
+	case ControllerRunGate:
+		for name, value := range map[string]string{
+			"--cell-id": cfg.cellID, "--gateway-url": cfg.gatewayURL, "--credentials-dir": cfg.credentialsDir, "--tls-dir": cfg.tlsDir, "--run-gate-bind-address": cfg.runGateAddr,
+		} {
+			if value == "" {
+				return config{}, fmt.Errorf("%w: %s is required", errInvalidSetting, name)
+			}
+		}
+		if cfg.requestTimeout <= 0 {
+			return config{}, fmt.Errorf("%w: --request-timeout %s is not above 0", errInvalidSetting, cfg.requestTimeout)
+		}
+		return cfg, nil
 	case ControllerPausedResponder:
 		if cfg.pausedAddr == "" || cfg.healthProbeAddr == "" {
 			return config{}, fmt.Errorf("%w: --paused-bind-address and --health-probe-bind-address are required", errInvalidSetting)
@@ -141,8 +159,8 @@ func loadConfig(args []string) (config, error) {
 	case ControllerReleaseOperator:
 		return cfg, cfg.validateReleaseOperator()
 	default:
-		return config{}, fmt.Errorf("%w: --controller %q: the controllers are %q, %q, %q and %q", errInvalidSetting, cfg.controller,
-			ControllerDeliveryAgent, ControllerBarrierServer, ControllerPausedResponder, ControllerReleaseOperator)
+		return config{}, fmt.Errorf("%w: --controller %q: the controllers are %q, %q, %q, %q and %q", errInvalidSetting, cfg.controller,
+			ControllerDeliveryAgent, ControllerBarrierServer, ControllerRunGate, ControllerPausedResponder, ControllerReleaseOperator)
 	}
 	for name, value := range map[string]string{
 		"--cell-id": cfg.cellID, "--gateway-url": cfg.gatewayURL, "--credentials-dir": cfg.credentialsDir, "--platform-namespace": cfg.platformNamespace,

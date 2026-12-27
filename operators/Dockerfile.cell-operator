@@ -27,15 +27,16 @@ COPY operators/ ./operators/
 
 RUN --mount=type=cache,target=/root/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    cd operators && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /loop-runtime-cell-operator ./cmd/cell-operator
+    cd operators && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /loop-runtime-cell-operator ./cmd/cell-operator \
+    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /run-entry ./cmd/run-entry
 
 # The license texts the image carries, as THIRD_PARTY_NOTICES describes: the Go modules the
 # binary links (go-licenses), the Go standard library, and the code copied into this repository.
 RUN --mount=type=cache,target=/root/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     GOBIN=/usr/local/bin go install github.com/google/go-licenses/v2@v2.0.1 \
-    && cd operators && go-licenses check ./cmd/cell-operator --disallowed_types=forbidden,restricted,unknown --ignore github.com/getloopscale/ \
-    && go-licenses save ./cmd/cell-operator --save_path /licenses/modules --ignore github.com/getloopscale/ \
+    && cd operators && go-licenses check ./cmd/cell-operator ./cmd/run-entry --disallowed_types=forbidden,restricted,unknown --ignore github.com/getloopscale/ \
+    && go-licenses save ./cmd/cell-operator ./cmd/run-entry --save_path /licenses/modules --ignore github.com/getloopscale/ \
     && mkdir -p /licenses/go && cp "$(go env GOROOT)/LICENSE" /licenses/go/LICENSE \
     && mkdir -p /licenses/third_party && cp -R third_party/. /licenses/third_party/ \
     && find /licenses/third_party -type f ! \( -name METADATA -o -name 'LICEN[CS]E*' -o -name 'NOTICE*' -o -name 'COPYING*' \) -exec rm -f {} +
@@ -48,6 +49,9 @@ LABEL org.opencontainers.image.title="loopruntime-cell-operator"
 LABEL org.opencontainers.image.description="LoopRuntime cell operator: the delivery agent that brings the API's releases into the cell"
 
 COPY --from=builder /loop-runtime-cell-operator /usr/local/bin/loop-runtime-cell-operator
+# The start gate's wrapper of a workflow run's pod: an init container of the run's Job copies
+# it into the pod (run-entry install), so the program runs under it (operators/cmd/run-entry).
+COPY --from=builder /run-entry /run-entry
 COPY --from=builder /licenses /licenses
 EXPOSE 8081
 

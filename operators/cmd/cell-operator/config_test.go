@@ -143,3 +143,28 @@ func TestManagerElectsOnTheCellsLease(t *testing.T) {
 			opts.LeaderElection, opts.LeaderElectionNamespace, opts.LeaderElectionID, opts.LeaderElectionReleaseOnCancel, cfg.platformNamespace, LeaseName)
 	}
 }
+
+func TestLoadConfigRefusesARunGateWithoutWhatItNeeds(t *testing.T) {
+	base := []string{"--controller=run-gate", "--cell-id=cell-0", "--gateway-url=https://cells.example", "--credentials-dir=/var/run/cell", "--tls-dir=/var/run/tls"}
+	cfg, err := loadConfig(base)
+	if err != nil || cfg.runGateAddr != ":8443" || cfg.tlsCertFile() != "/var/run/tls/tls.crt" {
+		t.Fatalf("loadConfig = %+v, %v", cfg, err)
+	}
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"no cell":            {[]string{"--cell-id="}, "--cell-id is required"},
+		"no gateway":         {[]string{"--gateway-url="}, "--gateway-url is required"},
+		"no cell credential": {[]string{"--credentials-dir="}, "--credentials-dir is required"},
+		"no key pair":        {[]string{"--tls-dir="}, "--tls-dir is required"},
+		"no address":         {[]string{"--run-gate-bind-address="}, "--run-gate-bind-address is required"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := loadConfig(append(slices.Clone(base), tc.args...))
+			if !errors.Is(err, errInvalidSetting) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("loadConfig = %v, want an invalid setting naming %q", err, tc.want)
+			}
+		})
+	}
+}

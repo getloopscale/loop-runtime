@@ -506,6 +506,40 @@ func TestEachIdentityWritesOnlyItsPartOfARun(t *testing.T) {
 	}
 }
 
+// The agent writes a run's Job and pods only to remove the run's finalizers
+// (loop-runtime-run-finalizers).
+func TestTheAgentOnlyLetsGoOfTheRunsFinalizers(t *testing.T) {
+	ctx := context.Background()
+	ns := runNamespace(t, loopruntimev1.NamespaceRoleRun)
+	wr := createRun(t, ns, nil)
+	step(t, wr)
+	job := jobAtName(t, ns)
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: job.Name + "-abcde", Labels: map[string]string{loopruntimev1.LabelRunID: runID},
+			Finalizers: []string{loopruntimev1.RunPodFinalizer, "example.com/other"}},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "run", Image: appImage}}},
+	}
+	if err := cell.Admin.Create(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	patch := func(obj client.Object, body string) error {
+		return agent.Patch(ctx, obj, client.RawPatch(types.MergePatchType, []byte(body)))
+	}
+	expectRefused(t, "the agent relabels the Job", patch(job, `{"metadata":{"labels":{"example.com/x":"y"}}}`), "changes nothing of a run's pod or Job")
+	expectRefused(t, "the agent unsuspends the Job", patch(job, `{"spec":{"suspend":false}}`), "changes nothing of a run's pod or Job")
+	expectRefused(t, "the agent adds a finalizer to the pod", patch(pod, `{"metadata":{"finalizers":["runtime.getloopscale.com/run-outcome","example.com/other","example.com/more"]}}`), "only removes the run's")
+	expectRefused(t, "the agent removes another finalizer from the pod", patch(pod, `{"metadata":{"finalizers":["runtime.getloopscale.com/run-outcome"]}}`), "only removes the run's")
+	if err := agent.Delete(ctx, pod); !apierrors.IsForbidden(err) {
+		t.Fatalf("the agent deleted a run's pod: %v", err)
+	}
+	if err := patch(pod, `{"metadata":{"finalizers":["example.com/other"]}}`); err != nil {
+		t.Fatalf("the agent lets go of the pod's outcome finalizer: %v", err)
+	}
+	if err := patch(job, `{"metadata":{"finalizers":null}}`); err != nil {
+		t.Fatalf("the agent lets go of the Job's condition finalizer: %v", err)
+	}
+}
+
 func expectRefused(t *testing.T, what string, err error, detail string) {
 	t.Helper()
 	if err == nil || !strings.Contains(err.Error(), detail) {

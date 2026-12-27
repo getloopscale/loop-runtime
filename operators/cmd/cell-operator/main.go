@@ -26,6 +26,7 @@ import (
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/deliveryagent"
+	"github.com/getloopscale/loop-runtime/operators/internal/runagent"
 	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 	"github.com/getloopscale/loop-runtime/pkg/healthcheck"
 )
@@ -51,6 +52,9 @@ func main() {
 func run(cfg config) error {
 	if cfg.controller == ControllerBarrierServer {
 		return runBarrierServer(ctrl.SetupSignalHandler(), cfg, ctrl.GetConfigOrDie())
+	}
+	if cfg.controller == ControllerRunGate {
+		return runRunGate(ctrl.SetupSignalHandler(), cfg, ctrl.GetConfigOrDie())
 	}
 	if cfg.controller == ControllerPausedResponder {
 		return runPausedResponder(ctrl.SetupSignalHandler(), cfg)
@@ -84,6 +88,9 @@ func run(cfg config) error {
 		return fmt.Errorf("create manager: %w", err)
 	}
 	if _, _, err := addDelivery(mgr, cfg, gateway); err != nil {
+		return err
+	}
+	if err := addRuns(mgr, cfg, gateway); err != nil {
 		return err
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
@@ -138,6 +145,32 @@ func boundedClient(restCfg *rest.Config, scheme *runtime.Scheme, timeout time.Du
 type cellGateway interface {
 	deliveryagent.Gateway
 	deliveryagent.StatusGateway
+}
+
+// addRuns adds the agent of workflow runs (operators/internal/runagent) under the same
+// election as the delivery agent, with its own bounded client.
+func addRuns(mgr ctrl.Manager, cfg config, gateway runagent.Gateway) error {
+	kube, err := boundedClient(mgr.GetConfig(), mgr.GetScheme(), cfg.requestTimeout)
+	if err != nil {
+		return err
+	}
+	agent, err := runagent.New(runagent.Config{
+		CellID:            cfg.cellID,
+		PlatformNamespace: cfg.platformNamespace,
+		Gateway:           gateway,
+		Reader:            kube,
+		Writer:            kube,
+		Batch:             int32(cfg.batch),
+		Interval:          cfg.pollInterval,
+		Log:               ctrl.Log.WithName("run-agent"),
+	})
+	if err != nil {
+		return err
+	}
+	if err := mgr.Add(agent); err != nil {
+		return fmt.Errorf("add the run agent: %w", err)
+	}
+	return nil
 }
 
 // addDelivery adds the delivery agent and the status reporter to mgr, both under its

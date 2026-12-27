@@ -39,6 +39,18 @@ rules:
   - apiGroups: ["runtime.getloopscale.com"]
     resources: ["workflowruns"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # What the agent reports of a run, and the run's finalizers it lets go of once the API
+  # holds what they kept: loop-runtime-run-finalizers holds it to removing them.
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "patch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list", "patch"]
+  # A pod whose node is gone before it reached a final phase is reported lost.
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
