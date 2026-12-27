@@ -143,7 +143,7 @@ var _ = Describe("Observability model calls", Label("live", "dogfood", "lens-jud
 		Expect(status).To(BeElementOf(200, 201), "add the trace to the dataset: %v", out)
 
 		status, out = lens("POST", "/experiment-runs", map[string]any{
-			"datasetId": dataset, "name": "validate", "variant": map[string]any{"model": "gpt-4o-mini"},
+			"datasetId": dataset, "name": "validate", "variant": map[string]any{"model": "gpt-6-luna"},
 		})
 		Expect(status).To(Equal(200), "experiment run: %v (503 RUN_DISABLED means LOOPTRACE_JUDGE_* is not set)", out)
 		Expect(out["status"]).To(Equal("completed"), "the run did not complete: %v", out)
