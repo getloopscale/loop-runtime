@@ -64,3 +64,28 @@ func TestTheCellIdentityJourneyFailsInsteadOfSkipping(t *testing.T) {
 		t.Error("the cell identity journey calls Skip: a broken identity must fail, not pass as skipped")
 	}
 }
+
+// The cells that deliver by operator serve the write barrier, and the validation checks it
+// there with the cell identity journey, in the same group (#1296, #1538).
+func TestStagingValidatesTheBarrierOnTheCellsThatDeliverByOperator(t *testing.T) {
+	run := stagingRun(t)
+	if run.err != nil {
+		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	if !slices.Contains(run.journeys(), "cell-barrier") {
+		t.Errorf("staging does not run cell-barrier: %v", run.journeys())
+	}
+	spec, err := os.ReadFile(filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/journey_cell_barrier_live_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(spec), "//go:build live") {
+		t.Error("journey_cell_barrier_live_test.go is not gated by the live build tag")
+	}
+	if !regexp.MustCompile(`Label\([^)]*"cell-barrier"`).Match(spec) {
+		t.Error("journey_cell_barrier_live_test.go carries no cell-barrier label: the filter would select nothing of it")
+	}
+	if regexp.MustCompile(`\bSkip\(`).Match(spec) {
+		t.Error("the cell barrier journey calls Skip: a barrier that is down must fail, not pass as skipped")
+	}
+}
