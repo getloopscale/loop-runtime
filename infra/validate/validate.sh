@@ -229,8 +229,6 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     with the operator secret of the Secret loop-runtime-api-admin on core, deploys the
 #     env-probe app, waits for its release to be ACTIVE and the app to answer, and checks
 #     that the Tenant names the cell and the app's Rollout is on that cell alone (#1002).
-#     On a cell that delivers by operator the app must then time out dialing OpenBao and
-#     core's cell gateway, at the Services the cell points at them and at the nodes behind.
 #     Then it deletes the project, asks for the team's deletion and deletes the identity.
 #     A cell that cannot deploy fails the run. About as long as one first build and release.
 #   cell-identity: on each cell of CELL_IDENTITY_CELLS, the delivery agent's certificate
