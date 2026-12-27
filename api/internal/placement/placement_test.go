@@ -376,10 +376,14 @@ func (r *raceQuerier) commit(cellID string) {
 }
 
 // TestPlacement_ConcurrentCreation_NoTOCTOU is the roadmap 06 DoD test. It
-// spawns N concurrent AssignCell calls against a 2-cell router and asserts
-// the distribution is even. Without serialization the test is expected to
-// fail with a hot-spotted count; with a sync.Mutex-backed Serializer the
-// counts stay balanced.
+// spawns N concurrent placements against a 2-cell router and asserts the
+// distribution is even. Each placement goes through AssignAndExecute and
+// records the new tenant inside the callback, as the production handlers
+// (tenantprovisioning, bootstraphttp) insert the tenant inside the same
+// serialized transaction. Recording it after AssignCell returned left a
+// window between the serializer's release and the record, in which the next
+// caller counted a stale snapshot: the race job of a merge group saw 15 to 5
+// on 2026-12-27.
 func TestPlacement_ConcurrentCreation_NoTOCTOU(t *testing.T) {
 	const (
 		cellA = "cell-sfo3-01"
@@ -395,8 +399,8 @@ func TestPlacement_ConcurrentCreation_NoTOCTOU(t *testing.T) {
 		readHook: func() { time.Sleep(100 * time.Microsecond) }, // intentional: jitter for race condition testing
 	}
 
-	// A mutex-backed serializer — the simplest correct Serializer. In
-	// production this is replaced by a pg_advisory_xact_lock wrapper.
+	// A mutex-backed serializer, the simplest correct Serializer. In
+	// production this is the pg_advisory_xact_lock wrapper.
 	var mu sync.Mutex
 	serializer := func(ctx context.Context, fn func(ctx context.Context) error) error {
 		mu.Lock()
@@ -413,51 +417,32 @@ func TestPlacement_ConcurrentCreation_NoTOCTOU(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			cell, err := engine.AssignCell(context.Background())
+			err := engine.AssignAndExecute(context.Background(), func(_ context.Context, cell string) error {
+				querier.commit(cell)
+				results[i] = cell
+				return nil
+			})
 			if err != nil {
 				atomic.AddInt32(&errCount, 1)
-				return
 			}
-			// The test has to serialize its own "commit" against the
-			// querier's counts to match the engine's serializer — without
-			// this the querier reads and writes themselves race. In
-			// production the serializer runs INSIDE a transaction that
-			// both counts AND inserts the new tenant, closing this gap.
-			mu.Lock()
-			querier.commit(cell)
-			mu.Unlock()
-			results[i] = cell
 		}(i)
 	}
 	wg.Wait()
 
 	if atomic.LoadInt32(&errCount) != 0 {
-		t.Fatalf("%d AssignCell calls returned errors", errCount)
+		t.Fatalf("%d placements returned errors", errCount)
 	}
 
-	// Count the distribution.
 	dist := map[string]int{}
 	for _, c := range results {
 		dist[c]++
 	}
 	t.Logf("distribution over %d placements: %v", N, dist)
 
-	// With proper serialization we expect an exact or off-by-one split
-	// (N/2 and N/2, or N/2+1 and N/2-1 for odd N).
-	a := dist[cellA]
-	b := dist[cellB]
-	diff := a - b
-	if diff < 0 {
-		diff = -diff
-	}
-	// With serialization the distribution should be near-even. Allow diff ≤ 2
-	// because goroutine scheduling on CI runners can cause slight imbalance
-	// even with proper locking (the serializer prevents hot-spots, not perfect balance).
-	if diff > 2 {
-		t.Errorf("TOCTOU: distribution diverged beyond acceptable range: cellA=%d cellB=%d (diff=%d, max=2)", a, b, diff)
-	}
-	if a+b != N {
-		t.Errorf("expected %d total placements, got %d (a=%d b=%d)", N, a+b, a, b)
+	// Every placement counts every earlier one, so the least-loaded pick
+	// alternates and N even splits exactly in half.
+	if dist[cellA] != N/2 || dist[cellB] != N/2 {
+		t.Errorf("TOCTOU: distribution is cellA=%d cellB=%d, want %d each", dist[cellA], dist[cellB], N/2)
 	}
 }
 
