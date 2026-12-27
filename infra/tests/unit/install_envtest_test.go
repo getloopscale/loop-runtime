@@ -26,7 +26,7 @@ import (
 
 // infra/tools/install-envtest.sh installs the envtest binaries (etcd, kube-apiserver and
 // kubectl) of one Kubernetes version from the release archive, checked against a SHA-512 the
-// repository pins. ci.yml's operator-admission job keeps the archive in the Actions cache, and
+// repository pins. ci.yml's envtest-cache job hands the archive to the envtest jobs, and
 // the heavy-job image installs it at build time: neither reads the remote envtest index.
 
 const envtestVersion = "1.34.1"
@@ -220,9 +220,12 @@ func TestInstallEnvtestInRestoreOnlyModeNeverDownloads(t *testing.T) {
 
 const envtestArchivePath = "${{ runner.temp }}/envtest-archive/envtest.tar.gz"
 
-// One job, envtest-cache, downloads the pinned archive and checks its SHA-512, and the Actions
-// cache keeps it. It runs on every event with no secret, so a fork's pull request has it too.
-// A network failure fails this one job, with the URL and the status, not every shard.
+// One job, envtest-cache, downloads the pinned archive and checks its SHA-512, and hands it to
+// the envtest jobs of its run as an artifact. The Actions cache only spares the download: it
+// is evicted when the repository passes its size limit, so a shard that read the archive from
+// it failed between the save and the restore (#1678's merge group, run 52126713050). It runs
+// on every event with no secret, so a fork's pull request has it too. A network failure fails
+// this one job, with the URL and the status, not every shard.
 func TestEnvtestCacheJobDownloadsAndChecksThePinnedArchiveOnce(t *testing.T) {
 	job, ok := ciJobs(t, "ci.yml")["envtest-cache"]
 	if !ok {
@@ -243,14 +246,21 @@ func TestEnvtestCacheJobDownloadsAndChecksThePinnedArchiveOnce(t *testing.T) {
 			t.Errorf("envtest-cache output %s = %q, want it from the pins step", output, job.Outputs[output])
 		}
 	}
-	cacheAt, installAt := -1, -1
+	cacheAt, installAt, uploadAt := -1, -1, -1
 	for i, step := range job.Steps {
 		if step.ID == "pins" && !strings.Contains(step.Run, `key=envtest-${ENVTEST_K8S_VERSION}-linux-amd64-${ENVTEST_ARCHIVE_SHA512}`) {
 			t.Errorf("the pins step does not key the cache on the version and the SHA-512: %s", step.Run)
 		}
-		if strings.HasPrefix(step.Uses, "actions/cache@") {
+		if strings.HasPrefix(step.Uses, "actions/cache/restore@") {
 			if step.With["key"] == "${{ steps.pins.outputs.key }}" && step.With["path"] == envtestArchivePath {
 				cacheAt = i
+			}
+		}
+		if strings.HasPrefix(step.Uses, "actions/upload-artifact@") {
+			uploadAt = i
+			if step.With["name"] != envtestArtifact || step.With["path"] != envtestArchivePath ||
+				step.With["if-no-files-found"] != "error" || step.With["retention-days"] != 1 {
+				t.Errorf("envtest-cache uploads %v, want the archive as artifact %s, failing on no file, kept one day", step.With, envtestArtifact)
 			}
 		}
 		if strings.Contains(step.Run, `bash loop-runtime/infra/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" "${RUNNER_TEMP}/envtest-archive/envtest.tar.gz"`) {
@@ -260,13 +270,16 @@ func TestEnvtestCacheJobDownloadsAndChecksThePinnedArchiveOnce(t *testing.T) {
 			}
 		}
 	}
-	if cacheAt < 0 || installAt < cacheAt {
-		t.Errorf("envtest-cache must cache %s under the pins step's key, then download and check it with install-envtest.sh (cache at %d, install at %d)", envtestArchivePath, cacheAt, installAt)
+	if cacheAt < 0 || installAt < cacheAt || uploadAt < installAt {
+		t.Errorf("envtest-cache must restore %s from the cache under the pins step's key, download and check it with install-envtest.sh, then upload it (restore at %d, install at %d, upload at %d)", envtestArchivePath, cacheAt, installAt, uploadAt)
 	}
 }
 
+// The artifact envtest-cache uploads and every envtest job downloads.
+const envtestArtifact = "envtest-archive"
+
 // Every job of every workflow that installs envtest, other than envtest-cache, needs that job,
-// restores its archive with fail-on-cache-miss, and installs it with downloads off. No step
+// downloads the archive it uploaded, and installs it with downloads off. No step
 // reads the remote envtest index.
 func TestEveryEnvtestShardRestoresTheArchiveTheCacheJobSaved(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join(repoRoot(), ".github", "workflows", "*.yml"))
@@ -293,13 +306,13 @@ func TestEveryEnvtestShardRestoresTheArchiveTheCacheJobSaved(t *testing.T) {
 				if strings.HasPrefix(step.Uses, "actions/cache@") && strings.Contains(fmt.Sprint(step.With["path"]), "envtest-archive") {
 					t.Errorf("%s: job %s, step %q, can download and save the envtest archive itself", workflow, name, step.Name)
 				}
-				if strings.HasPrefix(step.Uses, "actions/cache/restore@") && step.With["path"] == envtestArchivePath {
+				if strings.HasPrefix(step.Uses, "actions/cache/restore@") && strings.Contains(fmt.Sprint(step.With["path"]), "envtest-archive") {
+					t.Errorf("%s: job %s, step %q, reads the envtest archive from the Actions cache, which can evict it before this job starts", workflow, name, step.Name)
+				}
+				if strings.HasPrefix(step.Uses, "actions/download-artifact@") && step.With["name"] == envtestArtifact {
 					restored = true
-					if step.With["key"] != "${{ needs.envtest-cache.outputs.key }}" {
-						t.Errorf("%s: job %s restores the envtest archive under %v, not envtest-cache's key", workflow, name, step.With["key"])
-					}
-					if step.With["fail-on-cache-miss"] != true {
-						t.Errorf("%s: job %s restores the envtest archive without fail-on-cache-miss: true", workflow, name)
+					if step.With["path"] != "${{ runner.temp }}/envtest-archive" {
+						t.Errorf("%s: job %s downloads the envtest archive to %v, not where install-envtest.sh reads it", workflow, name, step.With["path"])
 					}
 				}
 				if strings.Contains(step.Run, "install-envtest.sh") {
