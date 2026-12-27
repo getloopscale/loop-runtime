@@ -11,6 +11,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -19,6 +20,7 @@ import (
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
 
 // snapshotDir holds the snapshots the API's renderer writes, one per modality: the API's
@@ -227,7 +229,7 @@ func TestSnapshotThatBreaksTheFormatIsRefused(t *testing.T) {
 		}
 	})
 	t.Run("over the size bound", func(t *testing.T) {
-		b := append(oneFixture(t), bytes.Repeat([]byte(" "), celldelivery.MaxSnapshotBytes)...)
+		b := append(oneFixture(t), bytes.Repeat([]byte(" "), celldelivery.MaxCanonicalSnapshotBytes)...)
 		if _, err := celldelivery.ParseSnapshot(b); !errors.Is(err, celldelivery.ErrSnapshotInvalid) || !strings.Contains(err.Error(), "at most") {
 			t.Fatalf("%v, want ErrSnapshotInvalid for the size", err)
 		}
@@ -296,5 +298,32 @@ func TestObjectHangsFromItsRoot(t *testing.T) {
 	elsewhere.Namespace = "other"
 	if err := celldelivery.OwnedBy(obj.DeepCopy(), elsewhere); !errors.Is(err, celldelivery.ErrForeignNamespace) {
 		t.Fatalf("root of another namespace: %v, want ErrForeignNamespace", err)
+	}
+}
+
+// A pass holds one parsed snapshot: its canonical bytes and what parsing them allocates. At
+// the largest canonical snapshot the cell takes, that stays within the memory a pass may take
+// (cellapi.MaxDecodedSnapshotBytes, which this measure derives). The measure counts every
+// byte parsing allocates, transient ones included, so it is above what the pass holds.
+func TestAParsedSnapshotStaysWithinTheOperatorsMemoryBudget(t *testing.T) {
+	worst := 0.0
+	for name, raw := range fixtures(t) {
+		const runs = 10
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		for range runs {
+			if _, err := celldelivery.ParseSnapshot(raw); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		runtime.ReadMemStats(&after)
+		perByte := float64(after.TotalAlloc-before.TotalAlloc) / runs / float64(len(raw))
+		t.Logf("%s: %d canonical bytes, %.1f bytes allocated per byte parsed", name, len(raw), perByte)
+		worst = max(worst, perByte)
+	}
+	held := float64(cellapi.MaxDecodedSnapshotBytes) * (1 + worst)
+	if held > cellapi.SnapshotMemoryBudget {
+		t.Fatalf("a snapshot of %d canonical bytes takes %.0f bytes to parse, above the budget of %d", cellapi.MaxDecodedSnapshotBytes, held, cellapi.SnapshotMemoryBudget)
 	}
 }

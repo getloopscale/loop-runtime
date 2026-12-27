@@ -76,6 +76,27 @@ var mutants = []mutationtest.Mutant{
 		{File: "componenthealth.go", From: `if o.GetKind() == "IngressRoute" && routesTo(o, svc.GetName()) {`, To: `if o != nil {`}},
 		CaughtBy: []string{"TestTheProverIsAskedAboutTheServersOwnObjects"},
 		Cause:    "want Deployment"},
+	{Name: "the intent hashes the snapshot as it travels", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "digest, err := cellapi.StoredSnapshotDigest(r.Spec.Snapshot)", To: "digest, err := cellapi.SnapshotDigest(cellapi.SnapshotEncodingIdentity, r.Spec.Snapshot)"}},
+		CaughtBy: []string{"TestTheIntentHoldsTheCanonicalDigestInEitherEncoding"}, Cause: "want {Epoch:1 Revision:3"},
+	{Name: "a snapshot that does not decode is admitted", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "\tif err != nil {\n\t\treturn refuse(r, st, ReasonSnapshotInvalid", To: "\tif err != nil && false {\n\t\treturn refuse(r, st, ReasonSnapshotInvalid"}},
+		CaughtBy: []string{"TestAReleaseWhoseSnapshotDoesNotDecodeIsRefused"}, Cause: "want neither"},
+	{Name: "the decoder takes any size as it travels", Edits: []mutationtest.Edit{
+		{File: "../../../pkg/cellapi/snapshot_encoding.go", From: "if len(raw) > MaxSnapshotBytes {", To: "if len(raw) > MaxSnapshotBytes && false {"}},
+		CaughtBy: []string{"TestAReleaseWhoseSnapshotDoesNotDecodeIsRefused"}, Cause: "identity bytes past what travels"},
+	{Name: "the decoder inflates past the bound", Edits: []mutationtest.Edit{
+		{File: "../../../pkg/cellapi/snapshot_encoding.go", From: "io.LimitReader(r, MaxDecodedSnapshotBytes+1)", To: "r"}, {File: "../../../pkg/cellapi/snapshot_encoding.go", From: "case n > MaxDecodedSnapshotBytes:", To: "case n < 0:"}},
+		CaughtBy: []string{"TestAReleaseWhoseSnapshotDoesNotDecodeIsRefused"}, Cause: "a gzip that inflates past the bound"},
+	{Name: "the decoder reads a second gzip member", Edits: []mutationtest.Edit{
+		{File: "../../../pkg/cellapi/snapshot_encoding.go", From: "\tr.Multistream(false)\n", To: "\n"}},
+		CaughtBy: []string{"TestAReleaseWhoseSnapshotDoesNotDecodeIsRefused"}, Cause: "a gzip of two members"},
+	{Name: "the decoder takes bytes after the gzip stream", Edits: []mutationtest.Edit{
+		{File: "../../../pkg/cellapi/snapshot_encoding.go", From: "if _, err := src.ReadByte(); err != io.EOF {", To: "if _, err := src.ReadByte(); false && err != io.EOF {"}},
+		CaughtBy: []string{"TestAReleaseWhoseSnapshotDoesNotDecodeIsRefused"}, Cause: "a gzip with bytes after it"},
+	{Name: "the release's bytes are read as the identity", Edits: []mutationtest.Edit{
+		{File: "../../../pkg/cellapi/snapshot_encoding.go", From: "if bytes.HasPrefix(raw, gzipMagic) {", To: "if false {"}},
+		CaughtBy: []string{"TestTheIntentHoldsTheCanonicalDigestInEitherEncoding"}, Cause: "want {Epoch:1 Revision:3"},
 	{Name: "a status write goes on over an attempt a lost answer left", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\topen, err := w.ResolvePending(ctx)\n\tif err != nil {\n\t\treturn nil, err\n\t}", To: "\topen, err := []barrier.OpenAttempt(nil), error(nil)\n\tif err != nil {\n\t\treturn nil, err\n\t}"}},
 		CaughtBy: []string{"TestAStatusWriteAfterALostAnswerEndsItFirst"},
@@ -178,7 +199,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestNoEffectBeforeTheIntentIsRecorded", "TestNewRevisionInvalidatesReadiness", "TestNewRevisionIsIntendedBeforeItsEffects"},
 		Cause:    "Ready"},
 	{Name: "a deleted release starts effects", Edits: []mutationtest.Edit{
-		{File: "state.go", From: "return Decision{Status: st, Persist: changed}\n\t}\n\twant := IntentOf(r)", To: "return Decision{Status: st, Persist: changed, Effects: true}\n\t}\n\twant := IntentOf(r)"}},
+		{File: "state.go", From: "return Decision{Status: st, Persist: changed}\n\t}\n\twant, err := IntentOf(r)", To: "return Decision{Status: st, Persist: changed, Effects: true}\n\t}\n\twant, err := IntentOf(r)"}},
 		CaughtBy: []string{"TestDeletionStartsNoEffect"},
 		Cause:    "want Deleting recorded and no effect"},
 	{Name: "a component of another revision certifies", Edits: []mutationtest.Edit{
@@ -186,11 +207,11 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
 		Cause:    "a_component_ready_for_the_previous_revision"},
 	{Name: "a status computed from another generation certifies", Edits: []mutationtest.Edit{
-		{File: "state.go", From: "if st.ObservedGeneration != r.Generation || st.Intent == nil", To: "if st.Intent == nil"}},
+		{File: "state.go", From: "err != nil || st.ObservedGeneration != r.Generation || st.Intent == nil", To: "err != nil || st.Intent == nil"}},
 		CaughtBy: []string{"TestReadyNeedsTheObservedGenerationOfTheRelease"},
 		Cause:    "a status computed from generation 0"},
 	{Name: "a status whose intent is not the spec's certifies", Edits: []mutationtest.Edit{
-		{File: "state.go", From: "|| st.Intent == nil || *st.Intent != IntentOf(r) ||", To: "|| st.Intent == nil ||"}},
+		{File: "state.go", From: "|| st.Intent == nil || *st.Intent != want ||", To: "|| st.Intent == nil || false && *st.Intent != want ||"}},
 		CaughtBy: []string{"TestReadyNeedsTheIntentOfTheSpec"},
 		Cause:    "revision 4 with the intent of revision 3"},
 	{Name: "a component that is not Ready certifies", Edits: []mutationtest.Edit{
@@ -234,7 +255,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestReadyNeedsObservationsOfTheIntent"},
 		Cause:    "an observation of another generation certified"},
 	{Name: "a status of another observed revision certifies", Edits: []mutationtest.Edit{
-		{File: "state.go", From: " || st.ObservedRevision != st.Intent.Revision {", To: " {"}},
+		{File: "state.go", From: " ||\n\t\tst.ObservedRevision != st.Intent.Revision {", To: " {"}},
 		CaughtBy: []string{"TestReadyNeedsTheObservedRevisionOfTheIntent"},
 		Cause:    "observed revision 1 certified revision 3"},
 	{Name: "a release being deleted certifies", Edits: []mutationtest.Edit{
@@ -246,7 +267,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestCertifiedReleaseIsNotReconciling"},
 		Cause:    "want False"},
 	{Name: "the intent is compared with the spec by revision alone", Edits: []mutationtest.Edit{
-		{File: "state.go", From: "|| st.Intent == nil || *st.Intent != IntentOf(r) ||", To: "|| st.Intent == nil || st.Intent.Revision != r.Spec.Revision ||"}},
+		{File: "state.go", From: "|| st.Intent == nil || *st.Intent != want ||", To: "|| st.Intent == nil || st.Intent.Revision != want.Revision ||"}},
 		CaughtBy: []string{"TestReadyNeedsEveryFieldOfTheSpecsIntent"},
 		Cause:    "certified: Ready"},
 	{Name: "the status apply sends the conditions of other writers", Edits: []mutationtest.Edit{

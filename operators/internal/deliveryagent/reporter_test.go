@@ -216,6 +216,25 @@ func TestReporterReportsTheReleaseAtTheVersionItGot(t *testing.T) {
 	}
 }
 
+// A release that holds its snapshot in gzip reports the digest of the canonical bytes, the
+// one the API recorded.
+func TestReporterReportsTheCanonicalDigestOfAGzipRelease(t *testing.T) {
+	e := newEnv(t, 1)
+	g := &gateway{}
+	cmd := e.command(1, 1, "canonical snapshot")
+	encoded, err := cellapi.EncodeSnapshotGzip(cmd.Snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Snapshot, cmd.SnapshotEncoding = encoded, cellapi.SnapshotEncodingGzip
+	wantAck(t, e, cmd, roundOn(t, newAgent(t, g, nil), g, cmd))
+	sg := &statusGateway{versions: map[string]int64{e.id.EnvironmentUID: 1}}
+	report(t, newReporter(t, sg, nil))
+	if got := onlyReport(t, sg, e.id.EnvironmentUID); got.SnapshotDigest != digest([]byte("canonical snapshot")) {
+		t.Fatalf("reported digest %s, want the canonical bytes' %s", got.SnapshotDigest, digest([]byte("canonical snapshot")))
+	}
+}
+
 // CheckReadAfter: the release is read after the version is handed out. A change made
 // between the version's answer and the read is in the report.
 func TestReporterReadsTheReleaseAfterItGetsTheVersion(t *testing.T) {

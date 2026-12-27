@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
 
 func TestLoadConfigReadsTheDeliveryAgentsSettings(t *testing.T) {
@@ -141,5 +142,14 @@ func TestManagerElectsOnTheCellsLease(t *testing.T) {
 	if !opts.LeaderElection || opts.LeaderElectionID != LeaseName || opts.LeaderElectionNamespace != cfg.platformNamespace || !opts.LeaderElectionReleaseOnCancel {
 		t.Fatalf("election %v on %s/%s, release on cancel %v; want an election on %s/%s that releases the lease",
 			opts.LeaderElection, opts.LeaderElectionNamespace, opts.LeaderElectionID, opts.LeaderElectionReleaseOnCancel, cfg.platformNamespace, LeaseName)
+	}
+}
+
+// The agent's claims name gzip, so the gateway sends it snapshots whose canonical bytes are
+// past what travels; a client without it would be sent the identity only.
+func TestTheAgentsClaimsNameGzip(t *testing.T) {
+	got := gatewayClientConfig(config{gatewayURL: "https://gateway.test"}, nil)
+	if !slices.Equal(got.SnapshotEncodings, []string{cellapi.SnapshotEncodingGzip}) {
+		t.Fatalf("the agent's client names encodings %v, want gzip", got.SnapshotEncodings)
 	}
 }

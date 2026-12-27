@@ -28,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
 
 // Reasons of the release's conditions. They are a contract with the CLI and the console,
@@ -53,20 +54,27 @@ const (
 	ReasonDeleting = "Deleting"
 )
 
-// SnapshotDigest is the hex SHA-256 of a snapshot, the digest the agent acknowledges.
-func SnapshotDigest(snapshot []byte) string {
-	sum := sha256.Sum256(snapshot)
+// SnapshotDigest is the hex SHA-256 of a snapshot's canonical bytes, the digest the agent
+// acknowledges.
+func SnapshotDigest(canonical []byte) string {
+	sum := sha256.Sum256(canonical)
 	return hex.EncodeToString(sum[:])
 }
 
-// IntentOf is the intent the release's spec asks for.
-func IntentOf(r *loopruntimev1.EnvironmentRelease) loopruntimev1.ReleaseIntent {
+// IntentOf is the intent the release's spec asks for. Its digest is the canonical bytes',
+// in the encoding the snapshot's bytes name, so an intent recorded over one encoding holds
+// the same content in the other. A snapshot that does not decode has no intent.
+func IntentOf(r *loopruntimev1.EnvironmentRelease) (loopruntimev1.ReleaseIntent, error) {
+	digest, err := cellapi.StoredSnapshotDigest(r.Spec.Snapshot)
+	if err != nil {
+		return loopruntimev1.ReleaseIntent{}, err
+	}
 	return loopruntimev1.ReleaseIntent{
 		Epoch:          r.Spec.Epoch,
 		Revision:       r.Spec.Revision,
 		Generation:     r.Generation,
-		SnapshotDigest: SnapshotDigest(r.Spec.Snapshot),
-	}
+		SnapshotDigest: digest,
+	}, nil
 }
 
 // compareKey orders two intents by (epoch, revision).
@@ -108,7 +116,10 @@ func Admit(r *loopruntimev1.EnvironmentRelease) Decision {
 		changed = setCondition(&st, r.Generation, loopruntimev1.TypeReady, metav1.ConditionFalse, ReasonDeleting, "the release is being deleted") || changed
 		return Decision{Status: st, Persist: changed}
 	}
-	want := IntentOf(r)
+	want, err := IntentOf(r)
+	if err != nil {
+		return refuse(r, st, ReasonSnapshotInvalid, fmt.Sprintf("the spec's snapshot: %v", err))
+	}
 	if st.Intent != nil {
 		switch c := compareKey(want, *st.Intent); {
 		case c < 0:
@@ -166,7 +177,8 @@ func certification(r *loopruntimev1.EnvironmentRelease, st *loopruntimev1.Enviro
 	if r.DeletionTimestamp != nil || st.Phase == loopruntimev1.ReleaseDeleting {
 		return metav1.ConditionFalse, ReasonDeleting, "the release is being deleted"
 	}
-	if st.ObservedGeneration != r.Generation || st.Intent == nil || *st.Intent != IntentOf(r) || st.ObservedRevision != st.Intent.Revision {
+	if want, err := IntentOf(r); err != nil || st.ObservedGeneration != r.Generation || st.Intent == nil || *st.Intent != want ||
+		st.ObservedRevision != st.Intent.Revision {
 		return metav1.ConditionFalse, ReasonGenerationChanged,
 			fmt.Sprintf("the status was computed from generation %d and revision %d, the release is at generation %d and revision %d",
 				st.ObservedGeneration, st.ObservedRevision, r.Generation, r.Spec.Revision)

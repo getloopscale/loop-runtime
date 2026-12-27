@@ -588,3 +588,52 @@ func updateRegistration(t *testing.T, e *env, change func(*loopruntimev1.Environ
 		t.Fatalf("update the registration of %s: %v", e.namespace, err)
 	}
 }
+
+// A snapshot that comes in gzip is written as it came, with its encoding, and acknowledged
+// with the digest of its canonical bytes; the next revision in the identity drops the
+// encoding. A gzip that does not decode to the digest's bytes fails the command.
+func TestAgentWritesAGzipSnapshotAsItCameAndAcknowledgesItsCanonicalDigest(t *testing.T) {
+	e := newEnv(t, 1)
+	g := &gateway{}
+	a := newAgent(t, g, nil)
+	cmd := e.command(1, 1, "canonical snapshot one")
+	encoded, err := cellapi.EncodeSnapshotGzip(cmd.Snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Snapshot, cmd.SnapshotEncoding = encoded, cellapi.SnapshotEncodingGzip
+	ack := wantAck(t, e, cmd, roundOn(t, a, g, cmd))
+	r := e.release(t)
+	if string(r.Spec.Snapshot) != string(encoded) {
+		t.Fatalf("release spec with %d bytes, want the command's gzip as it came", len(r.Spec.Snapshot))
+	}
+	if ack.SnapshotDigest != digest([]byte("canonical snapshot one")) {
+		t.Fatalf("acknowledged digest %s, want the canonical bytes' %s", ack.SnapshotDigest, cmd.SnapshotDigest)
+	}
+
+	next := e.command(1, 2, "canonical snapshot two")
+	ack2 := wantAck(t, e, next, roundOn(t, a, g, next))
+	if r := e.release(t); string(r.Spec.Snapshot) != "canonical snapshot two" || ack2.SnapshotDigest != next.SnapshotDigest {
+		t.Fatalf("the next revision in the identity holds %q and acknowledged %s", r.Spec.Snapshot, ack2.SnapshotDigest)
+	}
+
+	other := e.command(1, 3, "canonical snapshot three")
+	wrong, err := cellapi.EncodeSnapshotGzip([]byte("another snapshot"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Snapshot, other.SnapshotEncoding = wrong, cellapi.SnapshotEncodingGzip
+	wantReply(t, roundOn(t, a, g, other), "fail", other, "does not match its digest")
+	broken := e.command(1, 3, "canonical snapshot three")
+	broken.Snapshot, broken.SnapshotEncoding = []byte("not gzip"), cellapi.SnapshotEncodingGzip
+	wantReply(t, roundOn(t, a, g, broken), "fail", broken, "does not decode")
+	unknown := e.command(1, 3, "canonical snapshot three")
+	unknown.SnapshotEncoding = "br"
+	wantReply(t, roundOn(t, a, g, unknown), "fail", unknown, "does not decode")
+	// Identity bytes that open as gzip would be read back as gzip from the release.
+	magic := e.command(1, 3, "\x1f\x8b canonical snapshot three")
+	wantReply(t, roundOn(t, a, g, magic), "fail", magic, "read as encoding")
+	if r := e.release(t); r.Spec.Revision != 2 {
+		t.Fatalf("a command that does not decode to its digest wrote revision %d", r.Spec.Revision)
+	}
+}

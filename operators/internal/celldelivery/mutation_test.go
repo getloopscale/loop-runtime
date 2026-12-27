@@ -32,7 +32,7 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: "snapshot.go", From: "if _, ok := known[o.Root]; !ok {", To: "if _, ok := known[o.Root]; !ok && false {"}},
 			CaughtBy: []string{"TestSnapshotThatBreaksTheFormatIsRefused"}, Cause: "object_of_an_unknown_root"},
 		{Name: "a snapshot has no size bound", Edits: []mutationtest.Edit{
-			{File: "snapshot.go", From: "if len(raw) > MaxSnapshotBytes {", To: "if len(raw) > MaxSnapshotBytes && false {"}},
+			{File: "snapshot.go", From: "if len(raw) > MaxCanonicalSnapshotBytes {", To: "if len(raw) > MaxCanonicalSnapshotBytes && false {"}},
 			CaughtBy: []string{"TestSnapshotThatBreaksTheFormatIsRefused"}, Cause: "for the size"},
 		{Name: "a root's deletion does not wait for its objects", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "Controller: &yes, BlockOwnerDeletion: &yes,", To: "Controller: &yes,"}},

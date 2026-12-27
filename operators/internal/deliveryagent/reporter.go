@@ -265,7 +265,12 @@ func (r *Reporter) reportOne(ctx context.Context, e registered, version int64) (
 		log.Info("the release names another environment", "release_environment", rel.Spec.Identity.EnvironmentUID)
 		return false, r.reportUnavailable(ctx, e.uid, cellapi.UnavailableReleaseMissing)
 	}
-	s := observe(e.uid, version, rel)
+	held, err := releaseDigest(rel)
+	if err != nil {
+		log.Error(err, "the release's snapshot does not decode")
+		return false, r.reportUnavailable(ctx, e.uid, cellapi.UnavailableReadFailed)
+	}
+	s := observe(e.uid, version, rel, held)
 	s.SessionID, s.ReportSeq = r.session, r.seq
 	took, err := r.cfg.Gateway.ReportStatus(ctx, s)
 	return took, r.answered(log, err)
@@ -309,7 +314,7 @@ func (r *Reporter) read(ctx context.Context, ns string) (*loopruntimev1.Environm
 // observe is StatusVersion's Observe: the release as read, at the version got before the
 // read. ObservedGeneration and Ready come from the Ready condition, so a condition left
 // from an earlier generation reports that generation, not this one.
-func observe(environmentUID string, version int64, rel *loopruntimev1.EnvironmentRelease) cellapi.Status {
+func observe(environmentUID string, version int64, rel *loopruntimev1.EnvironmentRelease, digest string) cellapi.Status {
 	s := cellapi.Status{
 		EnvironmentUID: environmentUID,
 		Version:        version,
@@ -317,7 +322,7 @@ func observe(environmentUID string, version int64, rel *loopruntimev1.Environmen
 		PlacementEpoch: rel.Spec.Epoch,
 		Revision:       rel.Spec.Revision,
 		Generation:     rel.Generation,
-		SnapshotDigest: digestOf(rel.Spec.Snapshot),
+		SnapshotDigest: digest,
 		Components:     make([]cellapi.Component, 0, len(rel.Status.Components)),
 	}
 	for _, c := range rel.Status.Components {

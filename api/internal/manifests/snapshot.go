@@ -19,6 +19,8 @@ import (
 	"unicode"
 
 	sigsyaml "sigs.k8s.io/yaml"
+
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
 
 // The snapshot of a delivery revision, version 1: the content the outbox records for a
@@ -60,11 +62,15 @@ import (
 // SnapshotSchemaVersion is the version of the snapshot this renderer produces.
 const SnapshotSchemaVersion = 1
 
-// MaxSnapshotBytes bounds a snapshot. The cell refuses a larger one (celldelivery's
-// MaxSnapshotBytes holds the same number), and its API server would refuse the release
-// that carries it in base64, which the agent takes as a definitive failure; the API refuses
-// it first.
-const MaxSnapshotBytes = 512 << 10
+// MaxSnapshotBytes bounds a snapshot as it travels to the cell, in gzip
+// (cellapi.MaxSnapshotBytes). The cell refuses a larger one, and its API server would refuse
+// the release that carries it in base64, which the agent takes as a definitive failure; the
+// API refuses it first. The outbox keeps the canonical bytes; the cell gateway encodes them.
+const MaxSnapshotBytes = cellapi.MaxSnapshotBytes
+
+// MaxDecodedSnapshotBytes bounds a snapshot's canonical bytes, what a cell holds once it
+// decodes them (cellapi.MaxDecodedSnapshotBytes).
+const MaxDecodedSnapshotBytes = cellapi.MaxDecodedSnapshotBytes
 
 // MaxSnapshotComponents is the most component roots a snapshot holds: a status carries at
 // most 64 components (operators/api/v1 ComponentStatus, the outbox's delivery_report_status),
@@ -111,7 +117,8 @@ var (
 	// ErrSnapshotInvalid is a render whose snapshot would break the format: a root name that
 	// is not a DNS label, an object of a kind no unit holds, a number that is not an integer.
 	ErrSnapshotInvalid = errors.New("the render does not make a valid snapshot")
-	// ErrSnapshotTooLarge is a snapshot above MaxSnapshotBytes.
+	// ErrSnapshotTooLarge is a snapshot above MaxDecodedSnapshotBytes, or one whose gzip is
+	// above MaxSnapshotBytes.
 	ErrSnapshotTooLarge = errors.New("the snapshot is larger than a cell takes")
 )
 
@@ -273,8 +280,15 @@ func RenderSnapshot(input RenderInput) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("manifests: encode the snapshot: %w", err)
 	}
-	if len(raw) > MaxSnapshotBytes {
-		return nil, fmt.Errorf("%w: %d bytes, at most %d", ErrSnapshotTooLarge, len(raw), MaxSnapshotBytes)
+	if len(raw) > MaxDecodedSnapshotBytes {
+		return nil, fmt.Errorf("%w: %d canonical bytes, at most %d", ErrSnapshotTooLarge, len(raw), MaxDecodedSnapshotBytes)
+	}
+	encoded, err := cellapi.EncodeSnapshotGzip(raw)
+	if err != nil {
+		return nil, fmt.Errorf("manifests: %w", err)
+	}
+	if len(encoded) > MaxSnapshotBytes {
+		return nil, fmt.Errorf("%w: %d bytes as they travel in gzip, at most %d", ErrSnapshotTooLarge, len(encoded), MaxSnapshotBytes)
 	}
 	return raw, nil
 }

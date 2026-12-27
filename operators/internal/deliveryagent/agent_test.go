@@ -4,10 +4,13 @@
 package deliveryagent_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -294,6 +297,25 @@ func digest(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// canonicalDigest is the digest of a release's snapshot as the API computes it: of the
+// canonical bytes, which a release holds as they are or in gzip, named by the gzip magic.
+// It decodes with the standard library alone, apart from the code under test.
+func canonicalDigest(t *testing.T, held []byte) string {
+	t.Helper()
+	if !bytes.HasPrefix(held, []byte{0x1f, 0x8b}) {
+		return digest(held)
+	}
+	r, err := gzip.NewReader(bytes.NewReader(held))
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return digest(canonical)
+}
+
 func (e *env) command(epoch, revision int64, snapshot string) cellapi.Command {
 	n := commandCounter.Add(1)
 	return cellapi.Command{
@@ -450,7 +472,7 @@ func wantAck(t *testing.T, e *env, cmd cellapi.Command, got []call) cellapi.Ackn
 		t.Fatalf("replies %+v with release %v, want one acknowledgement of %s", got, r, cmd.ID)
 	}
 	want := cellapi.Acknowledgement{
-		ClaimID: cmd.ClaimID, ResourceUID: string(r.UID), Generation: r.Generation, SnapshotDigest: digest(r.Spec.Snapshot),
+		ClaimID: cmd.ClaimID, ResourceUID: string(r.UID), Generation: r.Generation, SnapshotDigest: canonicalDigest(t, r.Spec.Snapshot),
 	}
 	if got[0].ack != want {
 		t.Fatalf("acknowledgement %+v, want %+v", got[0].ack, want)

@@ -246,7 +246,7 @@ const EnvironmentReleaseFinalizer = "runtime.getloopscale.com/environment-releas
 // +kubebuilder:printcolumn:name="Epoch",type=integer,JSONPath=`.spec.epoch`
 // +kubebuilder:printcolumn:name="Revision",type=integer,JSONPath=`.spec.revision`
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.schemaVersion) || (has(self.status) && has(self.status.schemaVersion))",message="status.schemaVersion stays once set: a writer that does not know it may not write or remove the status"
-// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=3"
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=4"
 type EnvironmentRelease struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -263,10 +263,11 @@ type EnvironmentReleaseSpec struct {
 	Epoch int64 `json:"epoch"`
 	// +kubebuilder:validation:Minimum=1
 	Revision int64 `json:"revision"`
-	// Snapshot is the revision's content as the API's delivery outbox holds it.
-	// Its hex SHA-256 is the digest the agent reads back and acknowledges. A
-	// release keeps one snapshot per revision: the admission policy refuses a
-	// changed spec without a higher revision.
+	// Snapshot is the revision's content as the cell gateway sent it: the canonical bytes
+	// the API's delivery outbox holds, or their gzip, which the bytes name themselves
+	// (cellapi.StoredSnapshotEncoding). The hex SHA-256 of the canonical bytes is the digest
+	// the agent reads back and acknowledges. A release keeps one snapshot per revision: the
+	// admission policy refuses a changed spec without a higher revision.
 	// +kubebuilder:validation:MinLength=1
 	Snapshot []byte `json:"snapshot"`
 	// RestoreGeneration is the restore generation of the command that wrote this spec, or
@@ -349,7 +350,7 @@ type ReleaseIntent struct {
 	// Generation is the metadata.generation of the spec the intent was taken from.
 	// +kubebuilder:validation:Minimum=1
 	Generation int64 `json:"generation"`
-	// SnapshotDigest is the hex SHA-256 of the spec's snapshot.
+	// SnapshotDigest is the hex SHA-256 of the canonical bytes of the spec's snapshot.
 	// +kubebuilder:validation:Pattern=`^[0-9a-f]{64}$`
 	SnapshotDigest string `json:"snapshotDigest"`
 }
