@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"reflect"
 
+	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -258,7 +259,8 @@ func (m Mode) Enter(ctx context.Context, app App) (bool, error) {
 //     interceptor (GWakeFirst);
 //  2. certify the floor: the Deployment's scale is at the minimum, and a write of an older
 //     configuration conflicts (GFenceFresh, scalebounds.Chain.CertifyFloor);
-//  3. move the route back to the app's Service and wait until every router serves it;
+//  3. once the floor's replicas are available, move the route back to the app's Service and
+//     wait until every router serves it;
 //  4. drop the HTTP trigger;
 //  5. remove the InterceptorRoute once no interceptor replica holds a request of the app
 //     (GDropAfterRoute): its removal drops the add-on's counter.
@@ -278,7 +280,13 @@ func (m Mode) Leave(ctx context.Context, app App, to Bounds) (bool, error) {
 		}
 		// The step went on only because the ScaledObject read holds to.Min, the floor
 		// CertifyFloor certifies; the operator is the only writer of the ScaledObject.
-		if _, err := m.Chain.CertifyFloor(ctx, app.Namespace, app.Name); err != nil {
+		floor, err := m.Chain.CertifyFloor(ctx, app.Namespace, app.Name)
+		if err != nil {
+			return false, err
+		}
+		// The model reads the capacity again right before the route moves (RouteToService):
+		// the floor is the count the Deployment is scaled to, not the replicas that serve.
+		if err := m.available(ctx, app, floor); err != nil {
 			return false, err
 		}
 		return false, m.routeTo(ctx, st.ingress, app.Name)
@@ -305,4 +313,17 @@ func (m Mode) Leave(ctx context.Context, app App, to Bounds) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// available returns nil once floor replicas of the app's Deployment are available, as its
+// controller reported them for the Deployment's current generation.
+func (m Mode) available(ctx context.Context, app App, floor int32) error {
+	dep := &appsv1.Deployment{}
+	if err := m.Reader.Get(ctx, client.ObjectKey{Namespace: app.Namespace, Name: app.Name}, dep); err != nil {
+		return fmt.Errorf("scaletozero: read deployment %s/%s: %w", app.Namespace, app.Name, err)
+	}
+	if dep.Status.ObservedGeneration < dep.Generation || dep.Status.AvailableReplicas < floor {
+		return fmt.Errorf("%w: deployment %s/%s has %d of %d replicas available", ErrNotYet, app.Namespace, app.Name, dep.Status.AvailableReplicas, floor)
+	}
+	return nil
 }
