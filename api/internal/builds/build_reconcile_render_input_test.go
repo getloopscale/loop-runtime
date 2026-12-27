@@ -18,13 +18,14 @@ import (
 // the cell runs what the release records.
 func requireRenderOfManifests(t *testing.T, buildID string, result deploycontracts.BuildCallbackRequest) {
 	t.Helper()
-	if result.Render == nil {
-		t.Fatal("the result carries no render input")
+	source, ok := result.Snapshot.(manifests.SnapshotOf)
+	if !ok {
+		t.Fatalf("the result's snapshot source is %T, want the render input of its manifests", result.Snapshot)
 	}
-	if result.Render.BuildID != buildID {
-		t.Fatalf("render input of build %q, want %q", result.Render.BuildID, buildID)
+	if source.Input.BuildID != buildID {
+		t.Fatalf("render input of build %q, want %q", source.Input.BuildID, buildID)
 	}
-	again, err := manifests.Render(*result.Render)
+	again, err := manifests.Render(source.Input)
 	if err != nil {
 		t.Fatalf("render the carried input: %v", err)
 	}

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
-	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 )
 
 // shared_contracts.go — M9 Step 6 P1: the cross-context shared DTOs + narrow
@@ -200,10 +199,17 @@ type BuildCallbackRequest struct {
 	Error     string       `json:"error,omitempty"`
 	Apps      []AppRelease `json:"apps"`
 	Manifests string       `json:"manifests,omitempty"` // raw K8s YAML from generate-manifests step
-	// Render is the input Manifests was rendered from. An environment registered for
-	// delivery renders it again as the snapshot of its revision (manifests.RenderSnapshot),
-	// so the cell runs what the release recorded. The API sets it; no callback carries it.
-	Render *manifests.RenderInput `json:"-"`
+	// Snapshot renders the input Manifests was rendered from as the snapshot of a delivery
+	// revision, which an environment registered for delivery records, so the cell runs what
+	// the release recorded. The API sets it; no callback carries it.
+	Snapshot SnapshotSource `json:"-"`
+}
+
+// SnapshotSource renders the snapshot of a delivery revision (manifests.SnapshotOf). It is
+// an interface so that the sink names no type of the renderer: every context depends on
+// the sink (domainsinkpurity).
+type SnapshotSource interface {
+	Snapshot() ([]byte, error)
 }
 
 // WorkflowSubmitter abstracts Argo Workflows submission (DIP -- no direct coupling).

@@ -236,7 +236,7 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 		Status:    "succeeded",
 		Apps:      buildApps,
 		Manifests: renderedManifests,
-		Render:    &renderInput,
+		Snapshot:  manifests.SnapshotOf{Input: renderInput},
 	}
 
 	if err := r.orch.RetryReleaseActivation(ctx, build, result); err != nil {

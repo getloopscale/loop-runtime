@@ -188,6 +188,17 @@ type componentIdentity struct {
 	Type string `json:"type"`
 }
 
+// SnapshotOf is the snapshot of the render input Input, rendered when asked: the
+// deploycontracts.SnapshotSource a build's result carries to the delivery.
+type SnapshotOf struct {
+	Input RenderInput
+}
+
+// Snapshot renders Input with RenderSnapshot.
+func (s SnapshotOf) Snapshot() ([]byte, error) {
+	return RenderSnapshot(s.Input)
+}
+
 // RenderSnapshot renders the input as the snapshot version 1 of a delivery revision: the
 // bytes the outbox records, whose SHA-256 is the revision's snapshot digest. One input gives
 // one sequence of bytes, whatever the order of its apps and domains.

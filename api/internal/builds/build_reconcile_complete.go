@@ -159,7 +159,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 		Status:    "succeeded",
 		Apps:      buildApps,
 		Manifests: renderedManifests,
-		Render:    &renderInput,
+		Snapshot:  manifests.SnapshotOf{Input: renderInput},
 	}
 
 	if err := r.orch.OnBuildCompleted(ctx, build.ID, result); err != nil {
