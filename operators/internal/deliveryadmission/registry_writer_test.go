@@ -24,7 +24,10 @@ import (
 const (
 	registryWritesPolicy     = "loop-runtime-cell-registry-writes"
 	deliveryNamespacesPolicy = "loop-runtime-delivery-namespaces"
-	environmentLabel         = "runtime.getloopscale.com/environment"
+	// registryNetworkPoliciesPolicy holds the registry writer's NetworkPolicy writes to the
+	// tenant policies of a delivery namespace.
+	registryNetworkPoliciesPolicy = "loop-runtime-registry-writer-networkpolicies"
+	environmentLabel              = "runtime.getloopscale.com/environment"
 	// ctrlRuntimeSA writes the namespaces of a cell that does not deliver by operator:
 	// infra/helmfile/scripts/lib/scoped-kubeconfig.sh gives it to the tenant controller and
 	// to Argo CD, with the namespace writes ctrlRuntimeRBAC grants.
@@ -35,6 +38,7 @@ const (
 func deliveryNamespace(name, environmentUID string) *corev1.Namespace {
 	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{
 		deliveryLabel: "true", environmentLabel: environmentUID,
+		"runtime.getloopscale.com/tenant": tenantA.TenantID, "policy.sigstore.dev/include": "true",
 	}}}
 }
 
@@ -152,9 +156,9 @@ func TestOnlyTheRegistryWriterCreatesADeliveryNamespace(t *testing.T) {
 	withoutEnvironment := deliveryNamespace(name, "")
 	delete(withoutEnvironment.Labels, environmentLabel)
 	expectPolicy(t, "the registry writer creates a delivery namespace without the environment's label", c.registry.Create(ctx, withoutEnvironment),
-		deliveryNamespacesPolicy, "with the environment's label")
+		deliveryNamespacesPolicy, "the environment's UID in the environment's label")
 	expectPolicy(t, "the registry writer creates a delivery namespace with an empty environment's label", c.registry.Create(ctx, deliveryNamespace(name, "")),
-		deliveryNamespacesPolicy, "with the environment's label")
+		deliveryNamespacesPolicy, "the environment's UID in the environment's label")
 	notTrue := deliveryNamespace(name, tenantA.EnvironmentUID)
 	notTrue.Labels[deliveryLabel] = "false"
 	expectPolicy(t, "the registry writer creates a namespace with the delivery label not \"true\"", c.registry.Create(ctx, notTrue),

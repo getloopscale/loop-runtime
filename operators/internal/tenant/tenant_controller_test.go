@@ -1939,12 +1939,20 @@ var _ = Describe("TenantController — Environment CR Garbage Collection", Order
 				g.Expect(envCR.DeletionTimestamp.IsZero()).To(BeFalse())
 			}, timeout, interval).Should(Succeed())
 
-			// Simulate EnvironmentController completing cleanup
+			// Simulate EnvironmentController completing cleanup. The running environment
+			// controller finishes the deletion itself once the namespace loses the tenant
+			// label (it is no longer the tenant's, so deleteNamespace reports it gone): when
+			// an attempt here loses that race, the CR is already gone and nothing is left
+			// to release.
 			Eventually(func(g Gomega) {
 				var envCR loopruntimev1.Environment
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+				err := k8sClient.Get(ctx, types.NamespacedName{
 					Name: tenantName + "-default-project-staging", Namespace: "default",
-				}, &envCR)).To(Succeed())
+				}, &envCR)
+				if errors.IsNotFound(err) {
+					return
+				}
+				g.Expect(err).NotTo(HaveOccurred())
 				var ns corev1.Namespace
 				if err := k8sClient.Get(ctx, types.NamespacedName{Name: envCR.Spec.Namespace.Name}, &ns); err == nil {
 					ns.Finalizers = nil
