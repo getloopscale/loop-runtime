@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -152,6 +153,7 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if err != nil {
 		return reconcile.Result{}, err
 	}
+	scaled := snap.ScaledDeployments()
 	owners := map[string]*loopruntimev1.OwnershipRoot{}
 	for _, r := range snap.Roots {
 		root, err := a.root(ctx, w, release, r, names[r.Name])
@@ -175,6 +177,16 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		}
 		if err != nil {
 			return a.stall(ctx, release, ReasonObjectInvalid, err)
+		}
+		if scaled[o.Root] == obj.GetName() && obj.GetKind() == "Deployment" {
+			live := &appsv1.Deployment{}
+			switch err := a.Reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: obj.GetName()}, live); {
+			case apierrors.IsNotFound(err):
+				live = nil
+			case err != nil:
+				return reconcile.Result{}, fmt.Errorf("read deployment %s/%s: %w", ns, obj.GetName(), err)
+			}
+			celldelivery.LeaveReplicasToTheAutoscaler(obj, o.Root, scaled, live)
 		}
 		applied[o.Root] = append(applied[o.Root], obj.DeepCopy())
 		root := owners[o.Root]
