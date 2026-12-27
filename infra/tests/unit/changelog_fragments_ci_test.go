@@ -41,8 +41,8 @@ func TestCIRunsTheChangelogCheckOnTheMergeOfThePullRequest(t *testing.T) {
 	if !ok {
 		t.Fatal("ci.yml has no changelog-fragments job")
 	}
-	if job.If != "github.event_name == 'pull_request' && github.base_ref == 'develop'" {
-		t.Errorf("changelog-fragments runs if %q, want only on a pull request into develop", job.If)
+	if job.If != "github.event.pull_request.draft != true && (github.event_name == 'pull_request' && github.base_ref == 'develop')" {
+		t.Errorf("changelog-fragments runs if %q, want only on a ready pull request into develop", job.If)
 	}
 	gate := jobs["ci-gate"]
 	needed := false

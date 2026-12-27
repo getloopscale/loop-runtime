@@ -39,8 +39,14 @@ on:
   # No path filter here. Branch protection requires `CI gate`, and a workflow skipped by
   # a path filter reports no status at all, so a documentation-only pull request waited
   # on a check that could never arrive (#183).
+  #
+  # A draft pull request runs no job: every job but CI gate is skipped on it, and CI gate
+  # fails with the reason, so a draft never shows a green it did not earn. Marking it ready
+  # for review starts the run. Measured on 2026-12-27: 4 draft runs in 24 hours, 72 jobs and
+  # 208 job minutes, while the queue waited for runners.
   pull_request:
     branches: [develop, main]
+    types: [opened, synchronize, reopened, ready_for_review]
   # A merge queue waits forever for a check that never reports on its temporary branch.
   merge_group:
 
@@ -56,7 +62,8 @@ concurrency:
 jobs:
   # Which areas a pull request touched. The integration suite and the preprod pin check read it.
   changes:
-    if: github.event_name == 'pull_request'
+    if: >-
+      github.event.pull_request.draft != true && (github.event_name == 'pull_request')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -194,8 +201,7 @@ jobs:
     # The api shard runs the API RBAC envtest on the archive envtest-cache saved.
     needs: [envtest-cache]
     if: >-
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event.pull_request.draft != true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -523,9 +529,7 @@ jobs:
   # than the whole pull request budget.
   race:
     if: >-
-      (github.event_name != 'pull_request' || github.base_ref == 'main') &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+      github.event.pull_request.draft != true && ((github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -580,11 +584,7 @@ jobs:
   tenant-isolation:
     needs: [changes, prior-verdict]
     if: >-
-      !cancelled() && needs.prior-verdict.outputs.tree != 'reused' &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository) &&
-      (github.event_name != 'pull_request' || github.base_ref == 'main' ||
-       needs.changes.outputs.integration == 'true')
+      github.event.pull_request.draft != true && (!cancelled() && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.base_ref == 'main' || needs.changes.outputs.integration == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -768,6 +768,7 @@ jobs:
   # ---------------------------------------------------------------------------
   public-checks:
     name: Public checks (no secrets — runs on a fork)
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -941,6 +942,7 @@ jobs:
   # same, and heavy-job-image.yml fails when they drift apart. No secret: it runs on a fork.
   envtest-cache:
     name: envtest archive
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1178,7 +1180,8 @@ jobs:
   # The change checked is the merge commit against its first parent, the base it was merged on.
   changelog-fragments:
     name: Changelog fragments
-    if: github.event_name == 'pull_request' && github.base_ref == 'develop'
+    if: >-
+      github.event.pull_request.draft != true && (github.event_name == 'pull_request' && github.base_ref == 'develop')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1199,7 +1202,8 @@ jobs:
   k6-scripts:
     name: k6 scripts (type check and lint)
     needs: prior-verdict
-    if: "!cancelled() && needs.prior-verdict.outputs.tree != 'reused'"
+    if: >-
+      github.event.pull_request.draft != true && (!cancelled() && needs.prior-verdict.outputs.tree != 'reused')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -1225,7 +1229,8 @@ jobs:
   # build proves the image's offline stage still has every package it needs.
   clone-runner-image:
     needs: [changes, prior-verdict]
-    if: always() && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.clone_runner == 'true'))
+    if: >-
+      github.event.pull_request.draft != true && (always() && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.clone_runner == 'true')))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1256,9 +1261,7 @@ jobs:
   source-images:
     needs: [changes, prior-verdict]
     if: >-
-      always() && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' ||
-      (github.event.pull_request.head.repo.full_name == github.repository &&
-      needs.changes.result == 'success' && needs.changes.outputs.source_images == 'true'))
+      github.event.pull_request.draft != true && (always() && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && needs.changes.result == 'success' && needs.changes.outputs.source_images == 'true')))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1380,7 +1383,8 @@ jobs:
   # dedicated host, never here.
   formal-models:
     needs: [changes, prior-verdict]
-    if: always() && ((github.event_name != 'pull_request' && needs.prior-verdict.outputs.formal != 'reused') || (github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.formal == 'true'))
+    if: >-
+      github.event.pull_request.draft != true && (always() && ((github.event_name != 'pull_request' && needs.prior-verdict.outputs.formal != 'reused') || (github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.formal == 'true')))
     permissions:
       contents: read
     uses: ./.github/workflows/formal.yml
@@ -1391,7 +1395,8 @@ jobs:
   # need no secret.
   operator-kind:
     needs: [changes, prior-verdict]
-    if: always() && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.operator_kind == 'true'))
+    if: >-
+      github.event.pull_request.draft != true && (always() && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.operator_kind == 'true')))
     permissions:
       contents: read
     uses: ./.github/workflows/operator-apply-kind.yml
@@ -1404,9 +1409,7 @@ jobs:
     name: failure matrix issues are open
     needs: prior-verdict
     if: >-
-      !cancelled() && needs.prior-verdict.outputs.tree != 'reused' &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+      github.event.pull_request.draft != true && (!cancelled() && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1456,6 +1459,7 @@ jobs:
           FULL_TIER: ${{ github.event_name != 'pull_request' || github.base_ref == 'main' }}
           IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           IS_PR: ${{ github.event_name == 'pull_request' }}
+          IS_DRAFT: ${{ github.event.pull_request.draft == true }}
           EVENT: ${{ github.event_name }}
           CHANGES: ${{ needs.changes.result }}
           PRIOR_VERDICT: ${{ needs.prior-verdict.result }}
@@ -1505,6 +1509,12 @@ jobs:
           set -euo pipefail
           fail=0
           bad() { echo "::error::$*"; fail=1; }
+
+          # A draft runs nothing, so nothing here is verified.
+          if [ "$IS_DRAFT" = true ]; then
+            echo "::error::a draft pull request is not checked: mark it ready for review to run CI"
+            exit 1
+          fi
 
           # prior-verdict runs on every full-tier event but a dispatch, and never on a pull
           # request. A group it reports "reused" was verified on $PRIOR_REFERENCE, and each job of
