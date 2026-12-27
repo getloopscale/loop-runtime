@@ -106,7 +106,10 @@ type DomainProvisioner struct {
 	savedScaling          SavedScaling        // nil = render the build's scaling
 	sync                  SyncTrigger         // nil = push only; nothing reaches the cell until the next sync
 	latest                LatestReleases      // nil = a release being delivered is not looked for
-	plans                 manifests.TenantPlanSource
+	// deliveryChanges delivers the domains of environments registered for delivery; nil =
+	// every domain goes through the GitOps repository.
+	deliveryChanges ports.DeliveryDomainChanges
+	plans           manifests.TenantPlanSource
 	// syncLandTimeout bounds how long a domain waits for the sync a push started to land
 	// (awaitSync); a test sets its own.
 	syncLandTimeout time.Duration
@@ -161,6 +164,72 @@ const defaultSyncPollInterval = 2 * time.Second
 func (p *DomainProvisioner) WithSync(s SyncTrigger) *DomainProvisioner {
 	p.sync = s
 	return p
+}
+
+// WithDeliveryDomainChanges delivers the domains of the environments registered for
+// delivery by domain changes, never through the GitOps repository: a domain is active once
+// the change that carries it succeeded, and a removed one is deleted once the change without
+// it succeeded. An environment that is not registered keeps the GitOps path.
+func (p *DomainProvisioner) WithDeliveryDomainChanges(c ports.DeliveryDomainChanges) *DomainProvisioner {
+	p.deliveryChanges = c
+	return p
+}
+
+// deliveredChange asks for the domain change step makes of d and acts on where it stands.
+// False when d's environment is not registered for delivery: the caller takes the GitOps
+// path. Every other outcome is handled here, and a change still on its way leaves the domain
+// as it is for a later pass.
+func (p *DomainProvisioner) deliveredChange(ctx context.Context, d ports.CustomDomain, step ports.DomainChangeStep, log *slog.Logger, start time.Time) bool {
+	if p.deliveryChanges == nil {
+		return false
+	}
+	answer, err := p.deliveryChanges.Request(ctx, d, step)
+	switch {
+	case errors.Is(err, ports.ErrDeliveryEnvironmentNotFound):
+		return false
+	case errors.Is(err, ports.ErrDeliveryDomainAppNotInRelease) && step == ports.DomainChangeAdd:
+		p.failProvisioning(ctx, d, appNotDeployedReason(d.AppName, d.Environment), log)
+		return true
+	case errors.Is(err, ports.ErrDeliveryNoReleaseToRender) && step == ports.DomainChangeRemove:
+		// Nothing serves the environment, so no revision carries the host.
+		log.Info("domain provisioner: no release to render on remove, deleting row directly")
+		p.finishRemoval(ctx, d, log)
+		return true
+	case errors.Is(err, ports.ErrDeliveryNoReleaseToRender):
+		log.Info("domain provisioner: no release to render the domain change with, waiting for a deploy")
+		return true
+	case err != nil:
+		log.Warn("domain provisioner: the domain change was not asked for, asking again next tick", "step", step, "error", err)
+		return true
+	}
+	log = log.With("operation_id", answer.OperationID, "state", answer.State, "asked", answer.Asked)
+	switch {
+	case answer.State == ports.DeliveryOperationState(ports.DeliveryTransitionSucceeded) && step == ports.DomainChangeAdd:
+		p.activate(ctx, d, log, start)
+	case answer.State == ports.DeliveryOperationState(ports.DeliveryTransitionSucceeded):
+		p.finishRemoval(ctx, d, log)
+	case answer.State == ports.DeliveryOperationState(ports.DeliveryTransitionFailed) && step == ports.DomainChangeAdd:
+		p.failProvisioning(ctx, d, fmt.Sprintf("The domain change failed (%s): %s", answer.ReasonCode, answer.Reason), log)
+	case answer.State == ports.DeliveryOperationState(ports.DeliveryTransitionFailed):
+		// The host stays served: the domain stays in removing, and the next domain change of
+		// the environment, which carries the list without it, removes it.
+		log.Error("domain provisioner: the domain change that removes the domain failed", "reason_code", answer.ReasonCode, "reason", answer.Reason)
+	default:
+		log.Info("domain provisioner: the domain change is on its way")
+	}
+	return true
+}
+
+// failProvisioning moves the domain from provisioning to failed with reason.
+func (p *DomainProvisioner) failProvisioning(ctx context.Context, d ports.CustomDomain, reason string, log *slog.Logger) {
+	failed, err := nextDomainStatus(d.Domain, string(statemachine.DomainProvisioning), statemachine.DomainProvisionFail)
+	if err != nil {
+		log.Error("domain provisioner: no failed status for the domain", "error", err)
+		return
+	}
+	if err := p.store.UpdateFailure(ctx, d.Domain, failed, reason); err != nil {
+		log.Error("domain provisioner: failed to record failure", "error", err)
+	}
 }
 
 // WithLatestReleases makes the provisioner wait while a release of the domain's
@@ -656,6 +725,10 @@ func (p *DomainProvisioner) provisionDomain(ctx context.Context, d ports.CustomD
 		return
 	}
 
+	if p.deliveredChange(ctx, d, ports.DomainChangeAdd, log, start) {
+		return
+	}
+
 	// Pre-check: is there an active release? (quick read, no lock)
 	preRelease, err := p.releaseStore.GetActiveByEnv(ctx, d.TenantID, d.ProjectName, d.Environment)
 	if err != nil {
@@ -866,6 +939,9 @@ func (p *DomainProvisioner) removeDomain(ctx context.Context, d ports.CustomDoma
 	}
 	// The domain is being removed: a sync its add started no longer decides anything.
 	p.forget(provisionKeyPrefix + d.ID)
+	if p.deliveredChange(ctx, d, ports.DomainChangeRemove, log, time.Now()) {
+		return
+	}
 
 	// Pre-check: is there an active release?
 	release, err := p.releaseStore.GetActiveByEnv(ctx, d.TenantID, d.ProjectName, d.Environment)

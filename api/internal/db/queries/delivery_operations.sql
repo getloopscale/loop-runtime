@@ -42,3 +42,37 @@ SELECT delivery_configuration_version(@tenant_id::text, @environment_uid::uuid):
 SELECT EXISTS (
     SELECT 1 FROM delivery_operations WHERE tenant_id = @tenant_id AND release_id = @release_id
 )::boolean AS named;
+
+-- name: DeliveryChangeRelease :one
+-- The release a change of configuration asked for now renders with: the starting deploy's,
+-- which the change folds into; with none, the pending deploy's, which it folds into too; with
+-- neither, the release of the deploy in flight, which the change waits for and which the
+-- environment serves once it succeeds; with none of them, the release the environment serves
+-- (delivery_served_release). Empty when there is none.
+SELECT COALESCE(
+    (SELECT o.release_id FROM delivery_operations o
+     WHERE o.tenant_id = @tenant_id AND o.environment_uid = @environment_uid
+       AND o.state = 'starting' AND o.release_id IS NOT NULL),
+    (SELECT o.release_id FROM delivery_operations o
+     WHERE o.tenant_id = @tenant_id AND o.environment_uid = @environment_uid
+       AND o.state = 'pending' AND o.folded_into_operation_id IS NULL AND o.release_id IS NOT NULL),
+    (SELECT o.release_id FROM delivery_operations o
+     WHERE o.tenant_id = @tenant_id AND o.environment_uid = @environment_uid
+       AND o.state = 'in_flight' AND o.release_id IS NOT NULL),
+    (SELECT o.release_id FROM delivery_operations o
+     WHERE o.tenant_id = @tenant_id AND o.environment_uid = @environment_uid
+       AND o.state = 'succeeded' AND o.release_id IS NOT NULL
+     ORDER BY o.revision DESC LIMIT 1),
+    '')::text AS release_id;
+
+-- name: DeliveryNewestChange :many
+-- The newest change of configuration of a kind, the environment's desired value of that kind:
+-- no row when the environment never had one.
+SELECT o.operation_id::uuid AS operation_id, o.state::text AS state, o.configuration::jsonb AS configuration,
+    o.configuration_seq::bigint AS configuration_seq, COALESCE(o.reason_code, '')::text AS reason_code,
+    COALESCE(o.reason, '')::text AS reason, o.created_at
+FROM delivery_operations o
+WHERE o.tenant_id = @tenant_id AND o.environment_uid = @environment_uid
+  AND o.operation_kind = @operation_kind AND o.configuration_seq IS NOT NULL
+ORDER BY o.configuration_seq DESC
+LIMIT 1;

@@ -47,6 +47,10 @@ type PostgresDeliveryOutbox struct {
 	// decision worker: without one, RequestOperation refuses what the worker would have to
 	// render (ErrDeliveryRenderNotWired), so no operation starts that nothing can render.
 	RendersStartingOperations bool
+	// RenderedConfigurationKinds are the changes of configuration the wired renderer
+	// renders. RequestOperation refuses a change of any other kind with
+	// ErrDeliveryRenderNotWired, as it refuses every change without a renderer.
+	RenderedConfigurationKinds map[ports.DeliveryOperationKind]bool
 }
 
 var (
@@ -162,12 +166,62 @@ func (o *PostgresDeliveryOutbox) ReleaseHasDeliveryOperation(ctx context.Context
 		return false, fmt.Errorf("delivery outbox: release %q of tenant %q: %w", releaseID, tenantID, ports.ErrDeliveryInvalidRequest)
 	}
 	named, err := generated.New().ReleaseHasDeliveryOperation(ctx, db.Generated(o.DB), generated.ReleaseHasDeliveryOperationParams{
-		TenantID: tenantID, ReleaseID: releaseID,
+		TenantID: tenantID, ReleaseID: &releaseID,
 	})
 	if err != nil {
 		return false, deliveryError("read the operation of release "+releaseID, err)
 	}
 	return named, nil
+}
+
+// ChangeRelease is the release a change of configuration asked for now renders with, read on
+// q: the starting deploy's, the pending deploy's, or the release the environment serves;
+// empty when there is none (release.DomainChangeOutbox).
+func (o *PostgresDeliveryOutbox) ChangeRelease(ctx context.Context, q db.DBTX, tenantID, environmentUID string) (string, error) {
+	if q == nil {
+		return "", errors.New("delivery outbox: read the release a change renders with: a connection is required")
+	}
+	env, err := parseDeliveryUUID("environment", environmentUID)
+	if err != nil {
+		return "", err
+	}
+	releaseID, err := generated.New().DeliveryChangeRelease(ctx, db.Generated(q), generated.DeliveryChangeReleaseParams{
+		TenantID: tenantID, EnvironmentUid: env,
+	})
+	if err != nil {
+		return "", deliveryError("read the release a change of environment "+environmentUID+" renders with", err)
+	}
+	return releaseID, nil
+}
+
+// NewestChange is the newest change of configuration of kind in the environment, read on q:
+// the environment's desired value of that kind. False when it never had one.
+func (o *PostgresDeliveryOutbox) NewestChange(ctx context.Context, q db.DBTX, tenantID, environmentUID string, kind ports.DeliveryOperationKind) (ports.DeliveryChangeRecord, bool, error) {
+	if q == nil {
+		return ports.DeliveryChangeRecord{}, false, errors.New("delivery outbox: read the newest change: a connection is required")
+	}
+	env, err := parseDeliveryUUID("environment", environmentUID)
+	if err != nil {
+		return ports.DeliveryChangeRecord{}, false, err
+	}
+	rows, err := generated.New().DeliveryNewestChange(ctx, db.Generated(q), generated.DeliveryNewestChangeParams{
+		TenantID: tenantID, EnvironmentUid: env, OperationKind: string(kind),
+	})
+	if err != nil {
+		return ports.DeliveryChangeRecord{}, false, deliveryError("read the newest "+string(kind)+" change of environment "+environmentUID, err)
+	}
+	if len(rows) == 0 {
+		return ports.DeliveryChangeRecord{}, false, nil
+	}
+	r := rows[0]
+	state, ok := operationStates[r.State]
+	if !ok {
+		return ports.DeliveryChangeRecord{}, false, fmt.Errorf("delivery outbox: the newest %s change of environment %s: unknown state %q", kind, environmentUID, r.State)
+	}
+	return ports.DeliveryChangeRecord{
+		OperationID: pgtypeUUIDToString(r.OperationID), State: state, Configuration: r.Configuration,
+		Seq: r.ConfigurationSeq, ReasonCode: r.ReasonCode, Reason: r.Reason, RequestedAt: r.CreatedAt.Time,
+	}, true, nil
 }
 
 // RecordRevision records the next revision of the environment and the command that

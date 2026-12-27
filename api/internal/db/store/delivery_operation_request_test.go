@@ -28,6 +28,11 @@ func requestOf(kind ports.DeliveryOperationKind) ports.DeliveryOperationRequest 
 	return in
 }
 
+// everyKindWired is an outbox whose renderer renders every change of configuration.
+func everyKindWired() *PostgresDeliveryOutbox {
+	return &PostgresDeliveryOutbox{RendersStartingOperations: true, RenderedConfigurationKinds: ports.DeliveryConfigurationKinds}
+}
+
 // Nothing asks the decision worker for a render before a renderer is wired: a change of
 // configuration, or a deploy with no snapshot, is refused until then, and a deploy with its
 // snapshot is not.
@@ -50,7 +55,7 @@ func TestARequestThatNeedsARenderIsRefusedUntilARendererIsWired(t *testing.T) {
 			if _, _, _, err := unwired.validateRequest("request", c.in); !errors.Is(err, ports.ErrDeliveryRenderNotWired) {
 				t.Fatalf("without a renderer: %v, want ErrDeliveryRenderNotWired", err)
 			}
-			wired := &PostgresDeliveryOutbox{RendersStartingOperations: true}
+			wired := everyKindWired()
 			if _, _, _, err := wired.validateRequest("request", c.in); err != nil {
 				t.Fatalf("with a renderer: %v, want the request accepted", err)
 			}
@@ -64,7 +69,7 @@ func TestARequestThatNeedsARenderIsRefusedUntilARendererIsWired(t *testing.T) {
 // A change of configuration carries its configuration alone, a JSON object; a deploy carries
 // none.
 func TestARequestCarriesWhatItsKindCarries(t *testing.T) {
-	wired := &PostgresDeliveryOutbox{RendersStartingOperations: true}
+	wired := everyKindWired()
 	withRelease := requestOf(ports.DeliveryOperationScale)
 	withRelease.ReleaseID = "rel-1"
 	notObject := requestOf(ports.DeliveryOperationDomain)
@@ -86,7 +91,7 @@ func TestARequestCarriesWhatItsKindCarries(t *testing.T) {
 // A domain request carries the canonical list: one that is out of order is refused, not
 // reordered, so the caller's digest is the digest of what is recorded.
 func TestADomainRequestCarriesTheCanonicalList(t *testing.T) {
-	wired := &PostgresDeliveryOutbox{RendersStartingOperations: true}
+	wired := everyKindWired()
 	in := requestOf(ports.DeliveryOperationDomain)
 	in.Configuration = []byte(`{"domains":[{"app":"web","host":"b.example.com","certificate_source":"cert_manager"},{"app":"web","host":"a.example.com","certificate_source":"cert_manager"}]}`)
 	if _, _, _, err := wired.validateRequest("request", in); !errors.Is(err, ports.ErrDeliveryDomainConfigurationNotCanonical) {
@@ -99,5 +104,23 @@ func TestADomainRequestCarriesTheCanonicalList(t *testing.T) {
 	in.Configuration = canonical
 	if _, _, _, err := wired.validateRequest("request", in); err != nil {
 		t.Fatalf("the canonical list: %v, want it accepted", err)
+	}
+}
+
+// A renderer that renders the domain kind alone is asked for domain changes and for no other
+// change of configuration: a scale, pause or resume would start and fail on its render.
+func TestOnlyTheChangesTheWiredRendererRendersAreAskedFor(t *testing.T) {
+	// Arrange
+	domainOnly := &PostgresDeliveryOutbox{RendersStartingOperations: true,
+		RenderedConfigurationKinds: map[ports.DeliveryOperationKind]bool{ports.DeliveryOperationDomain: true}}
+
+	// Act and assert
+	if _, _, _, err := domainOnly.validateRequest("request", requestOf(ports.DeliveryOperationDomain)); err != nil {
+		t.Fatalf("a domain change: %v, want it accepted", err)
+	}
+	for _, kind := range []ports.DeliveryOperationKind{ports.DeliveryOperationScale, ports.DeliveryOperationPause, ports.DeliveryOperationResume} {
+		if _, _, _, err := domainOnly.validateRequest("request", requestOf(kind)); !errors.Is(err, ports.ErrDeliveryRenderNotWired) {
+			t.Errorf("a %s change: %v, want ErrDeliveryRenderNotWired", kind, err)
+		}
 	}
 }

@@ -224,7 +224,7 @@ func (q *Queries) ListDeliveryRouteSnapshots(ctx context.Context, db DBTX) ([]Li
 }
 
 const liveDeliveryEnvironment = `-- name: LiveDeliveryEnvironment :one
-SELECT environment_uid, tenant_id, project_id, environment, cell_id, placement_epoch, last_revision, inflight_operation_id, inflight_operation_kind, created_at, deleted_at, recovery_mode, active_revision, pending_operation_id FROM delivery_environments
+SELECT environment_uid, tenant_id, project_id, environment, cell_id, placement_epoch, last_revision, inflight_operation_id, inflight_operation_kind, created_at, deleted_at, recovery_mode, active_revision, pending_operation_id, configuration_version FROM delivery_environments
 WHERE tenant_id = $1 AND project_id = $2 AND environment = $3
     AND deleted_at IS NULL
 `
@@ -255,6 +255,7 @@ func (q *Queries) LiveDeliveryEnvironment(ctx context.Context, db DBTX, arg Live
 		&i.RecoveryMode,
 		&i.ActiveRevision,
 		&i.PendingOperationID,
+		&i.ConfigurationVersion,
 	)
 	return i, err
 }

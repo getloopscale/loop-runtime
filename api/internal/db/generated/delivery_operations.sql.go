@@ -79,6 +79,41 @@ func (q *Queries) BeginDeliveryOperation(ctx context.Context, db DBTX, arg Begin
 	return i, err
 }
 
+const deliveryChangeRelease = `-- name: DeliveryChangeRelease :one
+SELECT COALESCE(
+    (SELECT o.release_id FROM delivery_operations o
+     WHERE o.tenant_id = $1 AND o.environment_uid = $2
+       AND o.state = 'starting' AND o.release_id IS NOT NULL),
+    (SELECT o.release_id FROM delivery_operations o
+     WHERE o.tenant_id = $1 AND o.environment_uid = $2
+       AND o.state = 'pending' AND o.folded_into_operation_id IS NULL AND o.release_id IS NOT NULL),
+    (SELECT o.release_id FROM delivery_operations o
+     WHERE o.tenant_id = $1 AND o.environment_uid = $2
+       AND o.state = 'in_flight' AND o.release_id IS NOT NULL),
+    (SELECT o.release_id FROM delivery_operations o
+     WHERE o.tenant_id = $1 AND o.environment_uid = $2
+       AND o.state = 'succeeded' AND o.release_id IS NOT NULL
+     ORDER BY o.revision DESC LIMIT 1),
+    '')::text AS release_id
+`
+
+type DeliveryChangeReleaseParams struct {
+	TenantID       string      `json:"tenant_id"`
+	EnvironmentUid pgtype.UUID `json:"environment_uid"`
+}
+
+// The release a change of configuration asked for now renders with: the starting deploy's,
+// which the change folds into; with none, the pending deploy's, which it folds into too; with
+// neither, the release of the deploy in flight, which the change waits for and which the
+// environment serves once it succeeds; with none of them, the release the environment serves
+// (delivery_served_release). Empty when there is none.
+func (q *Queries) DeliveryChangeRelease(ctx context.Context, db DBTX, arg DeliveryChangeReleaseParams) (string, error) {
+	row := db.QueryRow(ctx, deliveryChangeRelease, arg.TenantID, arg.EnvironmentUid)
+	var release_id string
+	err := row.Scan(&release_id)
+	return release_id, err
+}
+
 const deliveryConfigurationVersion = `-- name: DeliveryConfigurationVersion :one
 SELECT delivery_configuration_version($1::text, $2::uuid)::bigint AS configuration_version
 `
@@ -95,6 +130,63 @@ func (q *Queries) DeliveryConfigurationVersion(ctx context.Context, db DBTX, arg
 	var configuration_version int64
 	err := row.Scan(&configuration_version)
 	return configuration_version, err
+}
+
+const deliveryNewestChange = `-- name: DeliveryNewestChange :many
+SELECT o.operation_id::uuid AS operation_id, o.state::text AS state, o.configuration::jsonb AS configuration,
+    o.configuration_seq::bigint AS configuration_seq, COALESCE(o.reason_code, '')::text AS reason_code,
+    COALESCE(o.reason, '')::text AS reason, o.created_at
+FROM delivery_operations o
+WHERE o.tenant_id = $1 AND o.environment_uid = $2
+  AND o.operation_kind = $3 AND o.configuration_seq IS NOT NULL
+ORDER BY o.configuration_seq DESC
+LIMIT 1
+`
+
+type DeliveryNewestChangeParams struct {
+	TenantID       string      `json:"tenant_id"`
+	EnvironmentUid pgtype.UUID `json:"environment_uid"`
+	OperationKind  string      `json:"operation_kind"`
+}
+
+type DeliveryNewestChangeRow struct {
+	OperationID      pgtype.UUID        `json:"operation_id"`
+	State            string             `json:"state"`
+	Configuration    []byte             `json:"configuration"`
+	ConfigurationSeq int64              `json:"configuration_seq"`
+	ReasonCode       string             `json:"reason_code"`
+	Reason           string             `json:"reason"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+}
+
+// The newest change of configuration of a kind, the environment's desired value of that kind:
+// no row when the environment never had one.
+func (q *Queries) DeliveryNewestChange(ctx context.Context, db DBTX, arg DeliveryNewestChangeParams) ([]DeliveryNewestChangeRow, error) {
+	rows, err := db.Query(ctx, deliveryNewestChange, arg.TenantID, arg.EnvironmentUid, arg.OperationKind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeliveryNewestChangeRow
+	for rows.Next() {
+		var i DeliveryNewestChangeRow
+		if err := rows.Scan(
+			&i.OperationID,
+			&i.State,
+			&i.Configuration,
+			&i.ConfigurationSeq,
+			&i.ReasonCode,
+			&i.Reason,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const deliveryOperationsOfEnvironment = `-- name: DeliveryOperationsOfEnvironment :many
@@ -160,8 +252,8 @@ SELECT EXISTS (
 `
 
 type ReleaseHasDeliveryOperationParams struct {
-	TenantID  string `json:"tenant_id"`
-	ReleaseID string `json:"release_id"`
+	TenantID  string  `json:"tenant_id"`
+	ReleaseID *string `json:"release_id"`
 }
 
 // Whether a delivery operation names the release: the release of a deploy asked for through

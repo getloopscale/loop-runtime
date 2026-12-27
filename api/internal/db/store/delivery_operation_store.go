@@ -76,7 +76,8 @@ const maxConfigurationBytes = 65536
 
 // validateRequest checks what delivery_request_operation checks, before the database, and
 // parses the request's UUIDs. A request the decision worker would have to render, a change
-// of configuration or a deploy with no snapshot, is refused while no renderer is wired
+// of configuration or a deploy with no snapshot, is refused while no renderer is wired, and a
+// change of a kind the wired renderer does not render is refused too
 // (ErrDeliveryRenderNotWired).
 func (o *PostgresDeliveryOutbox) validateRequest(what string, in ports.DeliveryOperationRequest) (env, op, source pgtype.UUID, err error) {
 	if env, err = parseDeliveryUUID("environment", in.EnvironmentUID); err != nil {
@@ -105,8 +106,8 @@ func (o *PostgresDeliveryOutbox) validateRequest(what string, in ports.DeliveryO
 		if err := ports.CheckOperationConfiguration(in.OperationKind, in.Configuration); err != nil {
 			return env, op, source, fmt.Errorf("delivery outbox: %s: %w", what, err)
 		}
-		if !o.RendersStartingOperations {
-			return env, op, source, fmt.Errorf("delivery outbox: %s: %w", what, ports.ErrDeliveryRenderNotWired)
+		if !o.RendersStartingOperations || !o.RenderedConfigurationKinds[in.OperationKind] {
+			return env, op, source, fmt.Errorf("delivery outbox: %s: no renderer renders a %s change: %w", what, in.OperationKind, ports.ErrDeliveryRenderNotWired)
 		}
 		return env, op, source, validateCorrelation(what, in.CorrelationID)
 	}

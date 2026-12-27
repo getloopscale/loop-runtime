@@ -177,6 +177,9 @@ func startLeaderLoops(
 	if capacity != nil {
 		deps.Capacity = capacity
 	}
+	if k8sDeps.TenantCRMgr != nil {
+		deps.DeliveryHosts = k8sDeps.TenantCRMgr
+	}
 	if stores.ObjUploader != nil {
 		remover, ok := stores.ObjUploader.(sourcearchive.ObjectLister)
 		if !ok {

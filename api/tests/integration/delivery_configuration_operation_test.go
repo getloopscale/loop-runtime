@@ -25,9 +25,10 @@ import (
 // through the worker pool's store, as the decision worker records them; each test of a rule
 // names the model's mutant or invariant it checks.
 
-// wired is the request role's outbox where a renderer is wired.
+// wired is the request role's outbox where a renderer of every kind is wired.
 func (f deliveryOutboxFixture) wired() *store.PostgresDeliveryOutbox {
-	return &store.PostgresDeliveryOutbox{DB: f.request, RendersStartingOperations: true}
+	return &store.PostgresDeliveryOutbox{DB: f.request, RendersStartingOperations: true,
+		RenderedConfigurationKinds: ports.DeliveryConfigurationKinds}
 }
 
 // renders is the worker pool's outbox, as the decision worker renders on it.

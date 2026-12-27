@@ -74,6 +74,10 @@ type Deps struct {
 	// them, the assertions always failed, and neither loop has ever run.
 	CellLister deploycontracts.CellLister
 	CFZone     *cfzone.Client
+	// DeliveryHosts authorizes hosts in the Tenant CR entry of an environment registered for
+	// delivery (tenancy.TenantCRManager). Nil leaves the domains of every environment on the
+	// GitOps path, since a domain change is asked for only after its hosts are authorized.
+	DeliveryHosts release.DomainHostAuthorizer
 
 	// ReadinessSource observes the data plane for the readiness poller that
 	// feeds the dashboard's project badge. Optional: nil (the default, and
@@ -135,13 +139,13 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 		loops = append(loops, Loop{"domain-work-listener",
 			domainwork.NewWorkListener(d.WorkerPool.Pool, provisioner.Wake, logger).Start})
 		// The decision that ends each delivery operation (#1094): the outbox decides only on
-		// the worker pool itself, in transactions of its own. No renderer is wired yet, so a
-		// starting operation fails with MANIFEST_RENDER_FAILED. Until a renderer is wired here
-		// and the request role's outbox sets RendersStartingOperations, the request role refuses
-		// every change of configuration and every deploy with no snapshot; a deploy whose
-		// snapshot carries a stale configuration version still starts, and fails.
+		// the worker pool itself, in transactions of its own. The renderer renders a starting
+		// operation from its release, or from the release the environment serves for a domain
+		// change, with the domain changes it carries. It renders no scale, pause or resume
+		// change yet, so no outbox asks for one.
 		loops = append(loops, Loop{"delivery-decision", (&deliverydecision.Worker{
 			Store: &store.PostgresDeliveryOutbox{DB: d.WorkerPool}, Logger: logger,
+			Renderer: newDeliveryRenderer(cfg, d),
 		}).Start})
 	}
 	if d.SourceObjects != nil {
@@ -313,7 +317,40 @@ func newDomainProvisioner(cfg config.Config, d Deps, logger *slog.Logger) *domai
 	if cfg.CFZoneManagement && d.CFZone != nil {
 		p.WithCFZone(&domainsadapter.CFZoneStatusAdapter{Client: d.CFZone})
 	}
+	// The domains of an environment registered for delivery go to its cell's operator as
+	// domain changes, which the delivery-decision loop renders.
+	if d.DeliveryHosts != nil && d.WorkerPool != nil && d.WorkerPool.Pool != nil {
+		outbox := &store.PostgresDeliveryOutbox{DB: d.WorkerPool, RendersStartingOperations: true,
+			RenderedConfigurationKinds: scaling.RenderedConfigurationKinds}
+		p.WithDeliveryDomainChanges(release.NewOperatorDomainChange(release.DomainChangeDeps{
+			Reader: d.WorkerPool, Outbox: outbox,
+			Requests: &release.LockedRequests{Pool: d.WorkerPool.Pool, Outbox: outbox},
+			Hosts:    d.DeliveryHosts, Releases: d.ReleaseStore, Builds: d.BuildStore, Domains: d.DomainStore,
+		}))
+	}
 	return p
+}
+
+// newDeliveryRenderer renders the starting delivery operations as a scale renders a release
+// in its environment, on the background pool: it renders for every tenant.
+func newDeliveryRenderer(cfg config.Config, d Deps) *scaling.DeliveryRenderer {
+	return &scaling.DeliveryRenderer{
+		Releases: d.ReleaseStore,
+		Scaler: &scaling.ReleaseScaler{
+			Releases: d.ReleaseStore, Builds: d.BuildStore,
+			Configs: store.NewPostgresScalingStore(d.WorkerPool), Domains: d.DomainStore,
+			Plans: store.NewPlanLimitsStore(d.WorkerPool, cfg.BillingStanding),
+			Render: scaling.RenderSettings{
+				RegistryURL:           cfg.RegistryURL,
+				BaseDomain:            cfg.BaseDomain,
+				ClusterIssuer:         cfg.ClusterIssuer,
+				CustomDomainTLSAtEdge: cfg.CustomDomainTLSAtEdge(),
+				PrometheusAddress:     cfg.PrometheusAddress,
+				ProgressiveDelivery:   cfg.ProgressiveDelivery,
+				LeanResources:         cfg.LeanResources,
+			},
+		},
+	}
 }
 
 func newDomainHealthChecker(cfg config.Config, d Deps, logger *slog.Logger) *domains.DomainHealthChecker {
