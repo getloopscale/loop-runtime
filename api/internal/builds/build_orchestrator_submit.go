@@ -136,6 +136,11 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		if err := enforceScaling(ctx, req.ProjectID, req.Apps, o.planCap, req.TenantID, o.kedaEnabled, o.progressiveDelivery); err != nil {
 			return err
 		}
+		// #1428: refuse a project and app whose names together make a rendered name
+		// Kubernetes cannot hold, before anything is stored, not at render time.
+		if err := checkAppObjectNames(req.ProjectID, req.Apps, o.progressiveDelivery); err != nil {
+			return err
+		}
 
 		// Step 2.6: find the images earlier builds of this commit and source
 		// archive already built and signed; the build reuses them by digest. An

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
+	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/pagination"
 	"github.com/getloopscale/loop-runtime/api/internal/plantier"
 	pkgdomain "github.com/getloopscale/loop-runtime/pkg/domain"
@@ -258,6 +259,13 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// Validate name (RFC 1123)
 	if !validation.IsRFC1123Name(req.Name) {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInvalidName.Wrap("project name must be lowercase, alphanumeric, and may contain hyphens"))
+		return
+	}
+	// #1428: every object the renderer makes for an app is named <project>-<app>; a longer
+	// project name leaves no room for any app name in the 63 characters those names hold.
+	if len(req.Name) > manifests.MaxProjectName {
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInvalidName.Wrap(fmt.Sprintf(
+			"project name has %d characters, and may have at most %d, so that its apps' object names fit 63 characters", len(req.Name), manifests.MaxProjectName)))
 		return
 	}
 
