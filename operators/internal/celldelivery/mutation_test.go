@@ -198,8 +198,29 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: "instances.go", From: "\t\tcase !held:\n", To: "\t\tcase !held && false:\n"}},
 			CaughtBy: []string{"TestRewriteRefusesWhatItCannotName"}, Cause: "a_kind_the_unit_does_not_hold"},
 		{Name: "an instance name above a DNS label is applied", Edits: []mutationtest.Edit{
-			{File: "instances.go", From: "if len(name) > validation.DNS1123LabelMaxLength {", To: "if false {"}},
+			{File: "instances.go", From: "if limit := maxName(key.kind); len(name) > limit {", To: "if limit := maxName(key.kind); false && len(name) > limit {"}},
 			CaughtBy: []string{"TestRewriteRefusesWhatItCannotName"}, Cause: "a_ScaledObject_whose_instance_name_is_not_a_DNS_label"},
+		{Name: "a pinned secret keeps its base name", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "\t\tkindExternalSecret: true},", To: "\t\tkindExternalSecret: false},"}},
+			CaughtBy: []string{"TestRewriteLeavesNoReferenceToABaseName"}, Cause: "of root shop-api-workload is named shop-api-secrets-"},
+		{Name: "a pinned secret named after no Deployment of its workload is applied", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "|| !strings.HasPrefix(key.name, other.name+pinnedSecretInfix) {", To: "|| !strings.HasPrefix(key.name, other.name+pinnedSecretInfix) && false {"}},
+			CaughtBy: []string{"TestRewriteRefusesWhatItCannotName"}, Cause: "an_ExternalSecret_not_named_after_its_workload's_Deployment"},
+		{Name: "an ExternalSecret that writes a Secret of another name is applied", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "\tif target != name {\n", To: "\tif target != name && false {\n"}},
+			CaughtBy: []string{"TestRewriteRefusesWhatItCannotName"}, Cause: "an_ExternalSecret_that_writes_a_Secret_of_another_name"},
+		{Name: "an ExternalSecret writes the Secret under its base name", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "return unstructured.SetNestedField(m, rw.renamed[objectKey{kindExternalSecret, name}], \"spec\", \"target\", \"name\")", To: "return nil"}},
+			CaughtBy: []string{"TestRewriteLeavesNoReferenceToABaseName"}, Cause: "not one of its own name"},
+		{Name: "a Deployment mounts its pinned Secret by the base name", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "if !set || !held {", To: "if !set || !held || true {"}},
+			CaughtBy: []string{"TestRewriteLeavesNoReferenceToABaseName"}, Cause: "which no ExternalSecret of its instance writes"},
+		{Name: "a Deployment mounts the pinned Secret of another workload", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "if owner != root {", To: "if owner != root && false {"}},
+			CaughtBy: []string{"TestRewriteRefusesWhatItCannotName"}, Cause: "a_Deployment_that_mounts_the_Secret_of_another_workload"},
+		{Name: "a pinned secret's instance name is held to a DNS label", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "\t\treturn validation.DNS1123SubdomainMaxLength\n", To: "\t\treturn validation.DNS1123LabelMaxLength\n"}},
+			CaughtBy: []string{"TestAPinnedSecretsInstanceNameIsASubdomain"}, Cause: "is longer than 63 characters"},
 		{Name: "a component root's ScaledObject is named after an instance", Edits: []mutationtest.Edit{
 			{File: "instances.go", From: "key.kind != kindScaledObject || !perRoot {", To: "key.kind != kindScaledObject || !perRoot && false {"}},
 			CaughtBy: []string{"TestAComponentRootKeepsItsScaledObjectsName"}, Cause: "the ScaledObject is not named api-0123abcd-scaledobject"},
@@ -231,7 +252,7 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: "instances.go", From: "\t\t\terr = label(m, instance, \"spec\", \"selector\")\n", To: "\t\t\terr = nil\n"}},
 			CaughtBy: []string{"TestRewriteLeavesNoReferenceToABaseName"}, Cause: "selects instance"},
 		{Name: "a Deployment's pods are not marked", Edits: []mutationtest.Edit{
-			{File: "instances.go", From: "\t\t\tlabel(m, instance, \"spec\", \"template\", \"metadata\", \"labels\"))", To: "\t\t\tnil)"}},
+			{File: "instances.go", From: "\t\t\tlabel(m, instance, \"spec\", \"template\", \"metadata\", \"labels\"),\n", To: "\t\t\tnil,\n"}},
 			CaughtBy: []string{"TestRewriteLeavesNoReferenceToABaseName"}, Cause: "pods of instance"},
 		{Name: "a route leads to the candidate's Service", Edits: []mutationtest.Edit{
 			{File: "instances.go", From: "\tserving, ok := rw.place.Serving[root]\n", To: "\tserving, ok := rw.place.Roots[root]\n"}},

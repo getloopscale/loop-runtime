@@ -32,13 +32,14 @@ func placementOf(s celldelivery.Snapshot, revision, serving string) celldelivery
 type gk = schema.GroupKind
 
 var (
-	gkService      = gk{Kind: "Service"}
-	gkDeployment   = gk{Group: "apps", Kind: "Deployment"}
-	gkMiddleware   = gk{Group: "traefik.io", Kind: "Middleware"}
-	gkCertificate  = gk{Group: "cert-manager.io", Kind: "Certificate"}
-	gkScaledObject = gk{Group: "keda.sh", Kind: "ScaledObject"}
-	gkInterceptor  = gk{Group: "http.keda.sh", Kind: "InterceptorRoute"}
-	gkIngressRoute = gk{Group: "traefik.io", Kind: "IngressRoute"}
+	gkService        = gk{Kind: "Service"}
+	gkDeployment     = gk{Group: "apps", Kind: "Deployment"}
+	gkMiddleware     = gk{Group: "traefik.io", Kind: "Middleware"}
+	gkCertificate    = gk{Group: "cert-manager.io", Kind: "Certificate"}
+	gkScaledObject   = gk{Group: "keda.sh", Kind: "ScaledObject"}
+	gkInterceptor    = gk{Group: "http.keda.sh", Kind: "InterceptorRoute"}
+	gkIngressRoute   = gk{Group: "traefik.io", Kind: "IngressRoute"}
+	gkExternalSecret = gk{Group: "external-secrets.io", Kind: "ExternalSecret"}
 )
 
 // applied indexes rewritten objects by kind and name.
@@ -87,11 +88,14 @@ func TestRewriteLeavesNoReferenceToABaseName(t *testing.T) {
 				case k == gkScaledObject:
 					target, _, _ := unstructured.NestedString(o.Manifest, "spec", "scaleTargetRef", "name")
 					want = scalebounds.ScaledObjectName(celldelivery.InstanceName(target, p.Roots[o.Root]))
+				case k == gkExternalSecret:
+					deployment, version, _ := strings.Cut(before.GetName(), "-secrets-")
+					want = celldelivery.InstanceName(deployment, p.Roots[o.Root]) + "-secrets-" + version
 				}
 				if after.GetName() != want {
 					t.Errorf("%s %s of root %s is named %s, want %s", before.GetKind(), before.GetName(), o.Root, after.GetName(), want)
 				}
-				if len(after.GetName()) > 63 {
+				if len(after.GetName()) > 63 && before.GroupVersionKind().GroupKind() != gkExternalSecret {
 					t.Errorf("%s %s: %s is not a DNS label", before.GetKind(), before.GetName(), after.GetName())
 				}
 			}
@@ -156,7 +160,22 @@ func checkReferences(t *testing.T, s celldelivery.Snapshot, p celldelivery.Place
 			}
 		}
 	}
+	for name, m := range got[gkExternalSecret] {
+		if target, _, _ := unstructured.NestedString(m, "spec", "target", "name"); target != name {
+			t.Errorf("ExternalSecret %s writes Secret %s, not one of its own name", name, target)
+		}
+	}
 	for name, d := range got[gkDeployment] {
+		containers, _, _ := unstructured.NestedSlice(d, "spec", "template", "spec", "containers")
+		for _, c := range containers {
+			sources, _, _ := unstructured.NestedSlice(c.(map[string]any), "envFrom")
+			for _, src := range sources {
+				secret, _, _ := unstructured.NestedString(src.(map[string]any), "secretRef", "name")
+				if strings.Contains(secret, "-secrets-") && (!strings.HasPrefix(secret, name+"-secrets-") || got[gkExternalSecret][secret] == nil) {
+					t.Errorf("Deployment %s mounts Secret %s, which no ExternalSecret of its instance writes", name, secret)
+				}
+			}
+		}
 		id, _, _ := unstructured.NestedString(d, "spec", "template", "metadata", "labels", celldelivery.InstanceLabel)
 		sel, _, _ := unstructured.NestedString(d, "spec", "selector", "matchLabels", celldelivery.InstanceLabel)
 		if id == "" || sel != id {
@@ -261,6 +280,30 @@ func TestRewriteRefusesWhatItCannotName(t *testing.T) {
 			})
 			return s, placementOf(s, "1", "1")
 		},
+		"an ExternalSecret not named after its workload's Deployment": func(t *testing.T) (celldelivery.Snapshot, celldelivery.Placement) {
+			s := readShared(t, "direct-manual")
+			s = edited(t, s, gkExternalSecret, "shop-api-secrets-3a6f1c2e-8b4d-4f7a-9e05-1d2c3b4a5f60", func(m map[string]any) {
+				_ = unstructured.SetNestedField(m, "shop-web-secrets-3a6f1c2e-8b4d-4f7a-9e05-1d2c3b4a5f60", "metadata", "name")
+				_ = unstructured.SetNestedField(m, "shop-web-secrets-3a6f1c2e-8b4d-4f7a-9e05-1d2c3b4a5f60", "spec", "target", "name")
+			})
+			return s, placementOf(s, "1", "1")
+		},
+		"an ExternalSecret that writes a Secret of another name": func(t *testing.T) (celldelivery.Snapshot, celldelivery.Placement) {
+			s := readShared(t, "direct-manual")
+			s = edited(t, s, gkExternalSecret, "shop-api-secrets-3a6f1c2e-8b4d-4f7a-9e05-1d2c3b4a5f60", func(m map[string]any) {
+				_ = unstructured.SetNestedField(m, "app-env", "spec", "target", "name")
+			})
+			return s, placementOf(s, "1", "1")
+		},
+		"a Deployment that mounts the Secret of another workload": func(t *testing.T) (celldelivery.Snapshot, celldelivery.Placement) {
+			s := readShared(t, "canary-mixed")
+			s = edited(t, s, gkDeployment, "shop-web", func(m map[string]any) {
+				cs, _, _ := unstructured.NestedSlice(m, "spec", "template", "spec", "containers")
+				cs[0].(map[string]any)["envFrom"] = []any{map[string]any{"secretRef": map[string]any{"name": "shop-jobs-secrets-3a6f1c2e-8b4d-4f7a-9e05-1d2c3b4a5f60"}}}
+				_ = unstructured.SetNestedSlice(m, cs, "spec", "template", "spec", "containers")
+			})
+			return s, placementOf(s, "1", "1")
+		},
 		"a route to a Service the snapshot does not hold": func(t *testing.T) (celldelivery.Snapshot, celldelivery.Placement) {
 			s := readShared(t, "direct-manual")
 			s = edited(t, s, gkIngressRoute, "shop-api", func(m map[string]any) {
@@ -302,6 +345,15 @@ func TestRewriteRefusesWhatItCannotName(t *testing.T) {
 			s = edited(t, s, gkScaledObject, "shop-api-scaledobject", func(m map[string]any) {
 				_ = unstructured.SetNestedField(m, base, "spec", "scaleTargetRef", "name")
 			})
+			// The pinned secrets follow the Deployment, so the ScaledObject's name is the only
+			// one the cell cannot give.
+			for _, version := range []string{"3a6f1c2e-8b4d-4f7a-9e05-1d2c3b4a5f60", "c4d5e6f7-0a1b-4c2d-9e3f-4a5b6c7d8e9f"} {
+				pinned := base + "-secrets-" + version
+				s = edited(t, s, gkExternalSecret, "shop-api-secrets-"+version, func(m map[string]any) {
+					_ = unstructured.SetNestedField(m, pinned, "metadata", "name")
+					_ = unstructured.SetNestedField(m, pinned, "spec", "target", "name")
+				})
+			}
 			return s, placementOf(s, "1", "1")
 		},
 		"a ScaledObject of a Deployment of another workload": func(t *testing.T) (celldelivery.Snapshot, celldelivery.Placement) {
@@ -414,5 +466,43 @@ func TestAComponentRootKeepsItsScaledObjectsName(t *testing.T) {
 	}
 	if target, _, _ := unstructured.NestedString(so, "spec", "scaleTargetRef", "name"); target != "api-0123abcd" {
 		t.Errorf("the ScaledObject scales %q, want api-0123abcd", target)
+	}
+}
+
+// The ExternalSecret of a pinned version, and the Secret it writes, are DNS subdomains: their
+// instance name may pass a DNS label, as the version's UUID alone takes 36 characters.
+func TestAPinnedSecretsInstanceNameIsASubdomain(t *testing.T) {
+	deployment := strings.Repeat("d", celldelivery.MaxInstanceBaseName)
+	secret := deployment + "-secrets-3a6f1c2e-8b4d-4f7a-9e05-1d2c3b4a5f60"
+	s := celldelivery.Snapshot{
+		SchemaVersion: celldelivery.SnapshotSchemaVersion,
+		Roots:         []celldelivery.SnapshotRoot{{Name: "w", Unit: loopruntimev1.OwnershipUnitWorkload, Content: "c", RefersTo: []string{}}},
+		Objects: []celldelivery.SnapshotObject{
+			{Root: "w", Manifest: map[string]any{
+				"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"namespace": "ns", "name": deployment},
+				"spec": map[string]any{
+					"selector": map[string]any{"matchLabels": map[string]any{"app": deployment}},
+					"template": map[string]any{
+						"metadata": map[string]any{"labels": map[string]any{"app": deployment}},
+						"spec": map[string]any{"containers": []any{map[string]any{
+							"name": "app", "envFrom": []any{map[string]any{"secretRef": map[string]any{"name": secret}}},
+						}}},
+					},
+				},
+			}},
+			{Root: "w", Manifest: map[string]any{
+				"apiVersion": "external-secrets.io/v1", "kind": "ExternalSecret", "metadata": map[string]any{"namespace": "ns", "name": secret},
+				"spec": map[string]any{"target": map[string]any{"name": secret, "creationPolicy": "Owner"}},
+			}},
+		},
+	}
+	p := placementOf(s, "1", "1")
+	objs, err := celldelivery.Rewrite(s, p)
+	if err != nil {
+		t.Fatalf("Rewrite: %v", err)
+	}
+	want := celldelivery.InstanceName(deployment, p.Roots["w"]) + "-secrets-3a6f1c2e-8b4d-4f7a-9e05-1d2c3b4a5f60"
+	if _, ok := applied(objs)[gkExternalSecret][want]; !ok || len(want) <= 63 {
+		t.Fatalf("the ExternalSecret is not applied as %s (%d characters): %v", want, len(want), applied(objs)[gkExternalSecret])
 	}
 }

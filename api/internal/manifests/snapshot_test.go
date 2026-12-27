@@ -387,7 +387,7 @@ func TestSnapshotRefusesARootNameAboveALabel(t *testing.T) {
 // The cell names each object after its root, 9 characters longer than its name here: a name
 // that would not stay a DNS label in the cell is refused here (celldelivery.InstanceName).
 func TestSnapshotRefusesANameTheCellCannotNamePerRoot(t *testing.T) {
-	in := cellDeliveryModalities()["direct-manual"]
+	in := snapshotInputs()["direct-manual"]
 	in.Apps = slices.Clone(in.Apps)
 	// shop-<app>-body-limit is the longest name the cell names per root.
 	in.Apps[0].Name = strings.Repeat("a", 39)

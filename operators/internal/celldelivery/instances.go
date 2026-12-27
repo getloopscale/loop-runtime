@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -66,13 +67,21 @@ var (
 	kindMiddleware       = schema.GroupKind{Group: "traefik.io", Kind: "Middleware"}
 	kindAnalysisTemplate = schema.GroupKind{Group: "argoproj.io", Kind: "AnalysisTemplate"}
 	kindCertificate      = schema.GroupKind{Group: "cert-manager.io", Kind: "Certificate"}
+	kindExternalSecret   = schema.GroupKind{Group: "external-secrets.io", Kind: "ExternalSecret"}
 )
+
+// pinnedSecretInfix joins a workload's Deployment name and a secret version in the name of the
+// ExternalSecret of that version, and of the Secret it writes: <deployment>-secrets-<version>
+// (api/internal/manifests, pinnedSecretName). The cell's admission holds a Deployment to
+// mounting only Secrets of that form, so the cell keeps it under the Deployment's instance.
+const pinnedSecretInfix = "-secrets-"
 
 // instanceKinds are the kinds each unit may hold, and whether the cell names them per root.
 // A Certificate keeps its name: a new one would issue the certificate again, and the issuer
 // limits duplicates. A component root's objects keep theirs: the renderer puts none there.
 var instanceKinds = map[loopruntimev1.OwnershipUnit]map[schema.GroupKind]bool{
-	loopruntimev1.OwnershipUnitWorkload: {kindDeployment: true, kindService: true, kindPDB: true, kindScaledObject: true},
+	loopruntimev1.OwnershipUnitWorkload: {kindDeployment: true, kindService: true, kindPDB: true, kindScaledObject: true,
+		kindExternalSecret: true},
 	loopruntimev1.OwnershipUnitRoutes: {kindIngressRoute: true, kindMiddleware: true, kindInterceptorRoute: true,
 		kindService: true, kindCertificate: false},
 	loopruntimev1.OwnershipUnitDomain: {kindIngressRoute: true, kindCertificate: false},
@@ -135,6 +144,18 @@ func Rewrite(s Snapshot, p Placement) ([]SnapshotObject, error) {
 		}
 		rw.renamed[key] = scalebounds.ScaledObjectName(target)
 	}
+	// An ExternalSecret the cell names per root, and the Secret it writes, take the name of its
+	// Deployment's instance with the version after it.
+	for key, root := range rw.owner {
+		if _, perRoot := rw.renamed[key]; key.kind != kindExternalSecret || !perRoot {
+			continue
+		}
+		name, err := rw.pinnedSecret(key, root)
+		if err != nil {
+			return nil, err
+		}
+		rw.renamed[key] = name
+	}
 	out := make([]SnapshotObject, 0, len(s.Objects))
 	for _, o := range s.Objects {
 		m, err := rw.object(o)
@@ -164,13 +185,35 @@ func (rw *rewriter) scaleTarget(s Snapshot, key objectKey, root string) (string,
 	return "", invalid("ScaledObject %s is not in the snapshot", key.name)
 }
 
+// pinnedSecret is the instance name of an ExternalSecret of a workload: the one of the
+// Deployment of its own root whose name it starts with, followed by the version.
+func (rw *rewriter) pinnedSecret(key objectKey, root string) (string, error) {
+	for other, owner := range rw.owner {
+		if other.kind != kindDeployment || owner != root || !strings.HasPrefix(key.name, other.name+pinnedSecretInfix) {
+			continue
+		}
+		return rw.renamed[other] + strings.TrimPrefix(key.name, other.name), nil
+	}
+	return "", invalid("ExternalSecret %s is not named after a Deployment of its workload", key.name)
+}
+
+// maxName is the longest name the API server takes for an object of kind: an ExternalSecret's,
+// like the Secret it writes, is a DNS subdomain; every other object the cell names per root
+// is held to a DNS label.
+func maxName(kind schema.GroupKind) int {
+	if kind == kindExternalSecret {
+		return validation.DNS1123SubdomainMaxLength
+	}
+	return validation.DNS1123LabelMaxLength
+}
+
 func (rw *rewriter) object(o SnapshotObject) (map[string]any, error) {
 	m := deepCopy(o.Manifest)
 	u := unstructured.Unstructured{Object: m}
 	key := objectKey{u.GroupVersionKind().GroupKind(), u.GetName()}
 	if name, ok := rw.renamed[key]; ok {
-		if len(name) > validation.DNS1123LabelMaxLength {
-			return nil, invalid("%s %s: the instance name %s is longer than %d characters", key.kind.Kind, key.name, name, validation.DNS1123LabelMaxLength)
+		if limit := maxName(key.kind); len(name) > limit {
+			return nil, invalid("%s %s: the instance name %s is longer than %d characters", key.kind.Kind, key.name, name, limit)
 		}
 		u.SetName(name)
 	}
@@ -183,7 +226,8 @@ func (rw *rewriter) object(o SnapshotObject) (map[string]any, error) {
 	case kindDeployment:
 		err = firstOf(
 			label(m, instance, "spec", "selector", "matchLabels"),
-			label(m, instance, "spec", "template", "metadata", "labels"))
+			label(m, instance, "spec", "template", "metadata", "labels"),
+			rw.secretMounts(m, key.name, o.Root))
 	case kindPDB:
 		err = label(m, instance, "spec", "selector", "matchLabels")
 	case kindService:
@@ -192,6 +236,8 @@ func (rw *rewriter) object(o SnapshotObject) (map[string]any, error) {
 		}
 	case kindScaledObject:
 		err = rw.scaledObject(m, key.name, o.Root)
+	case kindExternalSecret:
+		err = rw.externalSecret(m, key.name)
 	case kindInterceptorRoute:
 		err = rw.reference(m, func(name string) (string, error) { return rw.service(name) }, "spec", "target", "service")
 	case kindIngressRoute:
@@ -228,6 +274,60 @@ func (rw *rewriter) scaledObject(m map[string]any, name, root string) error {
 		triggers[i] = trigger
 	}
 	return unstructured.SetNestedSlice(m, triggers, "spec", "triggers")
+}
+
+// externalSecret writes the Secret under the ExternalSecret's instance name: the renderer
+// names the Secret as the ExternalSecret, and the Deployment mounts it by that name.
+func (rw *rewriter) externalSecret(m map[string]any, name string) error {
+	target, _, _ := unstructured.NestedString(m, "spec", "target", "name")
+	if target != name {
+		return invalid("ExternalSecret %s writes Secret %q, not one of its own name", name, target)
+	}
+	return unstructured.SetNestedField(m, rw.renamed[objectKey{kindExternalSecret, name}], "spec", "target", "name")
+}
+
+// secretMounts leads each envFrom of the Deployment's containers that mounts the Secret of an
+// ExternalSecret of the snapshot to that Secret's instance name. A Secret the snapshot does not
+// write, such as the secret sync's, keeps its name; one of another root's ExternalSecret is
+// refused, as the pods of one instance never read another's values.
+func (rw *rewriter) secretMounts(m map[string]any, name, root string) error {
+	for _, field := range []string{"initContainers", "containers"} {
+		containers, _, _ := unstructured.NestedSlice(m, "spec", "template", "spec", field)
+		for i, c := range containers {
+			container, _ := c.(map[string]any)
+			sources, _, _ := unstructured.NestedSlice(container, "envFrom")
+			for j, src := range sources {
+				source, _ := src.(map[string]any)
+				secret, set, _ := unstructured.NestedString(source, "secretRef", "name")
+				key := objectKey{kindExternalSecret, secret}
+				owner, held := rw.owner[key]
+				if !set || !held {
+					continue
+				}
+				if owner != root {
+					return invalid("Deployment %s mounts Secret %s of another workload", name, secret)
+				}
+				if err := unstructured.SetNestedField(source, rw.renamed[key], "secretRef", "name"); err != nil {
+					return invalid("Deployment %s: %v", name, err)
+				}
+				sources[j] = source
+			}
+			if len(sources) == 0 {
+				continue
+			}
+			if err := unstructured.SetNestedSlice(container, sources, "envFrom"); err != nil {
+				return invalid("Deployment %s: %v", name, err)
+			}
+			containers[i] = container
+		}
+		if len(containers) == 0 {
+			continue
+		}
+		if err := unstructured.SetNestedSlice(m, containers, "spec", "template", "spec", field); err != nil {
+			return invalid("Deployment %s: %v", name, err)
+		}
+	}
+	return nil
 }
 
 func (rw *rewriter) ingressRoute(m map[string]any, name string) error {
