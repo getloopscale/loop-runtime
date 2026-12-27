@@ -127,7 +127,7 @@ spec:
           command:
             - /usr/bin/edge-resolver
           ports:
-            - name: resolver-metrics
+            - name: resolver-metric
               containerPort: {{ include "loop-edge.resolverMetricsPort" . }}
               protocol: TCP
           env:
@@ -147,7 +147,7 @@ spec:
           readinessProbe:
             httpGet:
               path: /healthz
-              port: resolver-metrics
+              port: resolver-metric
             periodSeconds: 5
           resources:
             {{- toYaml .Values.resolver.resources | nindent 12 }}
