@@ -75,6 +75,14 @@ func (f *FakeGitProvisioner) GetCalls() int {
 	return f.Calls
 }
 
+// HasRepo reports whether a repository of that name was ensured (thread-safe).
+func (f *FakeGitProvisioner) HasRepo(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.repos[name]
+	return ok
+}
+
 func (f *FakeGitProvisioner) EnsureRepo(_ context.Context, name string, _ string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -110,7 +118,8 @@ type FakeArgoCDProvisioner struct {
 	DeleteErr    error
 	EnsureCalls  int
 	DeleteCalls  int
-	ProjectCalls int // number of EnsureAppProject calls
+	ProjectCalls int      // number of EnsureAppProject calls
+	Orphaned     []string // Applications removed by OrphanApplication, in order
 }
 
 // NewFakeArgoCDProvisioner returns a fake ArgoCD Provisioner for testing.
@@ -133,6 +142,7 @@ func (f *FakeArgoCDProvisioner) Reset() {
 	f.EnsureCalls = 0
 	f.DeleteCalls = 0
 	f.ProjectCalls = 0
+	f.Orphaned = nil
 }
 
 func (f *FakeArgoCDProvisioner) EnsureAppProject(_ context.Context, spec argocd.AppProjectSpec) error {
@@ -201,6 +211,18 @@ func (f *FakeArgoCDProvisioner) ListApplicationNames(_ context.Context, tenantID
 func (f *FakeArgoCDProvisioner) DeleteApplication(_ context.Context, appName string) error {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
+	delete(f.Applications, appName)
+	return nil
+}
+
+// OrphanApplication removes a SINGLE Application by name without its resources, and
+// records the name in Orphaned. Idempotent.
+func (f *FakeArgoCDProvisioner) OrphanApplication(_ context.Context, appName string) error {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	if _, ok := f.Applications[appName]; ok {
+		f.Orphaned = append(f.Orphaned, appName)
+	}
 	delete(f.Applications, appName)
 	return nil
 }

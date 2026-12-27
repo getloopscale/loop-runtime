@@ -14,6 +14,7 @@ import (
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/argocd"
+	"github.com/getloopscale/loop-runtime/operators/internal/cellrouting"
 	"github.com/getloopscale/loop-runtime/operators/internal/conditions"
 	"github.com/getloopscale/loop-runtime/operators/internal/constants"
 	"github.com/getloopscale/loop-runtime/operators/internal/reconcileloop"
@@ -85,6 +86,9 @@ func (r *TenantReconciler) buildApplicationSpecs(
 	specs := make([]argocd.ApplicationSpec, 0, len(tenant.Spec.Environments)+len(previewEnvs))
 
 	for _, env := range tenant.Spec.Environments {
+		if !onTheGitOpsPath(&env) {
+			continue
+		}
 		appName, err := naming.ArgoAppName(tenant.Name, env.Project, env.Name)
 		if err != nil {
 			return nil, fmt.Errorf("argocd application name for %s/%s: %w", env.Project, env.Name, err)
@@ -156,6 +160,20 @@ func (r *TenantReconciler) expectedApplicationNames(
 	for _, s := range specs {
 		expected[s.Name] = true
 	}
+	// An environment of the delivery path gets no Application. One left from before is
+	// removed by orphanDeliveryApplications, without its resources; the prune's delete would
+	// cascade through the Argo CD finalizer into the objects the cell operator now owns.
+	for i := range tenant.Spec.Environments {
+		env := &tenant.Spec.Environments[i]
+		if onTheGitOpsPath(env) {
+			continue
+		}
+		name, err := naming.ArgoAppName(tenant.Name, env.Project, env.Name)
+		if err != nil {
+			return nil, fmt.Errorf("argocd application name for %s/%s: %w", env.Project, env.Name, err)
+		}
+		expected[name] = true
+	}
 	return expected, nil
 }
 
@@ -184,6 +202,9 @@ func (r *TenantReconciler) expectedApplicationNames(
 func buildAppProjectDestNamespaces(tenant *loopruntimev1.Tenant, previewEnvs []loopruntimev1.PreviewEnvironment) ([]string, error) {
 	destNamespaces := make([]string, 0, len(tenant.Spec.Environments)+len(previewEnvs))
 	for _, env := range tenant.Spec.Environments {
+		if !onTheGitOpsPath(&env) {
+			continue
+		}
 		destNS, nsErr := canonicalDestNamespace(tenant.Name, env.Project, env.Name)
 		if nsErr != nil {
 			return nil, fmt.Errorf("env (project=%q, name=%q): %w", env.Project, env.Name, nsErr)
@@ -246,10 +267,79 @@ func assertRepoNameOwnedByTenant(tenantName, repoName string) error {
 	return nil
 }
 
+// ReasonDeliveredByTheCellOperator: the tenant's cell delivers by operator, so the tenant has
+// no GitOps repository and no Argo CD Application, and the conditions of that path hold.
+const ReasonDeliveredByTheCellOperator = "DeliveredByTheCellOperator"
+
+// onTheGitOpsPath reports whether the environment's releases reach it through Argo CD: an
+// entry with a delivery block is delivered by its cell's operator.
+func onTheGitOpsPath(env *loopruntimev1.TenantEnvironmentEntry) bool {
+	return env.Delivery == nil
+}
+
+// deliveredByTheCellOperator reports whether the tenant's cell delivers by operator, from its
+// ClusterCredentials. Such a tenant gets no Gitea repository, no AppProject and no
+// Application, before it has an environment too.
+func (r *TenantReconciler) deliveredByTheCellOperator(ctx context.Context, tenant *loopruntimev1.Tenant) (bool, error) {
+	mode, err := cellrouting.CellDelivery(ctx, r.Client, tenant.Spec.CellID)
+	if err != nil {
+		return false, fmt.Errorf("tenant %s: %w", tenant.Name, err)
+	}
+	return mode == loopruntimev1.CellDeliveryOperator, nil
+}
+
+// orphanDeliveryApplications removes the Argo CD Application of each environment of the
+// delivery path, if one exists, without deleting what it synced (Argo CD's non-cascading
+// deletion). Argo CD would otherwise keep syncing the objects the cell operator writes, and
+// the two would fight over them.
+func (r *TenantReconciler) orphanDeliveryApplications(ctx context.Context, tenant *loopruntimev1.Tenant) error {
+	delivered := map[string]bool{}
+	for i := range tenant.Spec.Environments {
+		env := &tenant.Spec.Environments[i]
+		if onTheGitOpsPath(env) {
+			continue
+		}
+		name, err := naming.ArgoAppName(tenant.Name, env.Project, env.Name)
+		if err != nil {
+			return fmt.Errorf("argocd application name for %s/%s: %w", env.Project, env.Name, err)
+		}
+		delivered[name] = true
+	}
+	if len(delivered) == 0 {
+		return nil
+	}
+	existing, err := r.ArgoCDProvisioner.ListApplicationNames(ctx, tenant.Name)
+	if err != nil {
+		return fmt.Errorf("argocd: list applications of tenant %s: %w", tenant.Name, err)
+	}
+	for _, name := range existing {
+		if !delivered[name] {
+			continue
+		}
+		if err := r.ArgoCDProvisioner.OrphanApplication(ctx, name); err != nil {
+			return fmt.Errorf("argocd application %s of an environment the cell operator delivers: %w", name, err)
+		}
+		log.FromContext(ctx).Info("argocd application removed without its resources: the cell operator delivers its environment",
+			"tenant", tenant.Name, "application", name)
+	}
+	return nil
+}
+
 // reconcileGitRepo ensures the GitOps repository exists via the GitRepoProvisioner.
 func (r *TenantReconciler) reconcileGitRepo(ctx context.Context, tenant *loopruntimev1.Tenant) error {
 	ctx, span := reconcileloop.StartChildSpan(ctx, "tenant.gitops.ensure")
 	defer span.End()
+
+	operator, err := r.deliveredByTheCellOperator(ctx, tenant)
+	if err != nil {
+		reconcileloop.RecordError(span, err)
+		return err
+	}
+	if operator {
+		conditions.SetCondition(&tenant.Status.Conditions, conditions.TypeGitRepoReady,
+			metav1.ConditionTrue, ReasonDeliveredByTheCellOperator, "the cell operator delivers this tenant: it has no GitOps repository", tenant.Generation)
+		return nil
+	}
 
 	// Audit gap M10 F2 / §6.E.4c — refuse to act on a RepoName that does
 	// not belong to this tenant. The provisioner is given the raw string
@@ -282,6 +372,18 @@ func (r *TenantReconciler) reconcileArgoCDApp(ctx context.Context, tenant *loopr
 			reconcileloop.RecordError(span, err)
 		}
 	}()
+	if err := r.orphanDeliveryApplications(ctx, tenant); err != nil {
+		return err
+	}
+	operator, err := r.deliveredByTheCellOperator(ctx, tenant)
+	if err != nil {
+		return err
+	}
+	if operator {
+		conditions.SetCondition(&tenant.Status.Conditions, conditions.TypeArgoCDAppReady,
+			metav1.ConditionTrue, ReasonDeliveredByTheCellOperator, "the cell operator delivers this tenant: it has no Argo CD Application", tenant.Generation)
+		return nil
+	}
 	// arch_op_010: Use tenant.Status.GitOpsRepo (set by reconcileGitRepo, which runs first)
 	// as the canonical repo URL instead of re-deriving it with a hardcoded org name.
 	repoURL := tenant.Status.GitOpsRepo
