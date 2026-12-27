@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -81,10 +80,8 @@ func TestAPassLeavesTheReplicasOfAnAutoscaledDeploymentToItsAutoscaler(t *testin
 	f := componentOf(t, func(ns string) []byte { return autoscaledSnapshot(t, ns) }, nil)
 	f.passes(t)
 	ctx, ns := context.Background(), f.release.Namespace
-	dep := &appsv1.Deployment{}
-	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "web"}, dep); err != nil {
-		t.Fatal(err)
-	}
+
+	dep := deploymentOf(t, ns, "web")
 	// The HPA controller's write of /scale, under the manager the API server records for it.
 	scale := &autoscalingv1.Scale{}
 	if err := admin.SubResource("scale").Get(ctx, dep, scale); err != nil {
@@ -102,9 +99,7 @@ func TestAPassLeavesTheReplicasOfAnAutoscaledDeploymentToItsAutoscaler(t *testin
 	if c := meta.FindStatusCondition(got.Status.Conditions, loopruntimev1.TypeStalled); c != nil && c.Status == metav1.ConditionTrue {
 		t.Fatalf("the pass after the scale up stalled the release: %s: %s", c.Reason, c.Message)
 	}
-	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "web"}, dep); err != nil {
-		t.Fatal(err)
-	}
+	dep = deploymentOf(t, ns, "web")
 	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 3 {
 		t.Fatalf("the pass after the scale up left the Deployment at %v replicas, want the autoscaler's 3", dep.Spec.Replicas)
 	}
@@ -148,10 +143,8 @@ func TestAnAutoscaledComponentIsReadyAtTheReplicasOfItsAutoscaler(t *testing.T) 
 	f := componentOf(t, func(ns string) []byte { return autoscaledWorker(t, ns) }, nil)
 	f.passes(t)
 	ctx, ns := context.Background(), f.release.Namespace
-	dep := &appsv1.Deployment{}
-	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "app"}, dep); err != nil {
-		t.Fatal(err)
-	}
+
+	dep := deploymentOf(t, ns, "app")
 	scale := &autoscalingv1.Scale{}
 	if err := admin.SubResource("scale").Get(ctx, dep, scale); err != nil {
 		t.Fatal(err)
@@ -166,9 +159,7 @@ func TestAnAutoscaledComponentIsReadyAtTheReplicasOfItsAutoscaler(t *testing.T) 
 	if cond == nil || cond.Status != metav1.ConditionTrue || comp.State != loopruntimev1.ComponentReady {
 		t.Fatalf("at the autoscaler's replica, ready: Ready %+v, component %+v; want both ready", cond, comp)
 	}
-	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "app"}, dep); err != nil {
-		t.Fatal(err)
-	}
+	dep = deploymentOf(t, ns, "app")
 	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 1 {
 		t.Fatalf("the Deployment is at %v replicas, want the autoscaler's 1", dep.Spec.Replicas)
 	}
