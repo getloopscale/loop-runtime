@@ -9,8 +9,8 @@
 --
 -- A trigger stamps it, before the row is written, from the id the column default has already
 -- drawn from the sequence. Every writer gets it the same way, with no second write: the API's
--- InsertPlatformEvent, delivery_finish_operation (000106), the workflow run functions (000109)
--- and any writer added later. A payload that names an event_id of its own gets the row's, and
+-- InsertPlatformEvent, delivery_finish_operation, the workflow run functions and any writer
+-- added later. A payload that names an event_id of its own gets the row's, and
 -- a write of the payload that drops or changes it gets the row's back, so the field always
 -- names its row. The console's drain writes only drained_at, which fires nothing.
 --

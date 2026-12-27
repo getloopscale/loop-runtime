@@ -22,8 +22,8 @@ const DeployEventSource = "loop-runtime-api"
 var ErrUnknownTenant = errors.New("platform event: unknown tenant")
 
 // EventIDField is the field of every platform event's payload that holds the event's own id:
-// the row's id in decimal, as a JSON string. The database writes it when the event is recorded
-// (migration 000119), whoever writes the row, and no writer sets it. The console delivers the
+// the row's id in decimal, as a JSON string. A trigger of the platform_events table writes it
+// when the event is recorded, whoever writes the row, and no writer sets it. The console delivers the
 // payload as the webhook body and sends the same value as the X-LoopScale-Event-Id header, so
 // a receiver counts an event once across retries and across deliveries to several webhooks.
 const EventIDField = "event_id"
