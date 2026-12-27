@@ -31,11 +31,11 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/releaseapply"
 )
 
-// appImage is the image of the test's component, by tag; appImageID is the digest the node
-// reports it pulled.
+// appImage is the image of the test's component, pinned by digest like every test image;
+// appImageID is the digest the node reports it pulled.
 const (
-	appImage   = "registry.example/app:1"
-	appImageID = "registry.example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	appImage   = "registry.example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	appImageID = appImage
 )
 
 // componentSnapshot is a snapshot of one long-running component, app, in namespace: a server
