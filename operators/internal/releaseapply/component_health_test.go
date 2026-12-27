@@ -147,7 +147,13 @@ type componentFixture struct {
 
 func componentFor(t *testing.T, server bool, routes releaseapply.RouteProver) *componentFixture {
 	t.Helper()
-	f := effectsFor(t, faults{snapshot: func(ns string) []byte { return componentSnapshot(t, ns, server) }})
+	return componentOf(t, func(ns string) []byte { return componentSnapshot(t, ns, server) }, routes)
+}
+
+// componentOf is componentFor for a snapshot of the test's own, of one component named app.
+func componentOf(t *testing.T, snapshot func(namespace string) []byte, routes releaseapply.RouteProver) *componentFixture {
+	t.Helper()
+	f := effectsFor(t, faults{snapshot: snapshot})
 	if routes != nil {
 		f.applier.Routes = routes
 	}
