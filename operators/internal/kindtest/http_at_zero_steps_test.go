@@ -13,6 +13,9 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -65,6 +68,42 @@ func hold(t *testing.T, steps int, step func(context.Context) error, check func(
 		}
 		time.Sleep(time.Second)
 	}
+}
+
+// availableOf is the number of available replicas of the Deployment, as its controller last
+// reported them for its current generation; 0 while the report is older than the spec.
+func availableOf(t *testing.T, ns, name string) int32 {
+	t.Helper()
+	dep := &appsv1.Deployment{}
+	if err := admin.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: name}, dep); err != nil {
+		t.Fatal(err)
+	}
+	if dep.Status.ObservedGeneration < dep.Generation {
+		return 0
+	}
+	return dep.Status.AvailableReplicas
+}
+
+// holdPods creates a ResourceQuota that admits no more pods than the namespace runs now.
+func holdPods(t *testing.T, ns string) *corev1.ResourceQuota {
+	t.Helper()
+	ctx := context.Background()
+	pods := &corev1.PodList{}
+	if err := admin.List(ctx, pods, client.InNamespace(ns)); err != nil {
+		t.Fatal(err)
+	}
+	quota := &corev1.ResourceQuota{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "hold-pods"},
+		Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourcePods: *resource.NewQuantity(int64(len(pods.Items)), resource.DecimalSI)}},
+	}
+	if err := admin.Create(ctx, quota); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the quota counts the namespace's pods", time.Minute, func() bool {
+		got := &corev1.ResourceQuota{}
+		return admin.Get(ctx, client.ObjectKeyFromObject(quota), got) == nil && got.Status.Hard.Pods() != nil && !got.Status.Hard.Pods().IsZero()
+	})
+	return quota
 }
 
 // driveChecked is drive with check after every step.
@@ -137,8 +176,8 @@ func TestHTTPAtZeroStepsWaitForTheirConditions(t *testing.T) {
 				return fmt.Errorf("the route is on the interceptor and the ScaledObject has triggers %v, without the HTTP one", triggers)
 			}
 		case "web":
-			if n := replicasOf(t, s.ns, "web"); int64(n) < to.Min {
-				return fmt.Errorf("the route went back to the Service with %d replicas and minimum %d, want at least %d", n, minReplicas, to.Min)
+			if n := availableOf(t, s.ns, "web"); int64(n) < to.Min {
+				return fmt.Errorf("the route went back to the Service with %d replicas available and minimum %d, want at least %d", n, minReplicas, to.Min)
 			}
 		}
 		return nil
@@ -183,7 +222,24 @@ func TestHTTPAtZeroStepsWaitForTheirConditions(t *testing.T) {
 	if waited := time.Since(heldAt); waited > 25*time.Second {
 		t.Fatalf("the write of /scale was held for %s, past what the API server waits for", waited)
 	}
+	// A ResourceQuota of the pods the app runs keeps the Deployment's new replica from being
+	// created once KEDA and the HPA write the minimum: the floor is certified, and the route
+	// must still wait for the replicas to be available.
+	quota := holdPods(t, s.ns)
 	release()
+	eventually(t, "the HPA scales the Deployment to the new minimum", 2*time.Minute, func() bool { return int64(replicasOf(t, s.ns, "web")) >= to.Min })
+	hold(t, 5, leaveHeld, func() error {
+		if err := onTheWayOut(); err != nil {
+			return err
+		}
+		if svc := routedService(t, s.ns, "web"); svc != "interceptor" {
+			return fmt.Errorf("the route went back to %s with %d replicas available", svc, availableOf(t, s.ns, "web"))
+		}
+		return nil
+	})
+	if err := admin.Delete(context.Background(), quota); err != nil {
+		t.Fatal(err)
+	}
 	driveChecked(t, "move the route back to the Service", 2*time.Minute, func(ctx context.Context) (bool, error) {
 		err := leaveHeld(ctx)
 		return routedService(t, s.ns, "web") == "web", err
