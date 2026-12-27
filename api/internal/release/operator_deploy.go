@@ -125,11 +125,15 @@ func (d *OperatorDeploy) Registered(ctx context.Context, tenantID, projectID, en
 // again draws another release under the same operation, which the outbox refuses as a
 // conflict (409): the release that was asked for first is never replaced in silence.
 func (d *OperatorDeploy) Deploy(ctx context.Context, build deploycontracts.ActivationBuild, result deploycontracts.BuildCallbackRequest) (DeployAnswer, error) {
-	if result.Render == nil {
+	if result.Snapshot == nil {
 		return DeployAnswer{}, fmt.Errorf("deploy build %s: the build's result carries no render input to make the snapshot from", build.ID)
 	}
+	snapshot, err := result.Snapshot.Snapshot()
+	if err != nil {
+		return DeployAnswer{}, fmt.Errorf("deploy build %s: render the snapshot: %w", build.ID, err)
+	}
 	releaseID := id.GenerateReleaseID()
-	return d.request(ctx, build, *result.Render, releaseID, func(tx db.DBTX) error {
+	return d.request(ctx, build, snapshot, releaseID, func(tx db.DBTX) error {
 		_, err := recordRelease(ctx, tx, d.deps.Releases, d.deps.Attestations, releaseID, build, result)
 		return err
 	})
@@ -141,17 +145,17 @@ func (d *OperatorDeploy) Request(ctx context.Context, req DeployRequest) (Deploy
 	if req.ReleaseID == "" {
 		return DeployAnswer{}, fmt.Errorf("deploy build %s: a request names its release", req.Build.ID)
 	}
-	return d.request(ctx, req.Build, req.Render, req.ReleaseID, func(db.DBTX) error { return nil })
+	snapshot, err := manifests.RenderSnapshot(req.Render)
+	if err != nil {
+		return DeployAnswer{}, fmt.Errorf("deploy build %s: render the snapshot: %w", req.Build.ID, err)
+	}
+	return d.request(ctx, req.Build, snapshot, req.ReleaseID, func(db.DBTX) error { return nil })
 }
 
-// request asks for the deploy's operation in a transaction under the environment's lock,
+// request asks for the deploy of snapshot in a transaction under the environment's lock,
 // then runs after in the same transaction.
-func (d *OperatorDeploy) request(ctx context.Context, build deploycontracts.ActivationBuild, render manifests.RenderInput,
+func (d *OperatorDeploy) request(ctx context.Context, build deploycontracts.ActivationBuild, snapshot []byte,
 	releaseID string, after func(tx db.DBTX) error) (DeployAnswer, error) {
-	snapshot, err := manifests.RenderSnapshot(render)
-	if err != nil {
-		return DeployAnswer{}, fmt.Errorf("deploy build %s: render the snapshot: %w", build.ID, err)
-	}
 	digest, err := deployRequestDigest(build.ID, store.SnapshotDigest(snapshot))
 	if err != nil {
 		return DeployAnswer{}, err

@@ -157,9 +157,19 @@ func (f deployFixture) completedBuild(t *testing.T, project, environment string)
 		t.Fatalf("render the build: %v", err)
 	}
 	return build, deploycontracts.BuildCallbackRequest{
-		Status: "succeeded", Manifests: text, Render: &render,
+		Status: "succeeded", Manifests: text, Snapshot: manifests.SnapshotOf{Input: render},
 		Apps: []deploycontracts.AppRelease{{Name: "web"}},
 	}
+}
+
+// renderOf is the render input whose snapshot the build's result carries.
+func renderOf(t *testing.T, result deploycontracts.BuildCallbackRequest) manifests.RenderInput {
+	t.Helper()
+	source, ok := result.Snapshot.(manifests.SnapshotOf)
+	if !ok {
+		t.Fatalf("the result's snapshot source is %T, want a render input", result.Snapshot)
+	}
+	return source.Input
 }
 
 // registered registers the build's environment for delivery, as the creation of an
@@ -277,7 +287,7 @@ func TestDeployOfARegisteredEnvironmentRecordsTheReleaseAndRevisionOne(t *testin
 		if state != "in_flight" || releaseID != ids[0] || revision == nil || *revision != 1 {
 			t.Fatalf("operation = %s, release %s, revision %v; want in_flight, %s, 1", state, releaseID, revision, ids[0])
 		}
-		snapshot, err := manifests.RenderSnapshot(*result.Render)
+		snapshot, err := manifests.RenderSnapshot(renderOf(t, result))
 		if err != nil {
 			t.Fatalf("render the snapshot: %v", err)
 		}
@@ -298,9 +308,11 @@ func TestDeployOfARegisteredEnvironmentRecordsTheReleaseAndRevisionOne(t *testin
 func TestADeployRenderedWithProgressiveDeliveryReachesTheOutboxAsTheCanary(t *testing.T) {
 	eachDeployPool(t, func(t *testing.T, f deployFixture) {
 		build, result := f.completedBuild(t, "shop", "canary")
-		result.Render.ProgressiveDelivery = true
-		result.Render.PrometheusAddress = "http://prometheus.monitoring:9090"
-		text, err := manifests.Render(*result.Render)
+		progressive := renderOf(t, result)
+		progressive.ProgressiveDelivery = true
+		progressive.PrometheusAddress = "http://prometheus.monitoring:9090"
+		result.Snapshot = manifests.SnapshotOf{Input: progressive}
+		text, err := manifests.Render(progressive)
 		if err != nil {
 			t.Fatalf("render the progressive build: %v", err)
 		}
@@ -322,7 +334,7 @@ func TestADeployRenderedWithProgressiveDeliveryReachesTheOutboxAsTheCanary(t *te
 			WHERE environment_uid = $1 AND revision = 1`, env.UID).Scan(&stored); err != nil {
 			t.Fatalf("revision 1: %v", err)
 		}
-		want, err := manifests.RenderSnapshot(*result.Render)
+		want, err := manifests.RenderSnapshot(progressive)
 		if err != nil {
 			t.Fatalf("render the progressive snapshot: %v", err)
 		}
@@ -351,7 +363,7 @@ func TestDeployAskedAgainForItsReleaseGetsTheSameRevision(t *testing.T) {
 			first.OperationID != release.DeployOperationID(build.ID) || first.ReleaseID == "" {
 			t.Fatalf("deploy = %+v, want started at revision 1 of %s", first, env.UID)
 		}
-		again, err := f.deploy.Request(asTenant(doutTenant), release.DeployRequest{Build: build, ReleaseID: first.ReleaseID, Render: *result.Render})
+		again, err := f.deploy.Request(asTenant(doutTenant), release.DeployRequest{Build: build, ReleaseID: first.ReleaseID, Render: renderOf(t, result)})
 		if err != nil {
 			t.Fatalf("ask again: %v", err)
 		}
@@ -365,7 +377,7 @@ func TestDeployAskedAgainForItsReleaseGetsTheSameRevision(t *testing.T) {
 
 		// The same build and release with another render asks for other content under the
 		// same operation: a conflict, not a replay.
-		changed := *result.Render
+		changed := renderOf(t, result)
 		changed.Apps = append([]manifests.AppManifestInput(nil), changed.Apps...)
 		changed.Apps[0].Port = 9090
 		_, err = f.deploy.Request(asTenant(doutTenant), release.DeployRequest{Build: build, ReleaseID: first.ReleaseID, Render: changed})
@@ -523,7 +535,7 @@ func TestDeployWithoutTheRenderInputFailsAndRecordsNothing(t *testing.T) {
 	eachDeployPool(t, func(t *testing.T, f deployFixture) {
 		build, result := f.completedBuild(t, "shop", "norender")
 		f.registered(t, build)
-		result.Render = nil
+		result.Snapshot = nil
 
 		if err := f.router.Activate(asTenant(doutTenant), build, result); err == nil {
 			t.Fatal("activation without the render input succeeded")
