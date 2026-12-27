@@ -17,9 +17,12 @@ func requestOf(kind ports.DeliveryOperationKind) ports.DeliveryOperationRequest 
 		OperationID: "7c9e6679-7425-40de-944b-e07fc1f90ae7", OperationKind: kind,
 		RequestDigest: strings.Repeat("a", 64),
 	}}
-	if ports.DeliveryConfigurationKinds[kind] {
+	switch {
+	case kind == ports.DeliveryOperationDomain:
+		in.Configuration = []byte(`{"domains":[{"app":"web","host":"shop.example.com","certificate_source":"cert_manager"}]}`)
+	case ports.DeliveryConfigurationKinds[kind]:
 		in.Configuration = []byte(`{"paused":true}`)
-	} else {
+	default:
 		in.ReleaseID, in.Snapshot = "rel-1", []byte("snapshot")
 	}
 	return in
@@ -77,5 +80,24 @@ func TestARequestCarriesWhatItsKindCarries(t *testing.T) {
 		if _, _, _, err := wired.validateRequest("request", in); !errors.Is(err, ports.ErrDeliveryInvalidRequest) {
 			t.Errorf("%s: %v, want ErrDeliveryInvalidRequest", name, err)
 		}
+	}
+}
+
+// A domain request carries the canonical list: one that is out of order is refused, not
+// reordered, so the caller's digest is the digest of what is recorded.
+func TestADomainRequestCarriesTheCanonicalList(t *testing.T) {
+	wired := &PostgresDeliveryOutbox{RendersStartingOperations: true}
+	in := requestOf(ports.DeliveryOperationDomain)
+	in.Configuration = []byte(`{"domains":[{"app":"web","host":"b.example.com","certificate_source":"cert_manager"},{"app":"web","host":"a.example.com","certificate_source":"cert_manager"}]}`)
+	if _, _, _, err := wired.validateRequest("request", in); !errors.Is(err, ports.ErrDeliveryDomainConfigurationNotCanonical) {
+		t.Fatalf("an unsorted list: %v, want ErrDeliveryDomainConfigurationNotCanonical", err)
+	}
+	canonical, err := ports.CanonicalDomainConfiguration(in.Configuration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Configuration = canonical
+	if _, _, _, err := wired.validateRequest("request", in); err != nil {
+		t.Fatalf("the canonical list: %v, want it accepted", err)
 	}
 }

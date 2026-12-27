@@ -60,8 +60,12 @@ func (f deliveryOutboxFixture) ask(t *testing.T, in ports.DeliveryOperationReque
 func change(env ports.DeliveryEnvironment, kind ports.DeliveryOperationKind, operationID string, value int) ports.DeliveryOperationRequest {
 	rev := deliveryRequest(doutTenant, env, operationID, fmt.Sprintf("%s-%d", kind, value))
 	rev.OperationKind, rev.Snapshot = kind, nil
+	configuration := fmt.Sprintf(`{"value":%d}`, value)
+	if kind == ports.DeliveryOperationDomain {
+		configuration = fmt.Sprintf(`{"domains":[{"app":"web","host":"shop-%d.example.com","certificate_source":"cert_manager"}]}`, value)
+	}
 	return ports.DeliveryOperationRequest{DeliveryRevisionRequest: rev,
-		Configuration: json.RawMessage(fmt.Sprintf(`{"value":%d}`, value)), CorrelationID: "corr-" + operationID}
+		Configuration: json.RawMessage(configuration), CorrelationID: "corr-" + operationID}
 }
 
 // configured is a row of delivery_operations with what this migration added.
@@ -721,15 +725,15 @@ func TestDeliveryASnapshotRenderedAtTheCurrentVersionIsUsed(t *testing.T) {
 func TestDeliveryTheEventKeepsTheConfigurationAsAskedFor(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "kinds-event-null", "cell-0")
-	d1, dom := uuid.NewString(), uuid.NewString()
+	d1, sc := uuid.NewString(), uuid.NewString()
 	f.ask(t, operationRequest(env, ports.DeliveryOperationDeploy, d1, "v1"))
 	f.succeed(t, env, d1)
-	in := change(env, ports.DeliveryOperationDomain, dom, 1)
+	in := change(env, ports.DeliveryOperationScale, sc, 1)
 	in.Configuration = json.RawMessage(`{"hostname":null,"tls":{"issuer":null}}`)
 	f.ask(t, in)
-	f.rendered(t, env, "domain")
-	f.succeed(t, env, dom)
-	ev := f.events(t, env, dom)
+	f.rendered(t, env, "scale")
+	f.succeed(t, env, sc)
+	ev := f.events(t, env, sc)
 	if len(ev) != 1 {
 		t.Fatalf("events = %+v, want one", ev)
 	}
@@ -801,4 +805,37 @@ func TestDeliveryTheRenderStoreAgainstTheDatabase(t *testing.T) {
 		t.Fatalf("a snapshot that is not JSON: %v, want ErrDeliveryInvalidRequest", err)
 	}
 	f.wantState(t, env, d2, "starting")
+}
+
+// The request refuses a domain list outside the contract before the database, and records a
+// canonical one as asked.
+func TestDeliveryADomainChangeCarriesTheCanonicalList(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "kinds-domain-list", "cell-0")
+	d1 := uuid.NewString()
+	f.ask(t, operationRequest(env, ports.DeliveryOperationDeploy, d1, "v1"))
+	f.succeed(t, env, d1)
+	dup := change(env, ports.DeliveryOperationDomain, uuid.NewString(), 1)
+	dup.Configuration = json.RawMessage(`{"domains":[{"app":"web","host":"a.example.com","certificate_source":"cert_manager"},{"app":"api","host":"a.example.com","certificate_source":"cert_manager"}]}`)
+	if _, err := f.tryAsk(t, dup); !errors.Is(err, ports.ErrDeliveryDuplicateDomain) {
+		t.Fatalf("a host listed twice: %v, want ErrDeliveryDuplicateDomain", err)
+	}
+	dom := uuid.NewString()
+	in := change(env, ports.DeliveryOperationDomain, dom, 1)
+	f.ask(t, in)
+	var recorded []byte
+	if err := f.admin.QueryRow(context.Background(), `SELECT configuration FROM delivery_operations
+		WHERE environment_uid = $1 AND operation_id = $2`, env.UID, dom).Scan(&recorded); err != nil {
+		t.Fatal(err)
+	}
+	var got, want ports.DomainConfiguration
+	if err := json.Unmarshal(recorded, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(in.Configuration, &want); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Domains) != 1 || got.Domains[0] != want.Domains[0] {
+		t.Fatalf("recorded %s, want %s", recorded, in.Configuration)
+	}
 }

@@ -102,6 +102,9 @@ func (o *PostgresDeliveryOutbox) validateRequest(what string, in ports.DeliveryO
 		case !isJSONObject(in.Configuration):
 			return env, op, source, fmt.Errorf("delivery outbox: %s: the configuration is not a non-empty JSON object: %w", what, ports.ErrDeliveryInvalidRequest)
 		}
+		if err := ports.CheckOperationConfiguration(in.OperationKind, in.Configuration); err != nil {
+			return env, op, source, fmt.Errorf("delivery outbox: %s: %w", what, err)
+		}
 		if !o.RendersStartingOperations {
 			return env, op, source, fmt.Errorf("delivery outbox: %s: %w", what, ports.ErrDeliveryRenderNotWired)
 		}
