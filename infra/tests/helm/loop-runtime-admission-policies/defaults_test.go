@@ -19,7 +19,6 @@
 package loopruntimeadmissionpolicies_test
 
 import (
-	"sort"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/infra/tests/helm/chartrender"
@@ -40,8 +39,9 @@ const (
 	expectedPRs  = 4
 )
 
-// The policies each install receives, by name. The cells take the chart defaults;
-// core takes the values-mgmt.yaml overlay. The three cell delivery policies (#1066)
+// The policies each install receives, by name, and the values file of the chart the
+// install adds to values.yaml. The cells take the chart defaults; core takes the
+// values-mgmt.yaml overlay. The three cell delivery policies (#1066)
 // are on cells only.
 var expectedPoliciesByInstall = map[string]struct {
 	valuesFile string
@@ -70,7 +70,7 @@ var expectedPoliciesByInstall = map[string]struct {
 		"loop-runtime-require-resource-limits",
 		"loop-runtime-restrict-image-registries",
 	}},
-	"core": {"charts/loop-runtime-admission-policies/values-mgmt.yaml", []string{
+	"core": {"values-mgmt.yaml", []string{
 		"loop-runtime-crd-forward-only-" + releaseName,
 		"loop-runtime-protect-platform-deletes",
 		"loop-runtime-tenant-cr-shape",
@@ -159,24 +159,9 @@ func renderBindings(t *testing.T) []vapBindingDoc {
 // Each install renders exactly its policies, each with a binding of its own.
 func TestAdmission_PoliciesPerInstall(t *testing.T) {
 	t.Parallel()
-	for install, want := range expectedPoliciesByInstall {
-		rendered := renderWith(t, want.valuesFile)
-		var policies, bound []string
-		for _, d := range chartrender.SplitYAMLByKind(rendered, "ValidatingAdmissionPolicy") {
-			var v vapDoc
-			require.NoError(t, yaml.Unmarshal([]byte(d), &v))
-			policies = append(policies, v.Metadata.Name)
-		}
-		for _, d := range chartrender.SplitYAMLByKind(rendered, "ValidatingAdmissionPolicyBinding") {
-			var b vapBindingDoc
-			require.NoError(t, yaml.Unmarshal([]byte(d), &b))
-			bound = append(bound, b.Spec.PolicyName)
-		}
-		sort.Strings(policies)
-		sort.Strings(bound)
-		require.Equalf(t, want.policies, policies, "%s install: policies", install)
-		require.Equalf(t, want.policies, bound, "%s install: bindings, one per policy", install)
-	}
+	chartDir, err := chartrender.ChartPath(chartName)
+	require.NoError(t, err)
+	require.Empty(t, policyDrift(t, chartDir))
 }
 
 func TestAdmission_VAPandBindingCountsMatch(t *testing.T) {
