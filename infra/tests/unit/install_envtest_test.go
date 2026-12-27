@@ -231,8 +231,8 @@ func TestEnvtestCacheJobDownloadsAndChecksThePinnedArchiveOnce(t *testing.T) {
 	if !ok {
 		t.Fatal("ci.yml has no envtest-cache job")
 	}
-	if job.If != "" || job.Needs != nil {
-		t.Errorf("envtest-cache must run on every event, unconditionally: if %q, needs %v", job.If, job.Needs)
+	if job.If != "github.event.pull_request.draft != true" || job.Needs != nil {
+		t.Errorf("envtest-cache must run on every event but a draft pull request: if %q, needs %v", job.If, job.Needs)
 	}
 	env := ciJobEnv(t, "ci.yml", "envtest-cache")
 	if !regexp.MustCompile(`^1\.\d+\.\d+$`).MatchString(env["ENVTEST_K8S_VERSION"]) {
