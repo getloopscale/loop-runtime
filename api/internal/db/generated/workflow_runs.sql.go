@@ -615,3 +615,60 @@ func (q *Queries) WorkflowRunsDueInCell(ctx context.Context, db DBTX, arg Workfl
 	}
 	return items, nil
 }
+
+const workflowRunsOpenInCell = `-- name: WorkflowRunsOpenInCell :many
+SELECT r.run_id::text AS run_id, r.cell_generation::integer AS cell_generation,
+    r.cell_acked_generation::integer AS cell_acked_generation, coalesce(r.job_uid, '')::text AS job_uid,
+    w.deadline_slot_ms::integer AS deadline_slot_ms
+FROM workflow_runs r
+JOIN workflows w ON w.workflow_id = r.workflow_id
+WHERE r.reservation_released_at IS NULL AND r.cell_id = $1::text AND r.run_id > $2::uuid
+ORDER BY r.run_id
+LIMIT $3::integer
+`
+
+type WorkflowRunsOpenInCellParams struct {
+	CellID     string      `json:"cell_id"`
+	AfterRunID pgtype.UUID `json:"after_run_id"`
+	Batch      int32       `json:"batch"`
+}
+
+type WorkflowRunsOpenInCellRow struct {
+	RunID               string `json:"run_id"`
+	CellGeneration      int32  `json:"cell_generation"`
+	CellAckedGeneration int32  `json:"cell_acked_generation"`
+	JobUid              string `json:"job_uid"`
+	DeadlineSlotMs      int32  `json:"deadline_slot_ms"`
+}
+
+// tenantpredicate:exempt
+// Worker pool, across tenants: the runs of a cell that still hold their capacity, in run ID
+// order after @after_run_id (the nil UUID for the first page), each with the deadline slot
+// the agent stamps its reports with. A run leaves the list once its reservation is released,
+// which is final: the cell's agent ends its reconciliation of a run it does not find here.
+// The partial index idx_workflow_runs_holding bounds the scan to the runs that hold capacity.
+func (q *Queries) WorkflowRunsOpenInCell(ctx context.Context, db DBTX, arg WorkflowRunsOpenInCellParams) ([]WorkflowRunsOpenInCellRow, error) {
+	rows, err := db.Query(ctx, workflowRunsOpenInCell, arg.CellID, arg.AfterRunID, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkflowRunsOpenInCellRow
+	for rows.Next() {
+		var i WorkflowRunsOpenInCellRow
+		if err := rows.Scan(
+			&i.RunID,
+			&i.CellGeneration,
+			&i.CellAckedGeneration,
+			&i.JobUid,
+			&i.DeadlineSlotMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

@@ -120,3 +120,19 @@ SELECT r.run_id::text AS run_id FROM workflow_run_tick_deadline(@run_id::uuid) A
 -- name: WorkflowRunsAwaitingOutput :many
 -- Worker pool, across tenants: the runs whose output deadline the worker counts.
 SELECT run_id::text AS run_id FROM workflow_runs WHERE state = 'AwaitingOutput' ORDER BY run_id;
+
+-- tenantpredicate:exempt
+-- name: WorkflowRunsOpenInCell :many
+-- Worker pool, across tenants: the runs of a cell that still hold their capacity, in run ID
+-- order after @after_run_id (the nil UUID for the first page), each with the deadline slot
+-- the agent stamps its reports with. A run leaves the list once its reservation is released,
+-- which is final: the cell's agent ends its reconciliation of a run it does not find here.
+-- The partial index idx_workflow_runs_holding bounds the scan to the runs that hold capacity.
+SELECT r.run_id::text AS run_id, r.cell_generation::integer AS cell_generation,
+    r.cell_acked_generation::integer AS cell_acked_generation, coalesce(r.job_uid, '')::text AS job_uid,
+    w.deadline_slot_ms::integer AS deadline_slot_ms
+FROM workflow_runs r
+JOIN workflows w ON w.workflow_id = r.workflow_id
+WHERE r.reservation_released_at IS NULL AND r.cell_id = @cell_id::text AND r.run_id > @after_run_id::uuid
+ORDER BY r.run_id
+LIMIT @batch::integer;

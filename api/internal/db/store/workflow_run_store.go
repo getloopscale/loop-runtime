@@ -311,6 +311,35 @@ func (s *PostgresWorkflowRuns) DueInCell(ctx context.Context, cellID string, bat
 	return out, nil
 }
 
+// OpenInCell lists up to batch runs of the cell that still hold their capacity, in run ID
+// order after afterRunID; an empty afterRunID starts from the first.
+func (s *PostgresWorkflowRuns) OpenInCell(ctx context.Context, cellID, afterRunID string, batch int) ([]ports.OpenRun, error) {
+	if cellID == "" || batch < 1 || batch > 1000 {
+		return nil, invalidRun("the open runs need a cell and a batch of 1 to 1000")
+	}
+	var after pgtype.UUID
+	if afterRunID == "" {
+		after = pgtype.UUID{Valid: true}
+	} else {
+		var err error
+		if after, err = parseRunUUID("run", afterRunID); err != nil {
+			return nil, err
+		}
+	}
+	rows, err := generated.New().WorkflowRunsOpenInCell(ctx, db.Generated(s.DB), generated.WorkflowRunsOpenInCellParams{
+		CellID: cellID, AfterRunID: after, Batch: int32(batch),
+	})
+	if err != nil {
+		return nil, workflowRunError("list the open runs of cell "+cellID, err)
+	}
+	out := make([]ports.OpenRun, len(rows))
+	for i, r := range rows {
+		out[i] = ports.OpenRun{RunID: r.RunID, Generation: int(r.CellGeneration), AckedGeneration: int(r.CellAckedGeneration), JobUID: r.JobUid,
+			DeadlineSlot: time.Duration(r.DeadlineSlotMs) * time.Millisecond}
+	}
+	return out, nil
+}
+
 func validGeneration(g int) bool { return g == ports.RunCellCreate || g == ports.RunCellStop }
 
 // Ack records that the cell's agent wrote generation of the run and read back the

@@ -143,6 +143,7 @@ type gateway struct {
 	cellCA   *cellapitest.CA
 	dir      string
 	outbox   *recordingOutbox
+	runs     *fakeRuns
 	clock    *clock
 	logs     *syncBuffer
 }
@@ -180,7 +181,7 @@ const testMaxConnectionAge = 10 * time.Minute
 
 func startGateway(t *testing.T, reg registry) *gateway {
 	t.Helper()
-	g := &gateway{serverCA: cellapitest.NewCA(t, "server"), cellCA: cellapitest.NewCA(t, "cells"), dir: t.TempDir(), outbox: &recordingOutbox{}, clock: &clock{start: time.Now()}, logs: &syncBuffer{}}
+	g := &gateway{serverCA: cellapitest.NewCA(t, "server"), cellCA: cellapitest.NewCA(t, "cells"), dir: t.TempDir(), outbox: &recordingOutbox{}, runs: newFakeRuns(), clock: &clock{start: time.Now()}, logs: &syncBuffer{}}
 	_, certPEM, keyPEM := g.serverCA.Issue(t, cellapitest.ServerLeaf())
 	creds := &cellgateway.FileCredentials{
 		CertFile:     cellapitest.WriteFile(t, g.dir, "tls.crt", certPEM),
@@ -192,7 +193,7 @@ func startGateway(t *testing.T, reg registry) *gateway {
 	}
 	server, err := cellgateway.NewServer(cellgateway.Config{
 		TrustDomain: trustDomain, ClientCAs: creds.ClientCAs, MaxConnectionAge: testMaxConnectionAge, Now: g.clock.Now,
-		Registry: reg, Outbox: g.outbox, Lease: time.Minute, MaxBatch: 8,
+		Registry: reg, Outbox: g.outbox, Runs: g.runs, Lease: time.Minute, MaxBatch: 8,
 		Logger: slog.New(slog.NewJSONHandler(g.logs, nil)),
 	})
 	if err != nil {

@@ -35,6 +35,7 @@ func startCellGateway(ctx context.Context, cfg config.Config, workerPool *db.Pgx
 			MaxConnectionAge: g.MaxConnectionAge,
 			Registry:         &store.PostgresCellRegistry{DB: workerPool},
 			Outbox:           &store.PostgresDeliveryOutbox{DB: workerPool},
+			Runs:             &store.PostgresWorkflowRuns{DB: workerPool},
 			Lease:            g.Lease,
 			MaxBatch:         int32(g.MaxBatch), //nolint:gosec // validated to 1..1000
 			Logger:           logger,

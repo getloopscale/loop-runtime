@@ -231,3 +231,45 @@ func decodeOne(r io.Reader, limit int64, v any) error {
 	}
 	return nil
 }
+
+// RunsDue asks for up to batch runs of the cell whose generation the agent has not
+// acknowledged. The answer carries the snapshots, so it is bounded like a claim's.
+func (c *Client) RunsDue(ctx context.Context, batch int32) ([]RunCommand, error) {
+	var out RunsDueResponse
+	if err := c.post(ctx, runsDuePath, RunsDueRequest{Batch: batch}, &out, c.maxClaimBytes); err != nil {
+		return nil, err
+	}
+	return out.Runs, nil
+}
+
+// RunsOpen asks for one page of the cell's runs that still hold their capacity.
+func (c *Client) RunsOpen(ctx context.Context, afterRunID string, batch int32) ([]OpenRun, error) {
+	var out RunsOpenResponse
+	if err := c.post(ctx, runsOpenPath, RunsOpenRequest{AfterRunID: afterRunID, Batch: batch}, &out, c.maxClaimBytes); err != nil {
+		return nil, err
+	}
+	return out.Runs, nil
+}
+
+// AcknowledgeRun says the agent wrote a generation of the run.
+func (c *Client) AcknowledgeRun(ctx context.Context, runID string, ack RunAcknowledgement) error {
+	return c.reply(ctx, runPath(runID, "acknowledge"), ack, OutcomeAcknowledged)
+}
+
+// ReportRun reports what the cell observed of a run and returns what the API did with it:
+// OutcomeAccepted, OutcomeRunAhead or OutcomeRunStale.
+func (c *Client) ReportRun(ctx context.Context, runID string, r RunReport) (string, error) {
+	if len(r.Pods) > MaxRunPods {
+		return "", fmt.Errorf("cell API client: a report of %d pods, above %d", len(r.Pods), MaxRunPods)
+	}
+	return c.replyOneOf(ctx, runPath(runID, "report"), r, OutcomeAccepted, OutcomeRunAhead, OutcomeRunStale)
+}
+
+// AdmitRunPod asks the start gate whether a pod of the run may run the program.
+func (c *Client) AdmitRunPod(ctx context.Context, runID string, a RunAdmission) (bool, error) {
+	var out RunAdmissionResponse
+	if err := c.post(ctx, runPath(runID, "admit"), a, &out, maxErrorBytes); err != nil {
+		return false, err
+	}
+	return out.Admitted, nil
+}

@@ -7,7 +7,10 @@
 // a cell.
 package cellapi
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // The routes, as patterns of net/http's ServeMux.
 const (
@@ -40,10 +43,17 @@ const MaxRequestBytes = 4 << 10
 // every field at the most the release's status holds (MaxStatusBytesHoldTheLargestStatus).
 const MaxStatusRequestBytes = 32 << 10
 
+// MaxRunReportRequestBytes bounds a RunReport's body: room for MaxRunPods pods with every
+// UID at the 128 bytes the API holds (TestTheLargestRunReportFitsItsBound).
+const MaxRunReportRequestBytes = 16 << 10
+
 // MaxRequestBytesOf is the bound of the body of a request to path.
 func MaxRequestBytesOf(path string) int {
-	if path == statusPath {
+	switch {
+	case path == statusPath:
 		return MaxStatusRequestBytes
+	case strings.HasPrefix(path, "/v1/cell/runs/") && strings.HasSuffix(path, "/report"):
+		return MaxRunReportRequestBytes
 	}
 	return MaxRequestBytes
 }

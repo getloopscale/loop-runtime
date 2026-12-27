@@ -129,19 +129,26 @@ type cellGatewayOn struct {
 
 func startCellGatewayOn(t *testing.T, f deliveryOutboxFixture, cells ...string) *cellGatewayOn {
 	t.Helper()
+	return startCellGatewayOnWorker(t, f.worker, cells...)
+}
+
+// startCellGatewayOnWorker starts the gateway on the worker pool, as the API does.
+func startCellGatewayOnWorker(t *testing.T, workerPool *pgxpool.Pool, cells ...string) *cellGatewayOn {
+	t.Helper()
 	serverCA, cellCA := cellapitest.NewCA(t, "server"), cellapitest.NewCA(t, "cells")
 	_, certPEM, keyPEM := serverCA.Issue(t, cellapitest.ServerLeaf())
 	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	worker := &db.PgxAdapter{Pool: f.worker}
+	worker := &db.PgxAdapter{Pool: workerPool}
 	addr, stopped, err := cellgateway.Start(ctx, "127.0.0.1:0", &cellgateway.FileCredentials{
 		CertFile:     cellapitest.WriteFile(t, dir, "tls.crt", certPEM),
 		KeyFile:      cellapitest.WriteFile(t, dir, "tls.key", keyPEM),
 		ClientCAFile: cellapitest.WriteFile(t, dir, "ca.crt", cellCA.PEM),
 	}, cellgateway.Config{
 		TrustDomain: "cells.test", MaxConnectionAge: time.Minute, Registry: &store.PostgresCellRegistry{DB: worker},
-		Outbox: &store.PostgresDeliveryOutbox{DB: worker}, Lease: doutLease, MaxBatch: 8,
+		Outbox: &store.PostgresDeliveryOutbox{DB: worker}, Runs: &store.PostgresWorkflowRuns{DB: worker},
+		Lease: doutLease, MaxBatch: 8,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {

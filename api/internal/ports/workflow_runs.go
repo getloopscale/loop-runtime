@@ -225,6 +225,18 @@ type DueRun struct {
 	InputDigest        string
 }
 
+// OpenRun is a run of a cell that still holds its capacity: the cell's agent keeps reporting
+// it until the API releases the reservation, which is final.
+type OpenRun struct {
+	RunID           string
+	Generation      int
+	AckedGeneration int
+	// JobUID is the Job the API bound to the run; empty when it bound none.
+	JobUID string
+	// DeadlineSlot is the slot of the clock the agent stamps the run's reports with.
+	DeadlineSlot time.Duration
+}
+
 // RunPodReport is the final phase of one pod of the run, as the cell sees it.
 type RunPodReport struct {
 	UID     string

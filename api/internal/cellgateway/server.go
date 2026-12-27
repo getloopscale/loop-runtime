@@ -59,6 +59,8 @@ type Config struct {
 	Now      func() time.Time
 	Registry CellRegistry
 	Outbox   Outbox
+	// Runs is the store of workflow runs the run routes serve.
+	Runs WorkflowRuns
 	// Lease is how long a claim lasts; the agent acknowledges or gives a command back
 	// within it.
 	Lease time.Duration
@@ -75,8 +77,8 @@ func (cfg Config) validate() error {
 		return errors.New("cell gateway: no client CA bundle")
 	case cfg.MaxConnectionAge < time.Second:
 		return fmt.Errorf("cell gateway: max connection age %s is below one second", cfg.MaxConnectionAge)
-	case cfg.Registry == nil || cfg.Outbox == nil:
-		return errors.New("cell gateway: no cell registry or outbox")
+	case cfg.Registry == nil || cfg.Outbox == nil || cfg.Runs == nil:
+		return errors.New("cell gateway: no cell registry, outbox or store of workflow runs")
 	case cfg.Lease < time.Second:
 		return fmt.Errorf("cell gateway: lease %s is below one second", cfg.Lease)
 	case cfg.MaxBatch < 1:
@@ -110,6 +112,11 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc(cellapi.RouteReportStatus, cfg.reportStatus)
 	mux.HandleFunc(cellapi.RouteStatusVersions, cfg.statusVersions)
 	mux.HandleFunc(cellapi.RouteObserve, cfg.observe)
+	mux.HandleFunc(cellapi.RouteRunsDue, cfg.runsDue)
+	mux.HandleFunc(cellapi.RouteRunsOpen, cfg.runsOpen)
+	mux.HandleFunc(cellapi.RouteRunAcknowledge, cfg.acknowledgeRun)
+	mux.HandleFunc(cellapi.RouteRunReport, cfg.reportRun)
+	mux.HandleFunc(cellapi.RouteRunAdmit, cfg.admitRun)
 	return cfg.authenticate(mux), nil
 }
 
