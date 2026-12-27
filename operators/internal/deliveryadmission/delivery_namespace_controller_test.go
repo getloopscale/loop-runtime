@@ -6,6 +6,7 @@ package deliveryadmission_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -419,4 +420,106 @@ func TestTheRegistryWriterWritesOnlyTheTenantNetworkPolicies(t *testing.T) {
 	}
 	expectPolicy(t, "the registry writer creates another NetworkPolicy in a delivery namespace", c.registry.Create(ctx, policy(delivery.Name, "allow-everything")),
 		registryNetworkPoliciesPolicy, "only the tenant NetworkPolicies")
+}
+
+// The snapshot's pods run as the ServiceAccount of the environment's execution profile, the
+// cell operator's policy admits no other, and the API server refuses a pod whose
+// ServiceAccount does not exist. So the tenant controller creates it, before the
+// registration lets the cell operator write.
+func TestTheTenantControllerCreatesTheServiceAccountThePodsRunAs(t *testing.T) {
+	c := startCell(t)
+	c.waitForPolicies(t)
+	c.awaitRegistryPolicies(t)
+	ctx := context.Background()
+	tc := newTenantController(t, c, c.ctrlRuntime(t), deliveryRecord(deliveredCell, 1), loopruntimev1.CellDeliveryOperator)
+
+	cond, err := tc.reconcile(t)
+	if err != nil || cond == nil || cond.Status != metav1.ConditionTrue {
+		t.Fatalf("reconcile: %v, namespace condition %+v, want True", err, cond)
+	}
+	sa := &corev1.ServiceAccount{}
+	if err := c.admin.Get(ctx, client.ObjectKey{Namespace: deliveredNamespace, Name: testProfile.ServiceAccountName}, sa); err != nil {
+		t.Fatalf("the ServiceAccount of the execution profile in the delivery namespace: %v", err)
+	}
+	if sa.AutomountServiceAccountToken == nil || *sa.AutomountServiceAccountToken || len(sa.Secrets) > 0 || len(sa.ImagePullSecrets) > 0 {
+		t.Errorf("the ServiceAccount is %+v, want no token mounted and no Secret", sa)
+	}
+	if got := sa.Labels[constants.LabelManagedBy]; got != constants.ManagedByEnvironmentController {
+		t.Errorf("the ServiceAccount is managed by %q, want %q", got, constants.ManagedByEnvironmentController)
+	}
+
+	// The next reconcile finds the ServiceAccount it created and writes nothing new.
+	if cond, err := tc.reconcile(t); err != nil || cond.Status != metav1.ConditionTrue {
+		t.Errorf("second reconcile: %v, namespace condition %+v, want True", err, cond)
+	}
+}
+
+// A ServiceAccount under the profile's name that mounts a token is not the environment's:
+// the tenant controller does not register the environment over it.
+func TestTheTenantControllerRegistersNoEnvironmentOverAServiceAccountThatMountsAToken(t *testing.T) {
+	c := startCell(t)
+	c.waitForPolicies(t)
+	c.awaitRegistryPolicies(t)
+	tc := newTenantController(t, c, c.ctrlRuntime(t), deliveryRecord(deliveredCell, 1), loopruntimev1.CellDeliveryOperator)
+	ns := deliveryNamespace(deliveredNamespace, deliveredIdentity.EnvironmentUID)
+	ns.Labels[tenantLabel] = deliveredTenant
+	mustCreate(t, c.registry, ns)
+	mustCreate(t, c.admin, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: deliveredNamespace, Name: testProfile.ServiceAccountName}})
+
+	if _, err := tc.reconcile(t); err == nil || !strings.Contains(err.Error(), "mounts a token or holds a Secret") {
+		t.Errorf("reconcile over a ServiceAccount that mounts a token: %v, want it refused", err)
+	}
+	if _, err := registrationOf(t, c); !apierrors.IsNotFound(err) {
+		t.Errorf("the registration was read with %v, want it never written over that ServiceAccount", err)
+	}
+}
+
+func TestTheRegistryWriterWritesOnlyTheAppServiceAccount(t *testing.T) {
+	c := startCell(t)
+	c.waitForPolicies(t)
+	c.awaitRegistryPolicies(t)
+	ctx := context.Background()
+	delivery := deliveryNamespace("registry-sa", deliveredIdentity.EnvironmentUID)
+	mustCreate(t, c.registry, delivery)
+	plain := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "registry-sa-plain"}}
+	mustCreate(t, c.admin, plain)
+	account := func(ns, name string, change func(*corev1.ServiceAccount)) *corev1.ServiceAccount {
+		automount := false
+		sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, AutomountServiceAccountToken: &automount}
+		if change != nil {
+			change(sa)
+		}
+		return sa
+	}
+	app := testProfile.ServiceAccountName
+	c.awaitAnyRefusal(t, "the registry ServiceAccount policy", registryServiceAccountsPolicy,
+		func() error { return c.registry.Create(ctx, account(plain.Name, app, nil), client.DryRunAll) },
+		func() error { return c.registry.Create(ctx, account(delivery.Name, "another", nil), client.DryRunAll) })
+
+	for _, tt := range []struct {
+		name   string
+		sa     *corev1.ServiceAccount
+		detail string
+	}{
+		{"outside a delivery namespace", account(plain.Name, app, nil), "only in a delivery namespace"},
+		{"another ServiceAccount", account(delivery.Name, "another", nil), "only the ServiceAccount the environment's pods run as"},
+		{"a ServiceAccount that mounts a token", account(delivery.Name, app, func(sa *corev1.ServiceAccount) { sa.AutomountServiceAccountToken = ptr(true) }), "mounts no token"},
+		{"a ServiceAccount that leaves the token mount unset", account(delivery.Name, app, func(sa *corev1.ServiceAccount) { sa.AutomountServiceAccountToken = nil }), "mounts no token"},
+		{"a ServiceAccount that holds a Secret", account(delivery.Name, app, func(sa *corev1.ServiceAccount) {
+			sa.Secrets = []corev1.ObjectReference{{Name: "tenant-registry-token"}}
+		}), "holds no Secret"},
+		{"a ServiceAccount that holds an image pull Secret", account(delivery.Name, app, func(sa *corev1.ServiceAccount) {
+			sa.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "tenant-registry-token"}}
+		}), "holds no Secret"},
+	} {
+		expectPolicy(t, "the registry writer creates "+tt.name, c.registry.Create(ctx, tt.sa, client.DryRunAll),
+			registryServiceAccountsPolicy, tt.detail)
+	}
+	expectAllowed(t, "the registry writer creates the app ServiceAccount in a delivery namespace", c.registry.Create(ctx, account(delivery.Name, app, nil)))
+	created := &corev1.ServiceAccount{}
+	if err := c.registry.Get(ctx, client.ObjectKey{Namespace: delivery.Name, Name: app}, created); err != nil {
+		t.Fatal(err)
+	}
+	created.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "tenant-registry-token"}}
+	expectRBAC(t, "the registry writer updates the app ServiceAccount", c.registry.Update(ctx, created))
 }
