@@ -6,6 +6,7 @@ package roots_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -154,19 +155,66 @@ func TestReuseNeedsAnEarlierRevision(t *testing.T) {
 	}
 }
 
-// Revision 2 reuses the gateway of revision 1, which uses wrk-r1, which uses srv-r1. Both
-// stay protected while revision 2 is confirmed, however far down the chain.
-func TestRootReferencedByAProtectedRootIsProtected(t *testing.T) {
-	env := environment(t, "closure")
+// Revision 2 reuses the gateway of revision 1 and runs a worker and a server of its own. Until
+// the pass of revision 2 is recorded, the gateway's objects may still lead to wrk-r1, which
+// leads to srv-r1: neither is retired. Once revision 2 wrote the gateway again, its objects
+// lead to wrk-r2, and wrk-r1 and srv-r1 are retired, while the gateway stays protected. The
+// references a root had when an earlier revision created it protect nothing for good
+// (GContentProtect and GRewriteFirst of formal/delivery/ApplyDesign.tla).
+func TestARootIsRetiredOnceTheConfirmedRevisionWroteTheRootsItReuses(t *testing.T) {
+	env := environment(t, "rewrite")
 	ctx := context.Background()
 	confirmed(t, env, 1, 1, component("srv", "a"), component("wrk", "x", "srv"), component("gw", "g", "wrk"))
-	snapshot := confirmed(t, env, 1, 2, component("srv", "b"), component("wrk", "y", "srv"), component("gw", "g", "wrk"))
+	two := []roots.Component{component("srv", "b"), component("wrk", "y", "srv"), component("gw", "g", "wrk")}
+	snapshot := confirmedUnwritten(t, env, 1, 2, two...)
 	if snapshot["gw"] != "gw-r1" {
 		t.Fatalf("revision 2 should reuse gw-r1: %v", snapshot)
 	}
 	for _, name := range []string{"wrk-r1", "srv-r1"} {
 		_, err := store().PlanRetire(ctx, env, 1, name)
-		refusedAs(t, err, roots.ErrProtected, env, name, roots.StateRetained)
+		refusedAs(t, err, roots.ErrNotRetirable, env, name, roots.StateRetained)
+		if !strings.Contains(err.Error(), "gw-r1 of the confirmed revision 2 was last written by revision 1") {
+			t.Fatalf("%s is refused for another reason than the pass of revision 2: %v", name, err)
+		}
+	}
+	written(t, env, 1, 2, two...)
+	retire(t, env, 1, "wrk-r1")
+	retire(t, env, 1, "srv-r1")
+	_, err := store().PlanRetire(ctx, env, 1, "gw-r1")
+	refusedAs(t, err, roots.ErrProtected, env, "gw-r1", roots.StateRetained)
+}
+
+// Once revision 2 wrote the gateway it reuses from revision 1, the gateway leads to wrk-r2:
+// with wrk-r1 and srv-r1 retired, revision 3, of revision 2's content, reuses the gateway
+// too. A record of the gateway's references at its creation would lead to the retiring
+// wrk-r1 and give revision 3 a gateway of its own.
+func TestAReusedRootReferencesWhatTheRevisionThatWroteItLastRefersTo(t *testing.T) {
+	env := environment(t, "rewritten")
+	confirmed(t, env, 1, 1, component("srv", "a"), component("wrk", "x", "srv"), component("gw", "g", "wrk"))
+	two := []roots.Component{component("srv", "b"), component("wrk", "y", "srv"), component("gw", "g", "wrk")}
+	confirmed(t, env, 1, 2, two...)
+	retire(t, env, 1, "wrk-r1")
+	retire(t, env, 1, "srv-r1")
+	snapshot := confirmed(t, env, 1, 3, two...)
+	if snapshot["gw"] != "gw-r1" || snapshot["wrk"] != "wrk-r2" || snapshot["srv"] != "srv-r2" {
+		t.Fatalf("revision 3 did not reuse gw-r1, which leads to wrk-r2 since revision 2 wrote it: %v", snapshot)
+	}
+}
+
+// The pass recorded is one of the confirmed or the candidate revision; recording it twice
+// changes nothing, so a restore the operator repeats records it again without failing.
+func TestThePassOfARevisionIsRecordedOnlyForTheConfirmedOrTheCandidate(t *testing.T) {
+	env := environment(t, "pass")
+	ctx := context.Background()
+	one := []roots.Component{component("srv", "a")}
+	confirmed(t, env, 1, 1, one...)
+	written(t, env, 1, 1, one...)
+	confirmed(t, env, 1, 2, component("srv", "b"))
+	if err := store().Written(ctx, env, 1, 1, one); err == nil {
+		t.Fatal("the pass of revision 1 was recorded once revision 2 was confirmed")
+	}
+	if err := store().Written(ctx, env, 2, 2, []roots.Component{component("srv", "b")}); !errors.Is(err, roots.ErrStaleLeader) {
+		t.Fatalf("the pass of revision 2 was recorded by generation 2 on a record of generation 1: %v", err)
 	}
 }
 

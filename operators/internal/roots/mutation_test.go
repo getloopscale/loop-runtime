@@ -78,16 +78,24 @@ var mutants = []mutationtest.Mutant{
 		Cause:    "srv-r1: got <nil>, want the root cannot be retired now"},
 	{Name: "a protected root is retired", Edits: []mutationtest.Edit{
 		{File: "retire.go", From: "if r.Protected()[name] {", To: "if false {"}},
-		CaughtBy: []string{"TestProtectedRootIsNeverRetired", "TestRootReferencedByAProtectedRootIsProtected"},
+		CaughtBy: []string{"TestProtectedRootIsNeverRetired", "TestARootIsRetiredOnceTheConfirmedRevisionWroteTheRootsItReuses"},
 		Cause:    "want the root is protected"},
-	{Name: "protection does not follow references", Edits: []mutationtest.Edit{
-		{File: "record.go", From: "for _, ref := range r.Roots[name].Refs {", To: "for _, ref := range r.Roots[name].Refs[:0] {"}},
-		CaughtBy: []string{"TestRootReferencedByAProtectedRootIsProtected"},
-		Cause:    "wrk-r1: got <nil>, want the root is protected"},
-	{Name: "protection follows one reference only", Edits: []mutationtest.Edit{
-		{File: "record.go", From: "protected[ref] = true\n\t\t\t\tqueue = append(queue, ref)", To: "protected[ref] = true"}},
-		CaughtBy: []string{"TestRootReferencedByAProtectedRootIsProtected"},
-		Cause:    "srv-r1: got <nil>, want the root is protected"},
+	{Name: "a root is retired before the confirmed revision wrote the roots it reuses", Edits: []mutationtest.Edit{
+		{File: "retire.go", From: "if other, by := r.unwritten(); other != \"\" {", To: "if other, by := r.unwritten(); other != \"\" && false {"}},
+		CaughtBy: []string{"TestARootIsRetiredOnceTheConfirmedRevisionWroteTheRootsItReuses"},
+		Cause:    "wrk-r1: got <nil>, want the root cannot be retired now"},
+	{Name: "a root counts as written by the revision it was created for", Edits: []mutationtest.Edit{
+		{File: "record.go", From: "\tif r.Written != 0 {\n\t\treturn r.Written", To: "\tif false {\n\t\treturn r.Written"}},
+		CaughtBy: []string{"TestARootIsRetiredOnceTheConfirmedRevisionWroteTheRootsItReuses"},
+		Cause:    "plan the retirement of wrk-r1"},
+	{Name: "the pass keeps the references a root had at its creation", Edits: []mutationtest.Edit{
+		{File: "lifecycle.go", From: "\t\t\troot.Refs = refs\n", To: "\n"}},
+		CaughtBy: []string{"TestAReusedRootReferencesWhatTheRevisionThatWroteItLastRefersTo"},
+		Cause:    "revision 3 did not reuse gw-r1"},
+	{Name: "the pass of a revision neither confirmed nor candidate is recorded", Edits: []mutationtest.Edit{
+		{File: "lifecycle.go", From: "if revision != r.Confirmed && revision != r.Candidate {", To: "if false {"}},
+		CaughtBy: []string{"TestThePassOfARevisionIsRecordedOnlyForTheConfirmedOrTheCandidate"},
+		Cause:    "the pass of revision 1 was recorded once revision 2 was confirmed"},
 	{Name: "revision 0 is confirmed", Edits: []mutationtest.Edit{
 		{File: "lifecycle.go", From: "if revision <= 0 {", To: "if revision < 0 {"}},
 		CaughtBy: []string{"TestRevisionZeroIsRefused"},
