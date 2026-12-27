@@ -35,6 +35,7 @@ type ciRun struct {
 // workflowFile is the part of a GitHub Actions workflow the coverage check reads.
 type workflowFile struct {
 	Jobs map[string]struct {
+		If       string `json:"if"`
 		Uses     string `json:"uses"`
 		Strategy struct {
 			Matrix struct {
@@ -49,8 +50,12 @@ type workflowFile struct {
 }
 
 var (
-	goTestLine = regexp.MustCompile(`(?m)^\s*go test\b(.*)$`)
-	tagsFlag   = regexp.MustCompile(`-tags[ =]([A-Za-z0-9_,]+)`)
+	// A job whose condition holds only on a pull request: the pull request tier's subset of
+	// what the merge group runs (ci.yml's operators job). The merge group, which every
+	// commit passes before it lands, runs each test once without it.
+	pullRequestOnly = regexp.MustCompile(`^(github\.event\.pull_request\.draft != true && \()?github\.event_name == 'pull_request' && `)
+	goTestLine      = regexp.MustCompile(`(?m)^\s*go test\b(.*)$`)
+	tagsFlag        = regexp.MustCompile(`-tags[ =]([A-Za-z0-9_,]+)`)
 )
 
 // ciRuns returns the `go test` runs of module that the workflow entry, in the directory
@@ -77,6 +82,9 @@ func ciRuns(t *testing.T, workflows, entry, module, checkout string) []ciRun {
 		sort.Strings(names)
 		for _, name := range names {
 			job := wf.Jobs[name]
+			if pullRequestOnly.MatchString(strings.TrimSpace(job.If)) {
+				continue
+			}
 			if called, ok := strings.CutPrefix(job.Uses, "./.github/workflows/"); ok && depth == 0 {
 				read(called, depth+1)
 				continue

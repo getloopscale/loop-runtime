@@ -14,7 +14,8 @@ import (
 
 // The admission contract of cell delivery runs against a real API server in ci.yml's
 // operator-admission job, and `CI gate`, the one required check, requires it green on
-// every event: it needs no secret, so a fork runs it too.
+// every full-tier event: it needs no secret, so a fork's pull request into main runs it too.
+// A pull request into develop leaves it to the merge queue.
 
 func TestCIGateRequiresTheOperatorAdmissionJob(t *testing.T) {
 	cases := []struct {
@@ -42,13 +43,26 @@ func TestCIGateRequiresTheOperatorAdmissionJob(t *testing.T) {
 		{"green with a shard of the barrier mutants silent", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_BARRIER_1": ""}, true},
 		{"green with the first releaseapply shard silent", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_RELEASEAPPLY_0": ""}, true},
 		{"green with a shard of the releaseapply mutants silent", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_RELEASEAPPLY_3": ""}, true},
-		{"a push to develop, red", map[string]string{"IS_PR": "false", "FULL_TIER": "true", "RACE": "success", "CHANGES": "skipped", "PREPROD_PINS": "skipped", "OPERATOR_ADMISSION": "failure"}, true},
+		{"skipped on a pull request into develop", map[string]string{"FULL_TIER": "false", "OPERATOR_ADMISSION": "skipped"}, false},
+		{"ran on a pull request into develop", map[string]string{"FULL_TIER": "false", "OPERATOR_ADMISSION": "success"}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			env := map[string]string{"PINS_CHANGED": "false", "PREPROD_PINS": "skipped"}
+			// Every case runs on the full tier (a merge group) unless it says otherwise.
+			env := map[string]string{"PINS_CHANGED": "false", "PREPROD_PINS": "skipped", "IS_PR": "false", "FULL_TIER": "true", "EVENT": "merge_group", "CHANGES": "skipped", "FORMAL": "success", "TREE_REUSED": "run", "FORMAL_REUSED": "run", "PRIOR_VERDICT": "success"}
 			for k, v := range c.env {
 				env[k] = v
+			}
+			if env["IS_FORK"] == "true" {
+				// A fork's pull request into main: the full tier, no secret.
+				env["IS_PR"], env["EVENT"], env["PRIOR_VERDICT"], env["TREE_REUSED"], env["FORMAL_REUSED"] = "true", "pull_request", "skipped", "", ""
+				env["SOURCE_IMAGES"], env["RACE"], env["MATRIX_ISSUES"], env["CHANGES"] = "skipped", "skipped", "skipped", "success"
+				env["CHANGELOG_FRAGMENTS_REQUIRED"], env["CHANGELOG_FRAGMENTS"], env["FORMAL"] = "false", "skipped", "skipped"
+				env["CLONE_RUNNER"], env["OPERATOR_KIND"], env["OPERATOR_KIND_CHANGED"] = "success", "skipped", "false"
+			}
+			if env["FULL_TIER"] == "false" {
+				env["IS_PR"], env["EVENT"], env["PRIOR_VERDICT"], env["TREE_REUSED"], env["FORMAL_REUSED"], env["CHANGES"] = "true", "pull_request", "skipped", "", "", "success"
+				env["FORMAL"] = "skipped"
 			}
 			out, err := runCIGate(t, env)
 			if (err != nil) != c.wantErr {
@@ -86,9 +100,11 @@ func TestOperatorAdmissionJobRunsTheEnvtestSuite(t *testing.T) {
 	}
 	// It runs on every event, after envtest-cache, unless prior-verdict found the tree already
 	// verified (ci_prior_verdict_test.go).
-	wantIf := "!cancelled() && needs.envtest-cache.result == 'success' && needs.prior-verdict.outputs.tree != 'reused'"
+	// Not on a draft, nor on a pull request into develop, where the operators job tests the
+	// affected packages and the merge queue runs this one.
+	wantIf := "github.event.pull_request.draft != true && (!cancelled() && needs.envtest-cache.result == 'success' && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || github.base_ref == 'main'))"
 	if job.If != wantIf || !slices.Equal(toStrings(job.Needs), []string{"envtest-cache", "prior-verdict"}) {
-		t.Errorf("operator-admission must run on every event after envtest-cache, unless the tree was verified: if %q, needs %v", job.If, job.Needs)
+		t.Errorf("operator-admission must run on every full-tier event after envtest-cache, unless the tree was verified: if %q, needs %v", job.If, job.Needs)
 	}
 	if job.ContinueOnError != nil {
 		t.Errorf("operator-admission may not continue on error: %v", job.ContinueOnError)
