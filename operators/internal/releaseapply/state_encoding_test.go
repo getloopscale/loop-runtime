@@ -48,7 +48,7 @@ func TestTheIntentHoldsTheCanonicalDigestInEitherEncoding(t *testing.T) {
 			t.Fatalf("%s: persist %t, effects %t; want the revision to go on with its intent", name, d.Persist, d.Effects)
 		}
 		r.Status.Components = []loopruntimev1.ComponentStatus{{Name: "web", Role: "server-direct", Epoch: 1, Revision: 3, Generation: 1, State: loopruntimev1.ComponentReady, Reason: "Ready"}}
-		Certify(r, &r.Status, []string{"web"})
+		Certify(r, &r.Status, []string{"web"}, "")
 		if c := condition(r.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionTrue {
 			t.Fatalf("%s: Ready %+v, want True", name, c)
 		}

@@ -41,6 +41,10 @@ CONSTANTS
   GPreserveBoth, GRequery, GRestoreWorker, GRestore,
   GRequeryOutcome, \* the cell learns its candidate's end from the operation's terminal, not from ACTIVE
   GAbandonAfterRestore, \* the candidate is dropped only once the confirmed content is back
+  GCertifyDeferred,     \* the certification refuses a candidate whose deferred objects another owner holds
+  GReportHeld,          \* the release's status says why such a candidate is not Ready (DeferredWriteRefused)
+  GConfirmRefused,      \* the cell's confirmation write is refused while such an object is held (ErrConfirmRefused)
+  GRecheckDeferred,     \* each certification runs the dry run again, a recertification of a revision too
   GConfirmDeferred, \* the confirmation writes the candidate's values on a worker root it reuses
   GScaleAdmit,   \* the admission refuses an autoscaler's /scale write off the paused count
   GAttemptRV,    \* environment: the API server stores a write only on the resourceVersion
@@ -88,6 +92,11 @@ On(m) == m \in Mechanisms
 \* "worker"     the candidate's worker can fail
 \* "deadline"   the core ends an operation in flight without activating it (its
 \*              progress deadline, or a cancellation)
+\* "held"       another owner holds an object the candidate defers on the worker root
+\*              it shares with the confirmed revision, from before the certification,
+\*              and lets it go at some point or never
+\* "heldlate"   with "held": another owner can also take it while the candidate is in
+\*              flight, after its certification too
 \* "handoff"    a patch takes three requests through the barrier: a rename of
 \*              the operator's entry in managedFields to the attempt's, the
 \*              apply under the attempt's manager, and a rename back; each is a
@@ -121,7 +130,8 @@ UpdateKinds == {"update", "rename", "back"}
 
 VARIABLES
   auth,      \* the administrative record: gen, applied (generation allowed to write), ver, phase
-  core,      \* core API: desired, delivered, req (certification request), cert, active, answer, terminal, deleting
+  core,      \* core API: desired, delivered, req (certification request), cert, active, answer, terminal, deleting,
+             \* held (the release's status reports the candidate's deferred write refused)
   dec,       \* cell decision: confirmed, candidate, phase, known (answer the cell knows)
   plan,      \* per leader: a retirement decided on a read of the record
   st,        \* per unit: lifecycle state
@@ -313,7 +323,7 @@ Init ==
              cert |-> [req |-> 0, rev |-> 0, gen |-> 0, w |-> 0, on |-> FALSE],
              active |-> 1, answer |-> "none",
              terminal |-> [r \in Revs |-> IF r = 1 THEN "active" ELSE "none"],
-             deleting |-> FALSE]
+             deleting |-> FALSE, held |-> FALSE]
   /\ dec = [confirmed |-> 1, candidate |-> 0, phase |-> "idle", known |-> "none", ab |-> 0]
   /\ plan = [l \in Leaders |-> [ver |-> 0, u |-> NoUnit]]
   /\ st = [u \in Units |-> IF u[1] = 1 THEN "Retained" ELSE "none"]
@@ -345,7 +355,8 @@ Init ==
   /\ wk = [active |-> <<1, "wrk">>, bad |-> {}, failed |-> {},
           vals |-> [u \in Units |-> IF u = <<1, "wrk">> THEN 1 ELSE 0]]
   /\ fl = [foreign |-> ~GExclusiveNamespace, foreignHit |-> FALSE, leaked |-> FALSE,
-           stale |-> FALSE, ack |-> FALSE, reserve |-> TRUE, tomb |-> FALSE, renewed |-> {}, held |-> {}, fails |-> 0]
+           stale |-> FALSE, ack |-> FALSE, reserve |-> TRUE, tomb |-> FALSE, renewed |-> {}, held |-> {}, fails |-> 0,
+           dconf |-> FALSE, dlate |-> FALSE, dseen |-> FALSE]
   /\ mon = 0
 
 -----------------------------------------------------------------------------
@@ -383,16 +394,26 @@ CandidateServes ==
   /\ \A x \in Routers : Eff(rt[x]) = {SrvOf(dec.candidate)}
   /\ wk.active = WrkOf(dec.candidate) /\ Healthy(WrkOf(dec.candidate))
 
+\* The dry run of the deferred objects passes (Applier.DeferredRefusal). Without
+\* GRecheckDeferred, a revision the core already holds a certification of, and whose
+\* status reports nothing, is certified again without it.
+DeferredClear ==
+  \/ ~fl.dconf
+  \/ ~GRecheckDeferred /\ core.cert.on /\ core.cert.rev = dec.candidate /\ ~core.held
+
 Certify ==
   /\ ~On("status")
   /\ Open /\ dec.phase = "promoting" /\ CandidateServes
+  /\ GCertifyDeferred => DeferredClear
   /\ core.req.valid /\ dec.known # "confirmed"
   /\ GActivationIntent => core.req.rev = dec.candidate
   /\ core.cert.req # core.req.id
   /\ core' = [core EXCEPT !.cert = [req |-> core.req.id, rev |-> dec.candidate, gen |-> cn.gen, w |-> cn.w, on |-> TRUE],
-                          !.answer = "none"]
+                          !.answer = "none", !.held = FALSE]
   /\ dec' = [dec EXCEPT !.known = "none"]
-  /\ UNCHANGED <<auth, plan, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  \* A new certification is decided here: an object held from now on is held after it.
+  /\ fl' = [fl EXCEPT !.dlate = FALSE]
+  /\ UNCHANGED <<auth, plan, unitVars, cn, trafVars, scaleVars, barVars, secret, ns, wk>>
   /\ Mon
 
 \* Activation transaction of the core: the request is current, the evidence
@@ -596,12 +617,15 @@ CertifySend ==
   /\ core.req.valid /\ dec.known # "confirmed"
   /\ GActivationIntent => core.req.rev = dec.candidate
   /\ core.cert.req # core.req.id
+  /\ GCertifyDeferred => DeferredClear
   /\ ~Pending("status", <<dec.candidate, "srv">>)
   /\ \E a \in FreeSlot :
        att' = [att EXCEPT ![a] = [NoAtt EXCEPT !.st = "sent", !.kind = "status", !.u = <<dec.candidate, "srv">>,
                                                !.rv = core.req.id, !.nrv = cn.gen, !.gen = auth.gen,
                                                !.phaseRead = auth.phase]]
-  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  \* A new certification is decided here: an object held from now on is held after it.
+  /\ fl' = [fl EXCEPT !.dlate = FALSE]
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, secret, ns, wk>>
   /\ Mon
 
 \* The API server stores the status write; a late one is a stale mutation.
@@ -609,7 +633,7 @@ StoreStatus(a) ==
   /\ Running(a) /\ att[a].kind = "status"
   /\ att' = [att EXCEPT ![a].st = "stored"]
   /\ core' = [core EXCEPT !.cert = [req |-> att[a].rv, rev |-> att[a].u[1], gen |-> att[a].nrv, w |-> 0, on |-> TRUE],
-                          !.answer = "none"]
+                          !.answer = "none", !.held = FALSE]
   /\ dec' = [dec EXCEPT !.known = "none"]
   /\ LateStore(a)
   /\ UNCHANGED <<auth, pend, rsv, plan, unitVars, cn, trafVars, scaleVars, secret, ns, wk>>
@@ -941,12 +965,20 @@ Prepare ==
                                                 ELSE sc[u]]
                  /\ UNCHANGED att
        /\ urv' = [u \in Units |-> IF st[u] = "none" /\ u \in {s["srv"], s["wrk"]} THEN 1 ELSE urv[u]]
+       \* An object the candidate defers on the worker root it shares with the confirmed
+       \* revision may already be held by another owner (dconf). The cell defers objects
+       \* only on a root the confirmed revision has (sharedRoots): a fresh root, or one
+       \* reused from an abandoned candidate, defers nothing.
+       /\ \E c \in (IF On("held") /\ s["wrk"] = WrkOf(dec.confirmed) THEN BOOLEAN ELSE {FALSE}) :
+            fl' = [fl EXCEPT !.dconf = c, !.dlate = FALSE, !.dseen = c]
        \* A fresh worker root runs the candidate's values from its first object; one
        \* the candidate reuses keeps the confirmed revision's until the confirmation.
        /\ wk' = [wk EXCEPT !.bad = IF Feasible THEN @ ELSE @ \cup {s["wrk"]},
                            !.vals = IF fresh("wrk") THEN [@ EXCEPT ![s["wrk"]] = d] ELSE @]
   /\ auth' = [auth EXCEPT !.ver = @ + 1]
-  /\ UNCHANGED <<core, plan, retired, cn, trafVars, pz, pend, rsv, secret, ns, fl>>
+  \* A new candidate's status says nothing yet about its deferred objects.
+  /\ core' = [core EXCEPT !.held = FALSE]
+  /\ UNCHANGED <<plan, retired, cn, trafVars, pz, pend, rsv, secret, ns>>
   /\ Mon
 
 RootReady(u) ==
@@ -1342,11 +1374,46 @@ RollForward ==
 CommitActivation ==
   /\ Open /\ dec.phase = "promoting" /\ dec.known = "confirmed"
   /\ cn.stable = SrvOf(dec.candidate) /\ wk.active = WrkOf(dec.candidate)
+  \* A deferred object another owner holds refuses the write (ErrConfirmRefused): the
+  \* candidate stalls until the owner lets it go, never abandoned once activated.
+  /\ GConfirmRefused => ~fl.dconf
   /\ dec' = [confirmed |-> dec.candidate, candidate |-> 0, phase |-> "idle", known |-> "none", ab |-> 0]
   /\ cn' = [cn EXCEPT !.phase = "idle", !.from = NoUnit, !.to = NoUnit]
   /\ wk' = IF GConfirmDeferred THEN [wk EXCEPT !.vals[WrkOf(dec.candidate)] = dec.candidate] ELSE wk
   /\ auth' = [auth EXCEPT !.ver = @ + 1]
   /\ UNCHANGED <<core, plan, unitVars, trafVars, scaleVars, barVars, secret, ns, fl>>
+  /\ Mon
+
+\* The certification pass finds the deferred write refused (Applier.DeferredRefusal) and
+\* writes Ready False with reason DeferredWriteRefused: the core sees why the candidate
+\* is not certified. Each pass writes it again while the refusal lasts. It is a status
+\* write like CertifySend's, so it waits for the one in flight (~Pending).
+ReportHeld ==
+  /\ GReportHeld
+  /\ Open /\ dec.phase = "promoting" /\ CandidateServes /\ fl.dconf /\ ~core.held
+  /\ ~Pending("status", <<dec.candidate, "srv">>)
+  /\ core' = [core EXCEPT !.held = TRUE]
+  /\ UNCHANGED <<auth, decVars, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* Another owner takes an object the candidate defers on the root it shares with the
+\* confirmed revision while the candidate is in flight, perhaps after its certification was
+\* decided (dlate: stored, or a status write that certifies it still in flight): the race
+\* the certification cannot see. Once per candidate.
+DeferredConflictAppears ==
+  /\ On("held") /\ On("heldlate") /\ Open /\ dec.candidate # 0 /\ dec.phase \in {"preparing", "promoting"}
+  /\ WrkOf(dec.candidate) = WrkOf(dec.confirmed) /\ ~fl.dconf /\ ~fl.dseen
+  /\ fl' = [fl EXCEPT !.dconf = TRUE, !.dseen = TRUE,
+                       !.dlate = \/ core.cert.on /\ core.cert.rev = dec.candidate
+                                 \/ Pending("status", <<dec.candidate, "srv">>)]
+  /\ UNCHANGED <<auth, core, plan, decVars, unitVars, cn, trafVars, scaleVars, barVars, secret, ns, wk>>
+  /\ Mon
+
+\* The other owner lets go of the object the candidate defers.
+ReleaseDeferredConflict ==
+  /\ fl.dconf
+  /\ fl' = [fl EXCEPT !.dconf = FALSE]
+  /\ UNCHANGED <<auth, core, plan, decVars, unitVars, cn, trafVars, scaleVars, barVars, secret, ns, wk>>
   /\ Mon
 
 \* A candidate superseded by a newer intent before certification is abandoned.
@@ -1837,6 +1904,7 @@ Acknowledge ==
 
 Next ==
   \/ AgentAdvance \/ Deliver \/ IssueRequest \/ Certify \/ CertifySend \/ ApiConfirm \/ ApiReject \/ ApiFail
+  \/ ReleaseDeferredConflict \/ ReportHeld \/ DeferredConflictAppears
   \/ RecordCompensation \/ CoreDelete \/ InvalidateRequest
   \/ \E a \in Attempts : Admit(a) \/ Deny(a) \/ Timeout(a) \/ Crash(a) \/ StoreUnit(a)
                          \/ StoreUpdate(a) \/ StoreWeighted(a) \/ StoreSecret(a) \/ Refuse(a)
@@ -1902,7 +1970,7 @@ TypeOK ==
   /\ inflight \subseteq Routers \X Units \X {"svc", "icpt"}
   /\ \A d \in Units : secret[d] \in UnitsOrNone
   /\ wk.active \in Units /\ \A u \in Units : wk.vals[u] \in 0..NRev
-  /\ fl.held \subseteq Units \X {1, 2} /\ fl.fails \in 0..MaxOpFailures
+  /\ fl.held \subseteq Units \X {1, 2} /\ fl.fails \in 0..MaxOpFailures /\ fl.dconf \in BOOLEAN /\ fl.dlate \in BOOLEAN /\ fl.dseen \in BOOLEAN /\ core.held \in BOOLEAN
 
 NoForeignMutation == ~fl.foreignHit
 NoResurrection == ~fl.leaked
@@ -1981,6 +2049,38 @@ CompensationRestoresContent ==
     /\ cn.stable = SrvOf(dec.confirmed) /\ wk.active = WrkOf(dec.confirmed)
     /\ \A u \in SnapUnits(dec.confirmed) : st[u] = "Retained"
 
+\* A candidate the core certified can be confirmed: no object it defers is held by
+\* another owner (Applier.DeferredRefusal, Certify), unless the owner took it after the
+\* certification (dlate): then Confirm stalls on it (NoConfirmWhileHeld).
+\* While another owner holds an object the candidate defers, and held it before the
+\* certification, the core does not activate the candidate and the cell does not learn
+\* it confirmed.
+HeldIsNeverConfirmed ==
+  (dec.candidate # 0 /\ fl.dconf /\ ~fl.dlate) =>
+    /\ core.active # dec.candidate
+    /\ dec.known # "confirmed"
+
+\* Whenever the object was taken, the cell never confirms the candidate, nor writes its
+\* values on the root it reuses, while the object is held: the confirmation stalls.
+NoConfirmWhileHeld ==
+  [][(dec.candidate # 0 /\ dec'.candidate = 0 /\ dec'.confirmed = dec.candidate) => ~fl.dconf]_vars
+
+\* Once reported, the refusal stays in the status while it lasts and the candidate is
+\* still promoting: it is not dropped in silence.
+HeldStaysReported ==
+  [][(core.held /\ ~core'.held) => (~fl.dconf' \/ dec'.phase # "promoting" \/ dec'.candidate # dec.candidate)]_vars
+
+\* A refusal that lasts is reported: a promoting candidate whose deferred object another
+\* owner holds ends with its status saying so, unless the owner lets go first or the
+\* candidate ends.
+HeldIsReported ==
+  (Open /\ dec.phase = "promoting" /\ CandidateServes /\ fl.dconf)
+    ~> (core.held \/ ~fl.dconf \/ dec.phase # "promoting")
+
+CertifiedIsConfirmable ==
+  (Open /\ dec.phase = "promoting" /\ dec.candidate # 0 /\ core.cert.on /\ core.cert.rev = dec.candidate /\ ~fl.dlate)
+    => ~fl.dconf
+
 \* At rest, the confirmed revision's worker root runs that revision's values.
 ConfirmedServesItsOwn ==
   (Open /\ dec.phase = "idle" /\ dec.candidate = 0 /\ dec.confirmed # 0) =>
@@ -2036,7 +2136,7 @@ Fairness ==
   /\ WF_vars(Close) /\ WF_vars(Drain) /\ WF_vars(DeleteAppNs) /\ WF_vars(ListApp(AppObjects))
   /\ WF_vars(DeleteListed) /\ WF_vars(FinalizeApp) /\ WF_vars(DeleteExecNs)
   /\ WF_vars(VerifyAbsence) /\ WF_vars(MarkDeleted) /\ WF_vars(Acknowledge) /\ WF_vars(GenReady)
-  /\ WF_vars(Deliver) /\ WF_vars(IssueRequest) /\ WF_vars(Certify) /\ WF_vars(CertifySend) /\ WF_vars(ApiConfirm \/ ApiReject)
+  /\ WF_vars(Deliver) /\ WF_vars(IssueRequest) /\ WF_vars(Certify) /\ WF_vars(CertifySend) /\ WF_vars(ApiConfirm \/ ApiReject) /\ WF_vars(ReportHeld)
   \* The progress deadline of an operation whose cell compensated runs out: the
   \* cell serves the confirmed revision and reports no progress of the candidate.
   /\ WF_vars(ApiFail /\ dec.phase = "compensated")
@@ -2052,6 +2152,13 @@ Fairness ==
   /\ \A l \in Leaders : WF_vars(\E u \in Units : PlanRetire(l, u)) /\ WF_vars(CommitRetire(l))
 
 FairSpec == Spec /\ Fairness
+
+\* The same, with an owner that lets go of the object it holds at some point.
+FairSpecReleased == FairSpec /\ WF_vars(ReleaseDeferredConflict)
+
+\* The same, with a core that ends an operation in flight at some point (its progress
+\* deadline), and an owner that may never let go.
+FairSpecDeadline == FairSpec /\ WF_vars(ApiFail)
 
 ServesRev(r) ==
   /\ cn.stable = SrvOf(r) /\ cn.w = 0 /\ wk.active = WrkOf(r)

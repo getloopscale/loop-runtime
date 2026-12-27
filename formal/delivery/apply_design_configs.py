@@ -13,21 +13,31 @@ GSingleChain GChainTarget GCanonicalChain GScaleOrder GPauseDrain
 GResumeExact GAnalysisCurrent GPublishBeforeAdvance GInvalidateOnLoss GSingleWeightWriter GIndependentPause
 GQueuePause GStableRoute GBackendReady GDrainInflight GDrainInstalled GAdmitLiveOwner GFreshIdentity
 GAnalysisBarrier GRecoverInitial GResultBound GCreatePaused GProtectClosure
-GProtectedCheck GDecisionVersion GScaleObserved GPreserveBoth GRequery GRestoreWorker GRestore GRequeryOutcome GAbandonAfterRestore GConfirmDeferred
+GProtectedCheck GDecisionVersion GScaleObserved GPreserveBoth GRequery GRestoreWorker GRestore GRequeryOutcome GAbandonAfterRestore GConfirmDeferred GCertifyDeferred GReportHeld GConfirmRefused GRecheckDeferred
 GScaleAdmit GAttemptRV GDeleteAdmit GDeleteCollection GLastFinalizer GScaleBounds GNoWriterExemption
 GRenameBack GRecoverHeld
 GRouteAfterTable GMinAfterRoute GDropAfterRoute GNoHttpScaledObject GWakeFirst GFenceFresh GStatusFenced
 GAdmissionAnswer GAdmissionShape GTombstone""".split()
 SAFETY = """TypeOK NoForeignMutation NoResurrection NoStaleMutation NoFalseDeletion RetirementIsMonotonic
 NoLiveChildDeleted SingleScaleChain InterceptorRoutesItsHosts ScaleCapacity ScaleTransitionSafe StablePathAvailable NoTrafficCut
-WeightsFollowCertification CompensationRestoresContent ActiveContentKept KnownIsTheTerminal NoAbandonedActivation ConfirmedServesItsOwn""".split()
-ACTION = "NoLateEffect NoLateDependent ExactSafeStepRecovery NoAdvanceBeforeRecert CertifiedIsCurrent PauseKept PauseRequestKept PauseAfterPromotion ActivationSound".split()
+WeightsFollowCertification CompensationRestoresContent ActiveContentKept KnownIsTheTerminal NoAbandonedActivation ConfirmedServesItsOwn CertifiedIsConfirmable HeldIsNeverConfirmed""".split()
+ACTION = "NoLateEffect NoLateDependent ExactSafeStepRecovery NoAdvanceBeforeRecert CertifiedIsCurrent PauseKept PauseRequestKept PauseAfterPromotion ActivationSound HeldStaysReported NoConfirmWhileHeld".split()
 
 SCEN = {
  # name: (mechanisms, NRev, NSteps, MaxLosses, NAttempts, Feasible, AssumeEvidence)
- 'activation':        (["revisions", "promote"], 3, 1, 0, 1, True, True),
- 'activation-deep':   (["revisions", "promote", "worker", "canary", "loss", "deadline"], 3, 1, 1, 1, True, True),
+ 'activation':        (["revisions", "promote", "held", "heldlate"], 3, 1, 0, 1, True, True),
+ 'activation-deep':   (["revisions", "promote", "worker", "canary", "loss", "deadline", "held", "heldlate"], 3, 1, 1, 1, True, True),
  'compensation':      (["revisions", "promote", "worker", "deadline"], 2, 1, 0, 1, True, True),
+ # A held object is deferred only on the worker root the candidate shares with the confirmed
+ # revision: revision 3 shares revision 2's, so the held scenarios take three revisions.
+ # The three held scenarios below take 3 to 6 million distinct states and 5 to 7 minutes on
+ # 5 workers, too close to the 10 minutes of a quick configuration in CI: they run deep. The
+ # quick profile keeps the held object in activation and progress-held.
+ 'compensation-held-deep': (["revisions", "promote", "worker", "deadline", "held", "heldlate"], 3, 1, 0, 1, True, True),
+ # The certification as a status write through the barrier, with a held object.
+ 'status-held-deep':  (["revisions", "promote", "leaders", "status", "held", "heldlate"], 3, 1, 0, 1, True, True),
+ # Revisions 3 and 4 both share revision 2's worker root: a held candidate is superseded.
+ 'held-supersede-deep': (["revisions", "promote", "held", "heldlate"], 4, 1, 0, 1, True, True),
  'compensation-deep': (["revisions", "promote", "worker", "leaders", "deadline"], 3, 1, 0, 1, True, True),
  'traffic':           (["revisions", "promote", "traffic", "routers"], 2, 1, 0, 1, True, True),
  'traffic-deep':      (["revisions", "promote", "traffic", "routers"], 3, 1, 0, 1, True, True),
@@ -61,6 +71,10 @@ SCEN = {
  # leaves a compensated cell waiting on an operation nothing ends.
  'progress-nodeadline': (["promote", "worker"], 2, 1, 0, 1, True, True),
  'progress-clean':    (["revisions", "promote"], 3, 1, 0, 1, True, True),
+ # The same with an owner that holds an object the candidate defers on a root it reuses:
+ # revision 3 reuses revision 2's worker root, so it takes three revisions.
+ 'progress-held':     (["revisions", "promote", "held", "heldlate"], 3, 1, 0, 1, True, True),
+ 'progress-held-deadline': (["revisions", "promote", "held", "deadline"], 3, 1, 0, 1, True, True),
  'scale-two':         (["scale"], 2, 1, 0, 1, True, True),
  'progress-deletion': (["b9", "deletion"], 2, 1, 0, 1, True, True),
  'progress-canary':   (["promote", "canary", "loss", "analysis"], 2, 2, 2, 1, True, True),
@@ -181,6 +195,12 @@ MUTANTS = [
  ('GRestoreWorker', 'compensation', 'inv', 'CompensationRestoresContent', 'compensation leaves the candidate worker'),
  ('GAbandonAfterRestore', 'compensation', 'inv', 'CompensationRestoresContent', 'candidate abandoned before the restore'),
  ('GConfirmDeferred', 'activation', 'inv', 'ConfirmedServesItsOwn', 'confirmation before the deferred write'),
+ ('GCertifyDeferred', 'activation', 'inv', 'CertifiedIsConfirmable', 'certification ignores a deferred conflict'),
+ ('GCertifyDeferred', 'activation', 'inv', 'HeldIsNeverConfirmed', 'certification ignores a deferred conflict', 'held'),
+ ('GCertifyDeferred', 'status-held-deep', 'inv', 'HeldIsNeverConfirmed', 'the status write certifies over a deferred conflict', 'status'),
+ ('GCertifyDeferred', 'activation', 'prop', 'HeldStaysReported', 'the certification clears a reported deferred conflict', 'stays'),
+ ('GRecheckDeferred', 'activation', 'inv', 'HeldIsNeverConfirmed', 'a recertification skips the dry run'),
+ ('GConfirmRefused', 'activation', 'prop', 'NoConfirmWhileHeld', 'the confirmation goes over an object taken after the certification'),
  ('GStatusFenced', 'status', 'inv', 'NoStaleMutation', 'the status write passes the fence without staying pending'),
 ]
 WITNESSES = {1: 'barrier', 2: 'barrier', 3: 'issuance-deletion', 4: 'activation', 5: 'leaders', 6: 'scale',
@@ -206,6 +226,18 @@ def emit_all():
             expect='invariant:WitnessUnreached')
     cfg('progress-converge', 'progress-clean', spec='FairSpec', props=['Converges', 'RetirementCompletes'],
         comment='Executable intent without failures: converges for good and unprotected roots are retired.')
+    cfg('progress-held-reported', 'progress-held', spec='FairSpec', props=['HeldIsReported'],
+        comment='An owner holds an object the candidate defers and may never let go: the status says so.')
+    cfg('progress-held-unreported', 'progress-held', spec='FairSpec', off=('GReportHeld',), props=['HeldIsReported'],
+        expect='property:HeldIsReported',
+        comment='Negative control: without the report the refusal stays in silence.')
+    cfg('progress-held-converge', 'progress-held', spec='FairSpecReleased', props=['Converges', 'RetirementCompletes', 'Resolves'],
+        comment='An owner that lets go at some point: the candidate converges once it does.')
+    cfg('progress-held-converge-never-released', 'progress-held', spec='FairSpec', props=['Converges'],
+        expect='property:Converges',
+        comment='Negative control: an owner that never lets go keeps the candidate from converging, so the held case is exercised.')
+    cfg('progress-held-deadline', 'progress-held-deadline', spec='FairSpecDeadline', props=['Resolves'],
+        comment='An owner that may never let go of an object taken before the certification: the core ends the operation and the cell compensates.')
     cfg('progress-resolve', 'progress', spec='FairSpec', props=['Resolves', 'RetirementCompletes'],
         comment='A transient failure: the intent ends active or compensated, serving its content.')
     cfg('progress-resolve-without-deadline', 'progress-nodeadline', spec='FairSpec', props=['Resolves'],

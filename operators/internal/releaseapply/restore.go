@@ -247,24 +247,77 @@ func (a *Applier) Abandon(ctx context.Context, release *loopruntimev1.Environmen
 // revision, or the candidate's own objects before its confirmation. An object that does not
 // go ends it with the stall a pass would take.
 func (a *Applier) writeShared(ctx context.Context, release *loopruntimev1.EnvironmentRelease, rec roots.Record, revision int64) (passEnd, error) {
-	env, ns := Environment(release), release.Namespace
-	shared := sharedRoots(rec)
-	if len(shared) == 0 {
+	env := Environment(release)
+	if len(sharedRoots(rec)) == 0 {
 		return passEnd{}, nil
-	}
-	raw, err := a.snapshotCopy(ctx, ns, env, revision)
-	if err != nil {
-		return passEnd{}, err
-	}
-	snap, err := parseStoredSnapshot(raw)
-	if err != nil {
-		return passEnd{}, err
 	}
 	w := a.writer(env)
 	if open, err := w.ResolvePending(ctx); err != nil {
 		return passEnd{}, err
 	} else if len(open) > 0 {
 		return passEnd{}, fmt.Errorf("%w: %d attempts of %s have no evidence of their end yet", barrier.ErrAttemptPending, len(open), env)
+	}
+	written, owners, scaled, err := a.sharedObjects(ctx, release, rec, revision)
+	if err != nil {
+		return passEnd{}, err
+	}
+	// The instance these roots run serves now: an object refused halfway would leave the root
+	// part written, such as a Deployment at zero replicas without the ScaledObject that wakes
+	// it. So nothing is written unless a dry run of every object goes. A conflict that shows
+	// up between the dry run and the write still ends it halfway, and the next call writes
+	// the root whole.
+	if end, err := a.dryRunObjects(ctx, release, scaled, written, owners); err != nil || end.stall != "" {
+		return end, err
+	}
+	end, _, err := a.applyObjects(ctx, w, release, scaled, written, owners)
+	if err != nil {
+		return passEnd{}, err
+	}
+	if end.requeue > 0 {
+		return passEnd{}, fmt.Errorf("%w: a write of revision %d's shared roots waits for an attempt to end", barrier.ErrAttemptPending, revision)
+	}
+	return end, nil
+}
+
+// DeferredRefusal is why the objects the spec's revision, the record's candidate, would
+// write on the roots it shares with the confirmed revision cannot be written now, by a dry
+// run of each from the revision's own copy, or "" when they all go or there are none. The
+// certification takes it (Certify): a revision the API activated is never given up, so its
+// confirmation must not be refused for an object the cell could have seen it cannot write
+// (ApplyDesign.tla GCertifyDeferred). It writes nothing.
+func (a *Applier) DeferredRefusal(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (string, error) {
+	revision := release.Spec.Revision
+	rec, err := a.Roots.Get(ctx, Environment(release))
+	if err != nil {
+		return "", err
+	}
+	if rec.Candidate != revision || rec.Confirmed == 0 || len(sharedRoots(rec)) == 0 {
+		return "", nil
+	}
+	objects, owners, scaled, err := a.sharedObjects(ctx, release, rec, revision)
+	if err != nil {
+		return "", fmt.Errorf("the objects revision %d writes on its shared roots: %w", revision, err)
+	}
+	end, err := a.dryRunObjects(ctx, release, scaled, objects, owners)
+	if err != nil || end.stall == "" {
+		return "", err
+	}
+	return fmt.Sprintf("%s: %v", end.stall, end.cause), nil
+}
+
+// sharedObjects are the objects of revision's copy on the roots the record's candidate and
+// confirmed revisions share, placed and rewritten as applyObjects writes them, with the live
+// root each hangs from.
+func (a *Applier) sharedObjects(ctx context.Context, release *loopruntimev1.EnvironmentRelease, rec roots.Record, revision int64) ([]celldelivery.SnapshotObject, map[string]*loopruntimev1.OwnershipRoot, map[string]string, error) {
+	env, ns := Environment(release), release.Namespace
+	shared := sharedRoots(rec)
+	raw, err := a.snapshotCopy(ctx, ns, env, revision)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	snap, err := parseStoredSnapshot(raw)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	names := rec.Snapshots[revision]
 	owners := map[string]*loopruntimev1.OwnershipRoot{}
@@ -274,17 +327,17 @@ func (a *Applier) writeShared(ctx context.Context, release *loopruntimev1.Enviro
 		}
 		root, err := a.liveRoot(ctx, ns, rec, names[r.Name])
 		if err != nil {
-			return passEnd{}, err
+			return nil, nil, nil, err
 		}
 		owners[r.Name] = root
 	}
 	placement, _, err := a.placement(ctx, env, ns, snap, names)
 	if err != nil {
-		return passEnd{}, err
+		return nil, nil, nil, err
 	}
 	objects, err := celldelivery.Rewrite(snap, placement)
 	if err != nil {
-		return passEnd{}, err
+		return nil, nil, nil, err
 	}
 	var written []celldelivery.SnapshotObject
 	for _, o := range objects {
@@ -292,23 +345,9 @@ func (a *Applier) writeShared(ctx context.Context, release *loopruntimev1.Enviro
 			written = append(written, o)
 		}
 	}
-	// The instance these roots run serves now: an object refused halfway would leave the root
-	// part written, such as a Deployment at zero replicas without the ScaledObject that wakes
-	// it. So nothing is written unless a dry run of every object goes. A conflict that shows
-	// up between the dry run and the write still ends it halfway, and the next call writes
-	// the root whole.
+	// The Deployment each ScaledObject scales, by the instance names of the cell.
 	scaled := celldelivery.Snapshot{Roots: snap.Roots, Objects: objects}.ScaledDeployments()
-	if end, err := a.dryRunObjects(ctx, release, scaled, written, owners); err != nil || end.stall != "" {
-		return end, err
-	}
-	end, _, err := a.applyObjects(ctx, w, release, scaled, workloadsFirst(snap, written), owners)
-	if err != nil {
-		return passEnd{}, err
-	}
-	if end.requeue > 0 {
-		return passEnd{}, fmt.Errorf("%w: a write of revision %d's shared roots waits for an attempt to end", barrier.ErrAttemptPending, revision)
-	}
-	return end, nil
+	return workloadsFirst(snap, written), owners, scaled, nil
 }
 
 // dryRunObjects is what applyObjects would end with, short of a wait, by a server-side dry

@@ -400,7 +400,17 @@ func (a *Applier) certify(ctx context.Context, release *loopruntimev1.Environmen
 		}
 		st.Components = append(st.Components, componentStatus(c, res, *intent))
 	}
-	Certify(release, &st, declared)
+	// The objects the revision defers on a root it shares with the confirmed revision are
+	// checked on every pass: another owner can take one between two certifications of the
+	// same revision. A check that cannot run certifies nothing, and is not returned, for the
+	// same reason as a health that cannot be read.
+	deferred, err := a.DeferredRefusal(ctx, release)
+	if err != nil {
+		log.FromContext(ctx).Error(err, "the deferred objects of the revision cannot be checked",
+			"release", release.Namespace+"/"+release.Name)
+		deferred = fmt.Sprintf("its deferred objects cannot be checked: %v", err)
+	}
+	Certify(release, &st, declared, deferred)
 	if !equality.Semantic.DeepEqual(st, release.Status) {
 		if err := a.RecordStatus(ctx, release, st); err != nil {
 			return reconcile.Result{}, err

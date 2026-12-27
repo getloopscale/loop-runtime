@@ -248,6 +248,18 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "\t\t\terr = a.Confirm(ctx, release, candidate)", To: "\t\t\tif err = a.Confirm(ctx, release, candidate); errors.Is(err, ErrConfirmRefused) {\n\t\t\t\terr = a.Abandon(ctx, release, candidate)\n\t\t\t}"}},
 		CaughtBy: []string{"TestARefusedSettlementIsRetriedAndNeverGivesUpTheCandidate"},
 		Cause:    "want the step ended with"},
+	{Name: "certification-ignores-deferred-conflict", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "\tif deferred != \"\" {", To: "\tif false {"}},
+		CaughtBy: []string{"TestARevisionWhoseDeferredObjectsCannotBeWrittenIsNotCertified"},
+		Cause:    "want False, DeferredWriteRefused"},
+	{Name: "a component not ready hides the deferred refusal", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "\tif deferred != \"\" {\n\t\treturn metav1.ConditionFalse, ReasonDeferredWriteRefused", To: "\tif deferred != \"\" && len(st.Components) == len(declared) && st.Components[0].State == loopruntimev1.ComponentReady {\n\t\treturn metav1.ConditionFalse, ReasonDeferredWriteRefused"}},
+		CaughtBy: []string{"TestADeferredRefusalOutranksAComponentNotReady"},
+		Cause:    "Ready with a component progressing and the deferred objects refused"},
+	{Name: "the certification's dry run sees no conflict", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tend, err := a.dryRunObjects(ctx, release, scaled, objects, owners)\n\tif err != nil || end.stall == \"\" {", To: "\t_, _, _ = scaled, objects, owners\n\tend, err := passEnd{}, error(nil)\n\tif err != nil || end.stall == \"\" {"}},
+		CaughtBy: []string{"TestTheCertificationSeesADeferredObjectAnotherOwnerHolds"},
+		Cause:    "the refusal over another owner's PodDisruptionBudget"},
 	{Name: "the shared roots are written before their dry run", Edits: []mutationtest.Edit{
 		{File: "restore.go", From: "\tif end, err := a.dryRunObjects(ctx, release, scaled, written, owners); err != nil || end.stall != \"\" {", To: "\tif end, err := (passEnd{}), error(nil); err != nil || end.stall != \"\" {"}},
 		CaughtBy: []string{"TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused"},

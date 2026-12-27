@@ -1,6 +1,9 @@
 quick apply-design-activation-safety pass
 deep apply-design-activation-deep-safety pass
 quick apply-design-compensation-safety pass
+deep apply-design-compensation-held-deep-safety pass
+deep apply-design-status-held-deep-safety pass
+deep apply-design-held-supersede-deep-safety pass
 deep apply-design-compensation-deep-safety pass
 quick apply-design-traffic-safety pass
 deep apply-design-traffic-deep-safety pass
@@ -88,6 +91,12 @@ quick apply-design-mutant-requeryoutcome invariant:NoAbandonedActivation
 quick apply-design-mutant-restoreworker invariant:CompensationRestoresContent
 quick apply-design-mutant-abandonafterrestore invariant:CompensationRestoresContent
 quick apply-design-mutant-confirmdeferred invariant:ConfirmedServesItsOwn
+quick apply-design-mutant-certifydeferred invariant:CertifiedIsConfirmable
+quick apply-design-mutant-certifydeferred-held invariant:HeldIsNeverConfirmed
+deep apply-design-mutant-certifydeferred-status invariant:HeldIsNeverConfirmed
+quick apply-design-mutant-certifydeferred-stays property:HeldStaysReported
+quick apply-design-mutant-recheckdeferred invariant:HeldIsNeverConfirmed
+quick apply-design-mutant-confirmrefused property:NoConfirmWhileHeld
 quick apply-design-mutant-statusfenced invariant:NoStaleMutation
 quick apply-design-witness-1 invariant:WitnessUnreached
 quick apply-design-witness-2 invariant:WitnessUnreached
@@ -100,6 +109,11 @@ quick apply-design-witness-8 invariant:WitnessUnreached
 quick apply-design-witness-9 invariant:WitnessUnreached
 quick apply-design-witness-10 invariant:WitnessUnreached
 quick apply-design-progress-converge pass
+quick apply-design-progress-held-reported pass
+quick apply-design-progress-held-unreported property:HeldIsReported
+quick apply-design-progress-held-converge pass
+quick apply-design-progress-held-converge-never-released property:Converges
+quick apply-design-progress-held-deadline pass
 quick apply-design-progress-resolve pass
 quick apply-design-progress-resolve-without-deadline property:Resolves
 quick apply-design-progress-compensate pass
