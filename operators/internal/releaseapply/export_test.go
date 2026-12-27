@@ -4,6 +4,7 @@
 package releaseapply
 
 import (
+	"github.com/getloopscale/loop-runtime/operators/internal/health"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 )
@@ -27,3 +28,12 @@ func (r *Reconciler) SetupWithOptions(mgr ctrl.Manager, opts controller.Options)
 
 // NextStep is the requeue of a step after its own status write.
 const NextStep = nextStep
+
+// RuleOf is the rule the applier certifies a component of role with, or nil.
+func (a *Applier) RuleOf(role health.Role) ComponentRule { return a.rule(role) }
+
+// HealthRetry and HealthRecheck are how soon the effects read the health again.
+const (
+	HealthRetry   = healthRetry
+	HealthRecheck = healthRecheck
+)

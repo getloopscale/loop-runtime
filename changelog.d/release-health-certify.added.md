@@ -1,0 +1,1 @@
+The cell operator records the health of each long-running component of a release in `status.components` and sets `Ready` from it: a worker once its replicas run the applied template and are ready, a server only with the proof of its route as well, and a component of a role with no rule never (#1780)

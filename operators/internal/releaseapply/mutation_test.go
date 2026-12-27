@@ -12,6 +12,70 @@ import (
 // The negative controls: each mutant breaks one guard of the production code and names the
 // tests that must fail with it, and what they must say (see package mutationtest).
 var mutants = []mutationtest.Mutant{
+	{Name: "two workloads of one component are applied", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "if other, ok := names[name]; ok {", To: "if other, ok := names[name]; ok && false {"}},
+		CaughtBy: []string{"TestARevisionWithTwoWorkloadsOfOneComponentStalls"},
+		Cause:    "want True with reason SnapshotInvalid"},
+	{Name: "a prover that fails to ask is taken for a route not proven", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\tcase errors.Is(err, ErrRouteNotProven):\n\t\treturn res, nil", To: "\tcase err != nil:\n\t\treturn res, nil"}},
+		CaughtBy: []string{"TestAProverThatFailsMakesTheServersHealthUnreadable"},
+		Cause:    "want Unknown with HealthUnreadable"},
+	{Name: "a component that could not be read repeats the pass every few seconds", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "c.State == loopruntimev1.ComponentUnknown && c.Reason == string(health.ReasonChangedDuringReading):", To: "c.State == loopruntimev1.ComponentUnknown:"}},
+		CaughtBy: []string{"TestAComponentThatCannotBeReadIsUnknown"},
+		Cause:    "want the next read after 30s"},
+	{Name: "an observation that changed while read is made again slowly", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "c.State == loopruntimev1.ComponentUnknown && c.Reason == string(health.ReasonChangedDuringReading):", To: "false:"}},
+		CaughtBy: []string{"TestAnObservationThatChangedWhileReadIsMadeAgainSoon"},
+		Cause:    "want 2s"},
+	{Name: "a server with no prover is read again at once", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "case c.Reason == string(health.ReasonRouteNotProven) && a.Routes == nil:", To: "case false:"}},
+		CaughtBy: []string{"TestAServerIsReadyOnlyWithTheProofOfItsRoute"},
+		Cause:    "a server with no prover is read again after 2s"},
+	{Name: "a revision with more components than the status holds is applied", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "if len(names) > loopruntimev1.MaxReleaseComponents {", To: "if len(names) > 10*loopruntimev1.MaxReleaseComponents {"}},
+		CaughtBy: []string{"TestARevisionWithMoreComponentsThanTheStatusHoldsStalls"},
+		Cause:    "want True with reason SnapshotInvalid"},
+	{Name: "the route is asked about whatever the Deployment says", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "if res.Reason != health.ReasonRouteNotProven || r.applier.Routes == nil {", To: "if r.applier.Routes == nil {"}},
+		CaughtBy: []string{"TestAServerIsReadyOnlyWithTheProofOfItsRoute"},
+		Cause:    "while no replica runs"},
+	{Name: "a component that cannot be read leaves the status as it was", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\t\t\t\tr = health.Result{Component: c.Name, Role: c.Role, Release: c.Health, Status: health.StatusUnknown,", To: "\t\t\t\treturn reconcile.Result{RequeueAfter: healthRecheck}, nil\n\t\t\t\tr = health.Result{Component: c.Name, Role: c.Role, Release: c.Health, Status: health.StatusUnknown,"}},
+		CaughtBy: []string{"TestAComponentThatCannotBeReadIsUnknown"},
+		Cause:    "after a read that failed, want False"},
+	{Name: "a role with no rule is read again at once", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\treturn healthRecheck\n}", To: "\treturn healthRetry\n}"}},
+		CaughtBy: []string{"TestARoleWithNoRuleIsReadAgainSlowly"},
+		Cause:    "want 30s"},
+	{Name: "the effects never certify the components they applied", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\treturn a.certify(ctx, release, long)", To: "\t_ = long\n\treturn reconcile.Result{}, nil"}},
+		CaughtBy: []string{"TestAWorkerIsReadyOnlyOnceItsReplicasAre"},
+		Cause:    "no pass recorded the health of the components"},
+	{Name: "a Deployment another root controls is taken for the component's", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "if obs.Deployment != nil && controlledBy(obs.Deployment.OwnerReferences, c.Owner.UID) {", To: "if obs.Deployment != nil {"}},
+		CaughtBy: []string{"TestObjectsItsRootDoesNotControlAreNotTheComponent"},
+		Cause:    "a Deployment another root controls"},
+	{Name: "a Service another owner controls is taken for the component's", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "if obs.Service != nil && controlledBy(obs.Service.OwnerReferences, c.Owner.UID) {", To: "if obs.Service != nil {"}},
+		CaughtBy: []string{"TestObjectsItsRootDoesNotControlAreNotTheComponent"},
+		Cause:    "a Service another owner controls"},
+	{Name: "a result of another release or component is recorded as the component's", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "if res.Component != c.Name || res.Release != c.Health || c.Health.Epoch != intent.Epoch || c.Health.Revision != intent.Revision {", To: "if false {"}},
+		CaughtBy: []string{"TestARuleCertifiesOnlyTheComponentItWasAskedAbout"},
+		Cause:    "want ready false"},
+	{Name: "a role with no rule is certified by the replica rule", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\tif r, ok := a.Rules[role]; ok {\n\t\treturn r\n\t}", To: "\tif r, ok := a.Rules[role]; ok && r != nil {\n\t\treturn r\n\t}\n\treturn a.ReplicaRule()"}},
+		CaughtBy: []string{"TestARuleCertifiesOnlyTheComponentItWasAskedAbout"},
+		Cause:    "UnsupportedRole"},
+	{Name: "a release that is not Ready is not read again", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\t\t\treturn healthRetry\n", To: "\t\t\treturn healthRecheck\n"}},
+		CaughtBy: []string{"TestAWorkerIsReadyOnlyOnceItsReplicasAre"},
+		Cause:    "a component on its way is read again after 30s"},
+	{Name: "every object of the routes is taken for a route to the component", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: `if o.GetKind() == "IngressRoute" && routesTo(o, svc.GetName()) {`, To: `if o != nil {`}},
+		CaughtBy: []string{"TestTheProverIsAskedAboutTheServersOwnObjects"},
+		Cause:    "want Deployment"},
 	{Name: "a status write goes on over an attempt a lost answer left", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\topen, err := w.ResolvePending(ctx)\n\tif err != nil {\n\t\treturn nil, err\n\t}", To: "\topen, err := []barrier.OpenAttempt(nil), error(nil)\n\tif err != nil {\n\t\treturn nil, err\n\t}"}},
 		CaughtBy: []string{"TestAStatusWriteAfterALostAnswerEndsItFirst"},
