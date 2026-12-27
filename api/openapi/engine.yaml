@@ -306,8 +306,14 @@ paths:
       summary: Create an environment
       responses:
         "402": {$ref: "#/components/responses/PaymentRequired"}
-        '200':
-          description: create an environment
+        '201':
+          description: >-
+            The environment was created. cell_id is the cell its tenant is placed in, absent
+            for a tenant without a cell. id is the environment's UUID, present only when the
+            cell delivers by operator and the environment was registered for it.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/EnvironmentCreated"}
 
   /api/v1/environments/{name}:
     parameters: [$ref: "#/components/parameters/EnvName"]
@@ -1382,6 +1388,19 @@ components:
     Environment:
       type: object
       additionalProperties: true
+    EnvironmentCreated:
+      type: object
+      required: [name, project, status]
+      properties:
+        name: {type: string, minLength: 1}
+        project: {type: string, minLength: 1}
+        status: {type: string, enum: [active]}
+        id:
+          type: string
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        cell_id:
+          type: string
+          pattern: '^cell-[a-z0-9-]+$'
     Domain:
       type: object
       additionalProperties: true
