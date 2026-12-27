@@ -653,6 +653,45 @@ jobs:
             exit 1
           fi
 
+      # The results service of workflow runs writes S3 by conditional creates and replacements
+      # on a versioned bucket. Its tests run against the AWS emulator at the release staging
+      # runs (taskfiles/staging.yml pins it), which serves S3 over HTTPS with a CA of its own.
+      # The CA joins the runner's trust store, and the step fails if the emulator never starts.
+      - name: Start the AWS emulator for the results service tests
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          for name in EMULATOR_REPOSITORY EMULATOR_VERSION EMULATOR_SHA256; do
+            declare "$name=$(yq -e ".vars.$name" taskfiles/staging.yml)"
+          done
+          dir="$RUNNER_TEMP/emulator"
+          mkdir -p "$dir/home"
+          curl -sSfL --retry 3 -o "$dir/aws-emulator" \
+            "https://github.com/$EMULATOR_REPOSITORY/releases/download/$EMULATOR_VERSION/aws-emulator-fork-linux-x64"
+          echo "$EMULATOR_SHA256  $dir/aws-emulator" | sha256sum --check
+          chmod +x "$dir/aws-emulator"
+          HOME="$dir/home" nohup "$dir/aws-emulator" -b 127.0.0.1 -p 9597 --telemetry off >"$dir/emulator.log" 2>&1 &
+          state="$dir/home/.aws/emulator/9597"
+          for _ in $(seq 1 60); do
+            [ -s "$state/ca.pem" ] && [ -s "$state/emulator_credentials" ] && break
+            sleep 1
+          done
+          if [ ! -s "$state/ca.pem" ] || [ ! -s "$state/emulator_credentials" ]; then
+            cat "$dir/emulator.log"
+            echo "::error::the AWS emulator did not start within 60 seconds"
+            exit 1
+          fi
+          sudo cp "$state/ca.pem" /usr/local/share/ca-certificates/aws-emulator.crt
+          sudo update-ca-certificates >/dev/null
+          access=$(awk -F' *= *' '/aws_access_key_id/ { print $2; exit }' "$state/emulator_credentials")
+          secret=$(awk -F' *= *' '/aws_secret_access_key/ { print $2; exit }' "$state/emulator_credentials")
+          echo "::add-mask::$secret"
+          {
+            echo "LOOP_RUNTIME_TEST_S3_ENDPOINT=https://localhost:9597"
+            echo "LOOP_RUNTIME_TEST_S3_ACCESS_KEY=$access"
+            echo "LOOP_RUNTIME_TEST_S3_SECRET_KEY=$secret"
+          } >>"$GITHUB_ENV"
+
       - name: Integration against a real database (fails if the database vanishes, never skips)
         env:
           DATABASE_URL: postgres://loop_runtime:loop_runtime@localhost:5432/loop_runtime_test?sslmode=disable

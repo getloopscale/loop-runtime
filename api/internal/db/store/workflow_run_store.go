@@ -311,6 +311,9 @@ func (s *PostgresWorkflowRuns) DueInCell(ctx context.Context, cellID string, bat
 	return out, nil
 }
 
+// maxRunBatch bounds the rows one listing of the results service returns.
+const maxRunBatch = 1000
+
 func validGeneration(g int) bool { return g == ports.RunCellCreate || g == ports.RunCellStop }
 
 // Ack records that the cell's agent wrote generation of the run and read back the
@@ -561,4 +564,74 @@ func workflowRunFromRow(r generated.GetWorkflowRunRow) ports.WorkflowRun {
 		DeadlineCredit: int(r.DeadlineCredit), DeadlineExpired: r.DeadlineExpired, WinnerOutputID: r.WinnerOutputID,
 		ReservationReleased: r.ReservationReleased,
 	}
+}
+
+// OpenIntents lists at most batch upload intents the results service has not resolved,
+// oldest first.
+func (s *PostgresWorkflowRuns) OpenIntents(ctx context.Context, batch int) ([]ports.RunIntent, error) {
+	if batch < 1 || batch > maxRunBatch {
+		return nil, invalidRun("a batch is 1 to %d", maxRunBatch)
+	}
+	rows, err := generated.New().WorkflowRunOpenIntents(ctx, db.Generated(s.DB), int32(batch))
+	if err != nil {
+		return nil, workflowRunError("list the open upload intents", err)
+	}
+	out := make([]ports.RunIntent, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, ports.RunIntent{RunID: r.RunID, TenantID: r.TenantID, JobUID: r.JobUid, PodUID: r.PodUid})
+	}
+	return out, nil
+}
+
+// OutputsToCollect lists at most batch losing outputs of ended runs that do not hold a
+// recorded tombstone yet.
+func (s *PostgresWorkflowRuns) OutputsToCollect(ctx context.Context, batch int) ([]ports.RunOutputToCollect, error) {
+	if batch < 1 || batch > maxRunBatch {
+		return nil, invalidRun("a batch is 1 to %d", maxRunBatch)
+	}
+	rows, err := generated.New().WorkflowRunOutputsToCollect(ctx, db.Generated(s.DB), int32(batch))
+	if err != nil {
+		return nil, workflowRunError("list the outputs to collect", err)
+	}
+	out := make([]ports.RunOutputToCollect, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, ports.RunOutputToCollect{
+			OutputID: r.OutputID, RunID: r.RunID, TenantID: r.TenantID, PodUID: r.PodUid,
+			ObjectKey: r.ObjectKey, ObjectVersion: r.ObjectVersion, Collected: r.Collected,
+		})
+	}
+	return out, nil
+}
+
+// Output returns a recorded output; ErrRunNotFound when there is none.
+func (s *PostgresWorkflowRuns) Output(ctx context.Context, outputID string) (ports.RecordedRunOutput, error) {
+	id, err := parseRunUUID("output", outputID)
+	if err != nil {
+		return ports.RecordedRunOutput{}, err
+	}
+	r, err := generated.New().GetWorkflowRunOutput(ctx, db.Generated(s.DB), id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ports.RecordedRunOutput{}, fmt.Errorf("output %s: %w", outputID, ports.ErrRunNotFound)
+	}
+	if err != nil {
+		return ports.RecordedRunOutput{}, workflowRunError("read output "+outputID, err)
+	}
+	return ports.RecordedRunOutput{OutputID: r.OutputID, TenantID: r.TenantID, RunOutput: ports.RunOutput{
+		RunID: r.RunID, JobUID: r.JobUid, PodUID: r.PodUid, ObjectKey: r.ObjectKey, ObjectVersion: r.ObjectVersion,
+		SizeBytes: r.SizeBytes, Digest: r.Digest, DeclaredSize: r.DeclaredSize, DeclaredDigest: r.DeclaredDigest,
+	}}, nil
+}
+
+// Tombstoned records that the key of a collected output holds the results service's
+// tombstone and the losing version is gone. It returns ErrRunTransitionNotAllowed for an
+// output that was not collected.
+func (s *PostgresWorkflowRuns) Tombstoned(ctx context.Context, outputID string) error {
+	id, err := parseRunUUID("output", outputID)
+	if err != nil {
+		return err
+	}
+	if err := generated.New().TombstoneWorkflowRunOutput(ctx, db.Generated(s.DB), id); err != nil {
+		return workflowRunError("record the tombstone of output "+outputID, err)
+	}
+	return nil
 }

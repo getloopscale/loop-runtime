@@ -120,3 +120,41 @@ SELECT r.run_id::text AS run_id FROM workflow_run_tick_deadline(@run_id::uuid) A
 -- name: WorkflowRunsAwaitingOutput :many
 -- Worker pool, across tenants: the runs whose output deadline the worker counts.
 SELECT run_id::text AS run_id FROM workflow_runs WHERE state = 'AwaitingOutput' ORDER BY run_id;
+
+-- tenantpredicate:exempt
+-- name: WorkflowRunOpenIntents :many
+-- Worker pool, across tenants: the upload intents the results service has not resolved yet,
+-- oldest first, with the Job of the pod that holds each.
+SELECT i.run_id::text AS run_id, i.pod_uid, i.tenant_id, p.job_uid
+FROM workflow_run_intents i
+JOIN workflow_run_pods p ON p.run_id = i.run_id AND p.pod_uid = i.pod_uid
+WHERE i.state = 'open'
+ORDER BY i.granted_at, i.run_id, i.pod_uid
+LIMIT sqlc.arg(batch)::integer;
+
+-- tenantpredicate:exempt
+-- name: WorkflowRunOutputsToCollect :many
+-- Worker pool, across tenants: the losing outputs of ended runs whose key does not hold a
+-- recorded tombstone yet, in the order they were recorded. The winner and the input of
+-- another run are never listed; workflow_run_collect_output decides again under the lock.
+SELECT o.output_id::text AS output_id, o.run_id::text AS run_id, o.tenant_id, o.pod_uid, o.object_key,
+    o.object_version, (o.collected_at IS NOT NULL)::boolean AS collected
+FROM workflow_run_outputs o
+JOIN workflow_runs r ON r.run_id = o.run_id
+WHERE o.tombstoned_at IS NULL AND r.terminal_at IS NOT NULL
+  AND r.winner_output_id IS DISTINCT FROM o.output_id
+  AND NOT EXISTS (SELECT 1 FROM workflow_runs n WHERE n.input_output_id = o.output_id)
+ORDER BY o.record_seq
+LIMIT sqlc.arg(batch)::integer;
+
+-- tenantpredicate:exempt
+-- name: GetWorkflowRunOutput :one
+-- Worker pool, across tenants: an output as the results service recorded it.
+SELECT o.output_id::text AS output_id, o.run_id::text AS run_id, o.tenant_id, o.job_uid, o.pod_uid,
+    o.object_key, o.object_version, o.size_bytes, o.digest, o.declared_size, o.declared_digest
+FROM workflow_run_outputs o
+WHERE o.output_id = @output_id::uuid;
+
+-- name: TombstoneWorkflowRunOutput :exec
+-- Raises LW003, LW005 or LW006.
+SELECT workflow_run_output_tombstoned(@output_id::uuid);

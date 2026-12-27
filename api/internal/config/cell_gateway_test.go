@@ -12,7 +12,8 @@ import (
 // A cell gateway with an address must name every credential file and the trust domain,
 // and a lease and batch it can serve; without an address it is off and asks for nothing.
 func TestValidateRefusesACellGatewayItCannotServe(t *testing.T) {
-	full := CellGatewayConfig{Addr: ":8443", CertFile: "c", KeyFile: "k", ClientCAFile: "ca", TrustDomain: "cells.test", Lease: time.Minute, MaxBatch: 16, MaxConnectionAge: time.Minute}
+	full := CellGatewayConfig{Addr: ":8443", CertFile: "c", KeyFile: "k", ClientCAFile: "ca", TrustDomain: "cells.test", Lease: time.Minute, MaxBatch: 16, MaxConnectionAge: time.Minute,
+		RunOutputsBucket: "run-outputs", RunOutputMaxBytes: 64 << 20}
 	cases := map[string]struct {
 		mutate func(*CellGatewayConfig)
 		want   string
@@ -25,6 +26,8 @@ func TestValidateRefusesACellGatewayItCannotServe(t *testing.T) {
 		"no batch":          {func(g *CellGatewayConfig) { g.MaxBatch = 0 }, "max batch"},
 		"huge batch":        {func(g *CellGatewayConfig) { g.MaxBatch = 1001 }, "max batch"},
 		"short connections": {func(g *CellGatewayConfig) { g.MaxConnectionAge = 500 * time.Millisecond }, "max connection age"},
+		"no outputs bucket": {func(g *CellGatewayConfig) { g.RunOutputsBucket = "" }, "LOOP_RUNTIME_RUN_OUTPUTS_BUCKET"},
+		"no output size":    {func(g *CellGatewayConfig) { g.RunOutputMaxBytes = 0 }, "LOOP_RUNTIME_RUN_OUTPUT_MAX_BYTES"},
 	}
 	for name, c := range cases {
 		g := full
@@ -46,8 +49,10 @@ func TestLoadReadsTheCellGateway(t *testing.T) {
 	t.Setenv("LOOP_RUNTIME_CELL_GATEWAY_LEASE", "45s")
 	t.Setenv("LOOP_RUNTIME_CELL_GATEWAY_MAX_BATCH", "4")
 	t.Setenv("LOOP_RUNTIME_CELL_GATEWAY_MAX_CONNECTION_AGE", "90s")
+	t.Setenv("LOOP_RUNTIME_RUN_OUTPUTS_BUCKET", "run-outputs")
 	g := Load().CellGateway
-	if g.Addr != ":8443" || g.Lease != 45*time.Second || g.MaxBatch != 4 || g.MaxConnectionAge != 90*time.Second {
+	if g.Addr != ":8443" || g.Lease != 45*time.Second || g.MaxBatch != 4 || g.MaxConnectionAge != 90*time.Second ||
+		g.RunOutputsBucket != "run-outputs" || g.RunOutputMaxBytes != 64<<20 {
 		t.Fatalf("CellGateway = %+v", g)
 	}
 }

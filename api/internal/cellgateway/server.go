@@ -64,7 +64,10 @@ type Config struct {
 	Lease time.Duration
 	// MaxBatch bounds the commands one claim returns.
 	MaxBatch int32
-	Logger   *slog.Logger
+	// Results is the results service of workflow runs, which the cell's run gate calls for
+	// the pods it authenticated.
+	Results Results
+	Logger  *slog.Logger
 }
 
 func (cfg Config) validate() error {
@@ -77,6 +80,8 @@ func (cfg Config) validate() error {
 		return fmt.Errorf("cell gateway: max connection age %s is below one second", cfg.MaxConnectionAge)
 	case cfg.Registry == nil || cfg.Outbox == nil:
 		return errors.New("cell gateway: no cell registry or outbox")
+	case cfg.Results == nil:
+		return errors.New("cell gateway: no results service for workflow runs")
 	case cfg.Lease < time.Second:
 		return fmt.Errorf("cell gateway: lease %s is below one second", cfg.Lease)
 	case cfg.MaxBatch < 1:
@@ -110,6 +115,8 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc(cellapi.RouteReportStatus, cfg.reportStatus)
 	mux.HandleFunc(cellapi.RouteStatusVersions, cfg.statusVersions)
 	mux.HandleFunc(cellapi.RouteObserve, cfg.observe)
+	mux.HandleFunc(cellapi.RouteRunOutput, cfg.runOutput)
+	mux.HandleFunc(cellapi.RouteRunInput, cfg.runInput)
 	return cfg.authenticate(mux), nil
 }
 

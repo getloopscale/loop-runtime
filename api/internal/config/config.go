@@ -695,6 +695,10 @@ func Load() Config {
 			Lease:            l.duration("LOOP_RUNTIME_CELL_GATEWAY_LEASE", 60*time.Second),
 			MaxBatch:         l.int("LOOP_RUNTIME_CELL_GATEWAY_MAX_BATCH", 16),
 			MaxConnectionAge: l.duration("LOOP_RUNTIME_CELL_GATEWAY_MAX_CONNECTION_AGE", 5*time.Minute),
+			RunOutputsBucket: os.Getenv("LOOP_RUNTIME_RUN_OUTPUTS_BUCKET"),
+			// 64 MiB: a first bound for the outputs of a run, chosen with no measurement;
+			// the upload is spooled to disk, so it bounds the disk one request holds.
+			RunOutputMaxBytes: int64(l.int("LOOP_RUNTIME_RUN_OUTPUT_MAX_BYTES", 64<<20)),
 		},
 		EnvReadinessChecker:      os.Getenv("LOOP_RUNTIME_ENV_READINESS_CHECKER") == "true",
 		BrokerToken:              os.Getenv("LOOP_RUNTIME_BROKER_TOKEN"),
@@ -1379,6 +1383,11 @@ type CellGatewayConfig struct {
 	// MaxConnectionAge bounds how long one cell connection is served before the cell
 	// opens a new one.
 	MaxConnectionAge time.Duration
+	// RunOutputsBucket is the versioned bucket the results service of workflow runs keeps
+	// the outputs in (LOOP_RUNTIME_RUN_OUTPUTS_BUCKET); required with Addr.
+	RunOutputsBucket string
+	// RunOutputMaxBytes bounds one output of a run (LOOP_RUNTIME_RUN_OUTPUT_MAX_BYTES).
+	RunOutputMaxBytes int64
 }
 
 func (g CellGatewayConfig) validate() error {
@@ -1389,6 +1398,7 @@ func (g CellGatewayConfig) validate() error {
 	for name, v := range map[string]string{
 		"LOOP_RUNTIME_CELL_GATEWAY_CERT_FILE": g.CertFile, "LOOP_RUNTIME_CELL_GATEWAY_KEY_FILE": g.KeyFile,
 		"LOOP_RUNTIME_CELL_GATEWAY_CLIENT_CA_FILE": g.ClientCAFile, "LOOP_RUNTIME_CELL_GATEWAY_TRUST_DOMAIN": g.TrustDomain,
+		"LOOP_RUNTIME_RUN_OUTPUTS_BUCKET": g.RunOutputsBucket,
 	} {
 		if v == "" {
 			missing = append(missing, name)
@@ -1403,6 +1413,9 @@ func (g CellGatewayConfig) validate() error {
 	}
 	if g.MaxConnectionAge < time.Second {
 		return fmt.Errorf("config: cell gateway max connection age %s must be at least 1s", g.MaxConnectionAge)
+	}
+	if g.RunOutputMaxBytes < 1 {
+		return fmt.Errorf("config: LOOP_RUNTIME_RUN_OUTPUT_MAX_BYTES %d must be at least 1", g.RunOutputMaxBytes)
 	}
 	return nil
 }

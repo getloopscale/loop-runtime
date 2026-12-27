@@ -278,3 +278,31 @@ type RunOutput struct {
 	DeclaredSize   int64
 	DeclaredDigest string
 }
+
+// RunIntent is an upload intent the results service has not resolved: its key holds the
+// producer's object, the service's seal, or nothing yet.
+type RunIntent struct {
+	RunID    string
+	TenantID string
+	JobUID   string
+	PodUID   string
+}
+
+// RecordedRunOutput is an output as the store recorded it.
+type RecordedRunOutput struct {
+	OutputID string
+	TenantID string
+	RunOutput
+}
+
+// RunOutputToCollect is a losing output of an ended run whose key does not hold a recorded
+// tombstone yet. Collected is true once the collection marked it, before the tombstone.
+type RunOutputToCollect struct {
+	OutputID      string
+	RunID         string
+	TenantID      string
+	PodUID        string
+	ObjectKey     string
+	ObjectVersion string
+	Collected     bool
+}

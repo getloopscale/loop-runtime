@@ -22,6 +22,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/cellgateway"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
+	"github.com/getloopscale/loop-runtime/api/internal/runresults"
 	"github.com/getloopscale/loop-runtime/pkg/cellapi/cellapitest"
 )
 
@@ -142,7 +143,10 @@ func startCellGatewayOn(t *testing.T, f deliveryOutboxFixture, cells ...string) 
 	}, cellgateway.Config{
 		TrustDomain: "cells.test", MaxConnectionAge: time.Minute, Registry: &store.PostgresCellRegistry{DB: worker},
 		Outbox: &store.PostgresDeliveryOutbox{DB: worker}, Lease: doutLease, MaxBatch: 8,
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		// The delivery routes are under test here; the run results routes have their own
+		// tests, against the store and S3 (workflow_run_results_test.go).
+		Results: &runresults.Service{Runs: &store.PostgresWorkflowRuns{DB: worker}},
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)

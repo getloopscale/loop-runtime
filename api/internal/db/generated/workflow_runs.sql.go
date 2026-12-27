@@ -251,6 +251,48 @@ func (q *Queries) GetWorkflowRunAcrossTenants(ctx context.Context, db DBTX, runI
 	return i, err
 }
 
+const getWorkflowRunOutput = `-- name: GetWorkflowRunOutput :one
+SELECT o.output_id::text AS output_id, o.run_id::text AS run_id, o.tenant_id, o.job_uid, o.pod_uid,
+    o.object_key, o.object_version, o.size_bytes, o.digest, o.declared_size, o.declared_digest
+FROM workflow_run_outputs o
+WHERE o.output_id = $1::uuid
+`
+
+type GetWorkflowRunOutputRow struct {
+	OutputID       string `json:"output_id"`
+	RunID          string `json:"run_id"`
+	TenantID       string `json:"tenant_id"`
+	JobUid         string `json:"job_uid"`
+	PodUid         string `json:"pod_uid"`
+	ObjectKey      string `json:"object_key"`
+	ObjectVersion  string `json:"object_version"`
+	SizeBytes      int64  `json:"size_bytes"`
+	Digest         string `json:"digest"`
+	DeclaredSize   int64  `json:"declared_size"`
+	DeclaredDigest string `json:"declared_digest"`
+}
+
+// tenantpredicate:exempt
+// Worker pool, across tenants: an output as the results service recorded it.
+func (q *Queries) GetWorkflowRunOutput(ctx context.Context, db DBTX, outputID pgtype.UUID) (GetWorkflowRunOutputRow, error) {
+	row := db.QueryRow(ctx, getWorkflowRunOutput, outputID)
+	var i GetWorkflowRunOutputRow
+	err := row.Scan(
+		&i.OutputID,
+		&i.RunID,
+		&i.TenantID,
+		&i.JobUid,
+		&i.PodUid,
+		&i.ObjectKey,
+		&i.ObjectVersion,
+		&i.SizeBytes,
+		&i.Digest,
+		&i.DeclaredSize,
+		&i.DeclaredDigest,
+	)
+	return i, err
+}
+
 const grantWorkflowRunUpload = `-- name: GrantWorkflowRunUpload :one
 SELECT workflow_run_grant_upload($1::uuid, $2::text, $3::text)::boolean AS granted
 `
@@ -515,6 +557,114 @@ func (q *Queries) TickWorkflowRunDeadline(ctx context.Context, db DBTX, runID pg
 	var run_id string
 	err := row.Scan(&run_id)
 	return run_id, err
+}
+
+const tombstoneWorkflowRunOutput = `-- name: TombstoneWorkflowRunOutput :exec
+SELECT workflow_run_output_tombstoned($1::uuid)
+`
+
+// Raises LW003, LW005 or LW006.
+func (q *Queries) TombstoneWorkflowRunOutput(ctx context.Context, db DBTX, outputID pgtype.UUID) error {
+	_, err := db.Exec(ctx, tombstoneWorkflowRunOutput, outputID)
+	return err
+}
+
+const workflowRunOpenIntents = `-- name: WorkflowRunOpenIntents :many
+SELECT i.run_id::text AS run_id, i.pod_uid, i.tenant_id, p.job_uid
+FROM workflow_run_intents i
+JOIN workflow_run_pods p ON p.run_id = i.run_id AND p.pod_uid = i.pod_uid
+WHERE i.state = 'open'
+ORDER BY i.granted_at, i.run_id, i.pod_uid
+LIMIT $1::integer
+`
+
+type WorkflowRunOpenIntentsRow struct {
+	RunID    string `json:"run_id"`
+	PodUid   string `json:"pod_uid"`
+	TenantID string `json:"tenant_id"`
+	JobUid   string `json:"job_uid"`
+}
+
+// tenantpredicate:exempt
+// Worker pool, across tenants: the upload intents the results service has not resolved yet,
+// oldest first, with the Job of the pod that holds each.
+func (q *Queries) WorkflowRunOpenIntents(ctx context.Context, db DBTX, batch int32) ([]WorkflowRunOpenIntentsRow, error) {
+	rows, err := db.Query(ctx, workflowRunOpenIntents, batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkflowRunOpenIntentsRow
+	for rows.Next() {
+		var i WorkflowRunOpenIntentsRow
+		if err := rows.Scan(
+			&i.RunID,
+			&i.PodUid,
+			&i.TenantID,
+			&i.JobUid,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const workflowRunOutputsToCollect = `-- name: WorkflowRunOutputsToCollect :many
+SELECT o.output_id::text AS output_id, o.run_id::text AS run_id, o.tenant_id, o.pod_uid, o.object_key,
+    o.object_version, (o.collected_at IS NOT NULL)::boolean AS collected
+FROM workflow_run_outputs o
+JOIN workflow_runs r ON r.run_id = o.run_id
+WHERE o.tombstoned_at IS NULL AND r.terminal_at IS NOT NULL
+  AND r.winner_output_id IS DISTINCT FROM o.output_id
+  AND NOT EXISTS (SELECT 1 FROM workflow_runs n WHERE n.input_output_id = o.output_id)
+ORDER BY o.record_seq
+LIMIT $1::integer
+`
+
+type WorkflowRunOutputsToCollectRow struct {
+	OutputID      string `json:"output_id"`
+	RunID         string `json:"run_id"`
+	TenantID      string `json:"tenant_id"`
+	PodUid        string `json:"pod_uid"`
+	ObjectKey     string `json:"object_key"`
+	ObjectVersion string `json:"object_version"`
+	Collected     bool   `json:"collected"`
+}
+
+// tenantpredicate:exempt
+// Worker pool, across tenants: the losing outputs of ended runs whose key does not hold a
+// recorded tombstone yet, in the order they were recorded. The winner and the input of
+// another run are never listed; workflow_run_collect_output decides again under the lock.
+func (q *Queries) WorkflowRunOutputsToCollect(ctx context.Context, db DBTX, batch int32) ([]WorkflowRunOutputsToCollectRow, error) {
+	rows, err := db.Query(ctx, workflowRunOutputsToCollect, batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkflowRunOutputsToCollectRow
+	for rows.Next() {
+		var i WorkflowRunOutputsToCollectRow
+		if err := rows.Scan(
+			&i.OutputID,
+			&i.RunID,
+			&i.TenantID,
+			&i.PodUid,
+			&i.ObjectKey,
+			&i.ObjectVersion,
+			&i.Collected,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const workflowRunsAwaitingOutput = `-- name: WorkflowRunsAwaitingOutput :many

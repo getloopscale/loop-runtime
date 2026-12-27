@@ -2149,6 +2149,10 @@ BEGIN
                AND (to_jsonb(NEW) - 'collected_at' - 'intact') = (to_jsonb(OLD) - 'collected_at' - 'intact') THEN
                 RETURN NEW;
             END IF;
+            IF OLD.collected_at IS NOT NULL AND OLD.tombstoned_at IS NULL AND NEW.tombstoned_at IS NOT NULL
+               AND (to_jsonb(NEW) - 'tombstoned_at' - 'intact') = (to_jsonb(OLD) - 'tombstoned_at' - 'intact') THEN
+                RETURN NEW;
+            END IF;
         END IF;
     END IF;
     RAISE EXCEPTION '% rows never change but along their protocol', TG_TABLE_NAME USING ERRCODE = 'check_violation';
@@ -2941,6 +2945,35 @@ BEGIN
     END IF;
     run := public.workflow_run_lock(p_run_id, NULL);
     RETURN public.workflow_run_seal_allowed(run, p_pod_uid);
+END
+$$;
+
+-- Name: workflow_run_output_tombstoned(uuid); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_output_tombstoned(p_output_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    o public.workflow_run_outputs;
+BEGIN
+    PERFORM public.delivery_worker_call_alone('workflow_run_output_tombstoned');
+    IF p_output_id IS NULL THEN
+        RAISE EXCEPTION 'workflow_run_output_tombstoned takes an output' USING ERRCODE = 'LW006';
+    END IF;
+    SELECT * INTO o FROM public.workflow_run_outputs x WHERE x.output_id = p_output_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'output % is not in scope', p_output_id USING ERRCODE = 'LW003';
+    END IF;
+    PERFORM public.workflow_run_lock(o.run_id, NULL);
+    SELECT * INTO o FROM public.workflow_run_outputs x WHERE x.output_id = p_output_id;
+    IF o.tombstoned_at IS NOT NULL THEN
+        RETURN;
+    END IF;
+    IF o.collected_at IS NULL THEN
+        RAISE EXCEPTION 'output % was not collected', p_output_id USING ERRCODE = 'LW005';
+    END IF;
+    UPDATE public.workflow_run_outputs x SET tombstoned_at = clock_timestamp() WHERE x.output_id = p_output_id;
 END
 $$;
 
@@ -4632,13 +4665,15 @@ CREATE TABLE public.workflow_run_outputs (
     record_seq bigint NOT NULL,
     recorded_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
     collected_at timestamp with time zone,
+    tombstoned_at timestamp with time zone,
     CONSTRAINT workflow_run_outputs_declared_digest_check CHECK ((declared_digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT workflow_run_outputs_declared_size_check CHECK ((declared_size >= 0)),
     CONSTRAINT workflow_run_outputs_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT workflow_run_outputs_job_uid_check CHECK (((octet_length(job_uid) >= 1) AND (octet_length(job_uid) <= 128))),
     CONSTRAINT workflow_run_outputs_object_key_check CHECK (((octet_length(object_key) >= 1) AND (octet_length(object_key) <= 1024))),
     CONSTRAINT workflow_run_outputs_object_version_check CHECK (((octet_length(object_version) >= 1) AND (octet_length(object_version) <= 1024))),
-    CONSTRAINT workflow_run_outputs_size_bytes_check CHECK ((size_bytes >= 0))
+    CONSTRAINT workflow_run_outputs_size_bytes_check CHECK ((size_bytes >= 0)),
+    CONSTRAINT workflow_run_outputs_tombstone_after_collection CHECK (((tombstoned_at IS NULL) OR (collected_at IS NOT NULL)))
 );
 
 ALTER TABLE ONLY public.workflow_run_outputs FORCE ROW LEVEL SECURITY;
@@ -5779,6 +5814,10 @@ CREATE INDEX idx_work_queue_dequeue ON public.work_queue USING btree (queue, sta
 -- Name: idx_work_queue_stale; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_work_queue_stale ON public.work_queue USING btree (status, claimed_at) WHERE (status = 'processing'::text);
+
+-- Name: idx_workflow_run_outputs_uncollected; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_workflow_run_outputs_uncollected ON public.workflow_run_outputs USING btree (run_id) WHERE (tombstoned_at IS NULL);
 
 -- Name: idx_workflow_runs_awaiting; Type: INDEX; Schema: public; Owner: -
 

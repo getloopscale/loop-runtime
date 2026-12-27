@@ -202,6 +202,7 @@ func TestGatewayRefusesAConfigWithoutPerRequestChecks(t *testing.T) {
 	base := cellgateway.Config{
 		TrustDomain: trustDomain, ClientCAs: func() (*x509.CertPool, error) { return x509.NewCertPool(), nil },
 		MaxConnectionAge: time.Second, Registry: registry{}, Outbox: g.outbox, Lease: time.Second, MaxBatch: 1,
+		Results: g.results,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	if _, err := cellgateway.NewServer(base); err != nil {

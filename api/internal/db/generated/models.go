@@ -1019,6 +1019,7 @@ type WorkflowRunOutput struct {
 	RecordSeq      int64              `json:"record_seq"`
 	RecordedAt     pgtype.Timestamptz `json:"recorded_at"`
 	CollectedAt    pgtype.Timestamptz `json:"collected_at"`
+	TombstonedAt   pgtype.Timestamptz `json:"tombstoned_at"`
 }
 
 type WorkflowRunPod struct {
