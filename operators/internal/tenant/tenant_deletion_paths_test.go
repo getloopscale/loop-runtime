@@ -44,6 +44,7 @@ func (f *deletionArgo) ListApplicationNames(context.Context, string) ([]string, 
 	return nil, nil
 }
 func (f *deletionArgo) DeleteApplication(context.Context, string) error { return nil }
+func (f *deletionArgo) OrphanApplication(context.Context, string) error { return nil }
 
 type deletionGit struct{ archived []string }
 

@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/cellrouting"
 	"github.com/getloopscale/loop-runtime/operators/internal/conditions"
 	"github.com/getloopscale/loop-runtime/operators/internal/constants"
 	"github.com/getloopscale/loop-runtime/operators/internal/tenantpolicy"
@@ -61,43 +62,10 @@ func deliveryEntry(tenant *loopruntimev1.Tenant, env *loopruntimev1.Environment)
 	return nil
 }
 
-// cellDelivery is how the cell receives its releases, from the ClusterCredentials of the
-// platform namespace that name it: the record the API places tenants by. Two credentials that
-// disagree are an error.
+// cellDelivery is how the cell receives its releases (cellrouting.CellDelivery). A delivery
+// record for a cell no credential names is a mismatch until the credential says Operator.
 func (r *EnvironmentReconciler) cellDelivery(ctx context.Context, cellID string) (loopruntimev1.CellDelivery, error) {
-	// The legacy single cluster has no ClusterCredential (cellrouting.RuntimeClientFactory):
-	// it delivers through GitOps.
-	if cellID == "" {
-		return loopruntimev1.CellDeliveryGitOps, nil
-	}
-	var list loopruntimev1.ClusterCredentialList
-	if err := r.List(ctx, &list, client.InNamespace(constants.NamespacePlatformSystem)); err != nil {
-		return "", fmt.Errorf("cell %s: list ClusterCredentials: %w", cellID, err)
-	}
-	var mode loopruntimev1.CellDelivery
-	found := false
-	for i := range list.Items {
-		cc := &list.Items[i]
-		if cc.Spec.CellID != cellID {
-			continue
-		}
-		m := cc.Spec.Delivery
-		if m == "" {
-			m = loopruntimev1.CellDeliveryGitOps
-		}
-		if found && m != mode {
-			return "", fmt.Errorf("cell %s: its ClusterCredentials disagree on its delivery (%s and %s)", cellID, mode, m)
-		}
-		mode, found = m, true
-	}
-	// A cell no credential names has no record of delivering by operator, and the delivery
-	// path needs that record: the environment stays on the GitOps path, where the cell's
-	// runtime client reports the missing credential, and a delivery record for it is a
-	// mismatch until the credential says Operator.
-	if !found {
-		return loopruntimev1.CellDeliveryGitOps, nil
-	}
-	return mode, nil
+	return cellrouting.CellDelivery(ctx, r.Client, cellID)
 }
 
 // deliveryPath decides whether the environment is delivered by its cell's operator. The

@@ -117,4 +117,10 @@ type Provisioner interface {
 	// DeleteApplication removes a SINGLE ArgoCD Application CR by name.
 	// Idempotent: NotFound is not an error. #71 LIVE catch 2026-06-07.
 	DeleteApplication(ctx context.Context, appName string) error
+
+	// OrphanApplication removes a SINGLE ArgoCD Application CR by name without deleting
+	// what it synced: Argo CD's non-cascading deletion. It drops the resources finalizer,
+	// then deletes the Application, so the objects it managed stay where they are.
+	// Idempotent: NotFound is not an error.
+	OrphanApplication(ctx context.Context, appName string) error
 }

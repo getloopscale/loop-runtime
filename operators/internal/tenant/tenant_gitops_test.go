@@ -25,6 +25,7 @@ type fakeArgoListDelete struct {
 	deleted   []string
 	listErr   error
 	deleteErr error
+	orphaned  []string
 }
 
 func (f *fakeArgoListDelete) EnsureAppProject(_ context.Context, _ argocd.AppProjectSpec) error {
@@ -37,6 +38,10 @@ func (f *fakeArgoListDelete) DeleteApplications(_ context.Context, _ string) err
 func (f *fakeArgoListDelete) DeleteAppProject(_ context.Context, _ string) error   { return nil }
 func (f *fakeArgoListDelete) ListApplicationNames(_ context.Context, _ string) ([]string, error) {
 	return f.existing, f.listErr
+}
+func (f *fakeArgoListDelete) OrphanApplication(_ context.Context, appName string) error {
+	f.orphaned = append(f.orphaned, appName)
+	return nil
 }
 func (f *fakeArgoListDelete) DeleteApplication(_ context.Context, appName string) error {
 	if f.deleteErr != nil {
