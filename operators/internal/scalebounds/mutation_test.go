@@ -350,6 +350,11 @@ var mutants = []mutationtest.Mutant{
 		{File: "admission.go", From: `Resources: []string{"horizontalpodautoscalers", "horizontalpodautoscalers/status"}, Scope: &namespaced},`, To: `Resources: []string{"replicasets"}, Scope: &namespaced},`}},
 		CaughtBy: []string{"TestScaleModeChangesKeepOneControlChain"},
 		Cause:    "an HPA of its own for deployment web"},
+	{Name: "GFenceFresh: the exit of HTTP at zero moves the route back before the floor is certified", Edits: []mutationtest.Edit{
+		{File: "../scaletozero/scaletozero.go", From: "floor, err := m.Chain.CertifyFloor(ctx, app.Namespace, app.Name)",
+			To: "floor, err := int32(to.Min), error(nil)"}},
+		CaughtBy: []string{"TestLeaveFencesAWriteOfScaleDecidedAtZero"},
+		Cause:    "landed after the route went back"},
 	{Name: "the chain is not registered for ScaledObjects", Edits: []mutationtest.Edit{
 		{File: "admission.go", From: `Resources: []string{"scaledobjects"}, Scope: &namespaced},`, To: `Resources: []string{"scaledjobs"}, Scope: &namespaced},`}},
 		CaughtBy: []string{"TestScaleModeChangesKeepOneControlChain", "TestAutoscalerTargetCannotBeRedirected"},

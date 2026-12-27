@@ -120,7 +120,9 @@ func run(m *testing.M) (int, error) {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		return 0, err
 	}
-	env := &envtest.Environment{CRDs: []*apiextensionsv1.CustomResourceDefinition{scaledObjectCRD()}}
+	env := &envtest.Environment{CRDs: []*apiextensionsv1.CustomResourceDefinition{scaledObjectCRD(),
+		schemalessCRD("traefik.io", "v1alpha1", "ingressroutes", "IngressRoute"),
+		schemalessCRD("http.keda.sh", "v1beta1", "interceptorroutes", "InterceptorRoute")}}
 	cfg, err := envtestguard.Start(env)
 	if err != nil {
 		return 0, fmt.Errorf("start envtest: %w", err)
@@ -176,6 +178,23 @@ func scaledObjectCRD() *apiextensionsv1.CustomResourceDefinition {
 				Name: "v1alpha1", Served: true, Storage: true,
 				Schema:       &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object", XPreserveUnknownFields: &preserve}},
 				Subresources: &apiextensionsv1.CustomResourceSubresources{Status: &apiextensionsv1.CustomResourceSubresourceStatus{}},
+			}},
+		},
+	}
+}
+
+// schemalessCRD serves a namespaced kind with no schema and no subresource: the objects the
+// exit of HTTP at zero reads and writes around the Deployment (leave_test.go).
+func schemalessCRD(group, version, plural, kind string) *apiextensionsv1.CustomResourceDefinition {
+	preserve := true
+	return &apiextensionsv1.CustomResourceDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: plural + "." + group},
+		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+			Group: group, Scope: apiextensionsv1.NamespaceScoped,
+			Names: apiextensionsv1.CustomResourceDefinitionNames{Plural: plural, Kind: kind, ListKind: kind + "List"},
+			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{
+				Name: version, Served: true, Storage: true,
+				Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object", XPreserveUnknownFields: &preserve}},
 			}},
 		},
 	}

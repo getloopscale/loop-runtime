@@ -14,7 +14,9 @@ import (
 
 // httpAtZeroMutants each break one guard of the model's mode http0 in scaletozero
 // (formal/delivery/ApplyDesign.tla). They run in a kind cell of their own, with the tests of
-// HTTP at zero (operator-apply-kind.yml, shard http0).
+// HTTP at zero (operator-apply-kind.yml, shard http0). GFenceFresh, the fence of the way out,
+// is caught in envtest (scalebounds, TestLeaveFencesAWriteOfScaleDecidedAtZero): in a kind
+// cell KEDA's own writes of /scale move the Deployment's resourceVersion too.
 var httpAtZeroMutants = []mutationtest.Mutant{
 	{Name: "GRouteAfterTable: the route moves before the interceptor routes the app", Edits: []mutationtest.Edit{
 		{File: "../scaletozero/scaletozero.go", From: "if err := m.Probe(ctx, app); err != nil {\n\t\t\treturn false, fmt.Errorf(\"%w: the interceptor does not route",
@@ -31,11 +33,11 @@ var httpAtZeroMutants = []mutationtest.Mutant{
 			To: "triggers := runtimeCopy(to.Triggers)"}},
 		CaughtBy: []string{"TestHTTPAtZeroStepsWaitForTheirConditions"},
 		Cause:    "without the HTTP one"},
-	{Name: "GFenceFresh: the route goes back before the floor is certified", Edits: []mutationtest.Edit{
-		{File: "../scaletozero/scaletozero.go", From: "if _, err := m.Chain.CertifyFloor(ctx, app.Namespace, app.Name); err != nil {",
-			To: "if err := error(nil); err != nil {"}},
+	{Name: "RouteToService: the route goes back before the floor's replicas are available", Edits: []mutationtest.Edit{
+		{File: "../scaletozero/scaletozero.go", From: "if err := m.available(ctx, app, floor); err != nil {",
+			To: "if err := m.available(ctx, app, floor); err != nil && false {"}},
 		CaughtBy: []string{"TestHTTPAtZeroStepsWaitForTheirConditions"},
-		Cause:    "the route went back to the Service with"},
+		Cause:    "replicas available"},
 	{Name: "GDropAfterRoute: the trigger and the InterceptorRoute go before every router serves the Service", Edits: []mutationtest.Edit{
 		{File: "../scaletozero/scaletozero.go", From: "if err := m.served(ctx, app, st.ingress, app.Name); err != nil {",
 			To: "if err := m.served(ctx, app, st.ingress, app.Name); err != nil && false {"}},
