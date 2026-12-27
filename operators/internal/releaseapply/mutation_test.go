@@ -849,6 +849,18 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the restore of an abandonment is not recorded", Edits: []mutationtest.Edit{
 		{File: "restore.go", From: "\t\tif len(sharedRoots(rec)) > 0 {\n\t\t\tif err := a.restored(", To: "\t\tif false {\n\t\t\tif err := a.restored("}},
 		CaughtBy: []string{"TestTheRecordFollowsTheRevisionThatWroteASharedRootLast"}, Cause: "after the restore of revision 1 the record says revision 2"},
+	{Name: "a replaced routes root waits for the probe", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "\tcase len(decide) > 0 && decide[0].routing:\n", To: "\tcase false:\n"}},
+		CaughtBy: []string{"TestAReplacedRoutesRootGoesBeforeTheInstanceItLeadsTo"}, Cause: "want Retiring before any probe"},
+	{Name: "an instance is decided while a replaced IngressRoute is still there", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "\tcase len(end) > 0 && end[0].routing:\n", To: "\tcase false:\n"}},
+		CaughtBy: []string{"TestAReplacedRoutesRootGoesBeforeTheInstanceItLeadsTo"}, Cause: "want Terminating before the instance is decided"},
+	{Name: "no root leads routes", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "routing: err == nil && routingUnits[root.Spec.Unit]}", To: "routing: false}"}},
+		CaughtBy: []string{"TestAReplacedRoutesRootGoesBeforeTheInstanceItLeadsTo"}, Cause: "want Retiring before any probe"},
+	{Name: "an ended revision retires nothing", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\t\treturn a.retireConfirmed(ctx, release)\n", To: "\t\t\treturn reconcile.Result{}, nil\n"}},
+		CaughtBy: []string{"TestTheRootsOfAGivenUpCandidateAreRetiredWhileItsRevisionHasEnded"}, Cause: "is still Retained while the spec names it"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

@@ -10,8 +10,10 @@ import (
 	"sort"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
@@ -66,6 +68,36 @@ func (a *Applier) retire(ctx context.Context, release *loopruntimev1.Environment
 	return a.retireUnused(ctx, release, rec, served, err)
 }
 
+// retireConfirmed takes the next step of the retirement of the roots no revision uses, with
+// the routes of the confirmed revision read from its copy (snapshotCopy): the step of
+// a release whose own revision ended, once Settle gave its candidate up. A record with a
+// candidate, or with no confirmed revision, retires nothing.
+func (a *Applier) retireConfirmed(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (reconcile.Result, error) {
+	env, ns := Environment(release), release.Namespace
+	rec, ok, err := a.Roots.Lookup(ctx, env)
+	if err != nil || !ok || rec.Candidate != 0 || rec.Confirmed == 0 {
+		return reconcile.Result{}, err
+	}
+	raw, err := a.snapshotCopy(ctx, ns, env, rec.Confirmed)
+	if err != nil {
+		return reconcile.Result{}, fmt.Errorf("read the copy of the confirmed revision %d: %w", rec.Confirmed, err)
+	}
+	snap, err := celldelivery.ParseSnapshot(raw)
+	if err != nil {
+		return reconcile.Result{}, fmt.Errorf("the copy of the confirmed revision %d: %w", rec.Confirmed, err)
+	}
+	p, _, err := a.placement(ctx, env, ns, snap, rec.Snapshots[rec.Confirmed])
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	objects, err := celldelivery.Rewrite(snap, p)
+	if err != nil {
+		return reconcile.Result{}, fmt.Errorf("the copy of the confirmed revision %d: %w", rec.Confirmed, err)
+	}
+	served, err := ServedRoutes(ns, snap, objects, p, rec)
+	return a.retireUnused(ctx, release, rec, served, err)
+}
+
 // retireUnused takes the next step of the retirement of the roots no revision uses, on the
 // record rec read with no candidate: decide one, or move one decided towards Gone. served are
 // the routes the routers must serve from the confirmed revision's instances, as servedRoutes
@@ -75,8 +107,17 @@ func (a *Applier) retire(ctx context.Context, release *loopruntimev1.Environment
 // operator meets GDrainInstalled of formal/delivery/ApplyDesign.tla for its roots, which
 // roots.Store.Drained does not look into (it reads only roots that are core Services).
 //
-// Only the pass of the confirmed revision calls it (retire). The roots of a candidate the cell
-// gave up wait for that pass: a stalled generation applies nothing more.
+// A root that leads routes to instances (a routes, domain or canary root) is retired first,
+// with no probe: while its IngressRoute is there, a router that holds it and the confirmed
+// revision's, with the same host and priority, may keep serving it, so the probe would never
+// see the confirmed instances served (DeleteStaleRoute with GStaleRouteFirst of
+// formal/delivery/ApplyDesign.tla). Traefik installs each provider snapshot whole, so a
+// router goes from that IngressRoute to the confirmed one and never to none
+// (TestARouteSwapUnderTrafficLeavesNoRouterWithoutTheHost in kindtest). The probe holds the
+// retirement of the other roots only.
+//
+// The pass of the confirmed revision calls it (retire), and so does the step of a release
+// whose revision ended once its candidate was given up (retireConfirmed).
 func (a *Applier) retireUnused(ctx context.Context, release *loopruntimev1.EnvironmentRelease, rec roots.Record,
 	served []routes.Served, servedErr error) (reconcile.Result, error) {
 	env := Environment(release)
@@ -95,46 +136,103 @@ func (a *Applier) retireUnused(ctx context.Context, release *loopruntimev1.Envir
 			ending = append(ending, name)
 		}
 	}
-	sort.Strings(unused)
-	sort.Strings(ending)
-	if len(unused) > 0 {
+	decide, err := a.routingFirst(ctx, release.Namespace, unused)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	end, err := a.routingFirst(ctx, release.Namespace, ending)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	switch {
+	case len(decide) > 0 && decide[0].routing:
+		return a.decideRetirement(ctx, env, decide[0].name)
+	case len(end) > 0 && end[0].routing:
+		// Its IngressRoutes go before any instance is decided: until they do, a router may
+		// still serve them.
+		return a.deleteStep(ctx, env, end[0].name)
+	case len(decide) > 0:
 		if converged, res, err := a.routesConverged(ctx, release, served, servedErr); !converged || err != nil {
 			return res, err
 		}
-		plan, err := a.Roots.PlanRetire(ctx, env, a.Generation, unused[0])
-		switch {
-		case errors.Is(err, roots.ErrNotRetirable):
-			// A write to the root or its namespace is pending, or a revision is being
-			// prepared: the next read decides again.
-			return reconcile.Result{RequeueAfter: pendingRetry}, nil
-		case err != nil:
-			return reconcile.Result{}, fmt.Errorf("decide the retirement of root %s: %w", unused[0], err)
-		}
-		if err := a.Roots.CommitRetire(ctx, plan); errors.Is(err, roots.ErrStaleDecision) {
-			return reconcile.Result{RequeueAfter: nextStep}, nil
-		} else if err != nil {
-			return reconcile.Result{}, err
-		}
+		return a.decideRetirement(ctx, env, decide[0].name)
+	case len(end) > 0:
+		return a.deleteStep(ctx, env, end[0].name)
+	}
+	return reconcile.Result{}, nil
+}
+
+// decideRetirement decides to retire one root, on a read of the record.
+func (a *Applier) decideRetirement(ctx context.Context, env, name string) (reconcile.Result, error) {
+	plan, err := a.Roots.PlanRetire(ctx, env, a.Generation, name)
+	switch {
+	case errors.Is(err, roots.ErrNotRetirable):
+		// A write to the root or its namespace is pending, a revision is being prepared, or
+		// the confirmed revision has not written every root it reuses yet: the next read
+		// decides again.
+		return reconcile.Result{RequeueAfter: pendingRetry}, nil
+	case err != nil:
+		return reconcile.Result{}, fmt.Errorf("decide the retirement of root %s: %w", name, err)
+	}
+	if err := a.Roots.CommitRetire(ctx, plan); errors.Is(err, roots.ErrStaleDecision) {
 		return reconcile.Result{RequeueAfter: nextStep}, nil
+	} else if err != nil {
+		return reconcile.Result{}, err
 	}
-	if len(ending) == 0 {
-		return reconcile.Result{}, nil
-	}
+	return reconcile.Result{RequeueAfter: nextStep}, nil
+}
+
+// deleteStep moves one root being retired towards Gone.
+func (a *Applier) deleteStep(ctx context.Context, env, name string) (reconcile.Result, error) {
 	if a.Dependents == nil {
 		return reconcile.Result{}, errors.New("releaseapply: Dependents is required to delete the roots being retired")
 	}
 	del := &roots.Deleter{Store: a.Roots, Dynamic: a.Dynamic, Dependents: a.Dependents}
-	st, err := del.Delete(ctx, env, ending[0])
+	st, err := del.Delete(ctx, env, name)
 	switch {
 	case errors.Is(err, roots.ErrChanged), errors.Is(err, roots.ErrStaleDecision):
 		return reconcile.Result{RequeueAfter: nextStep}, nil
 	case err != nil:
-		return reconcile.Result{}, fmt.Errorf("delete root %s: %w", ending[0], err)
+		return reconcile.Result{}, fmt.Errorf("delete root %s: %w", name, err)
 	case st == roots.StateTerminating:
 		// The garbage collector deletes its dependents first.
 		return reconcile.Result{RequeueAfter: pendingRetry}, nil
 	}
 	return reconcile.Result{RequeueAfter: nextStep}, nil
+}
+
+// pendingRoot is a root no revision uses, and whether it leads routes to instances.
+type pendingRoot struct {
+	name    string
+	routing bool
+}
+
+// routingUnits are the units whose roots hold IngressRoutes that lead to workload instances.
+var routingUnits = map[loopruntimev1.OwnershipUnit]bool{
+	loopruntimev1.OwnershipUnitRoutes: true, loopruntimev1.OwnershipUnitDomain: true, loopruntimev1.OwnershipUnitCanary: true,
+}
+
+// routingFirst orders roots no revision uses: those that lead routes first, then the others, each by
+// name. A root's unit is read from its OwnershipRoot; one that is gone leads nothing.
+func (a *Applier) routingFirst(ctx context.Context, namespace string, names []string) ([]pendingRoot, error) {
+	out := make([]pendingRoot, 0, len(names))
+	for _, name := range names {
+		root := &loopruntimev1.OwnershipRoot{}
+		err := a.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, root)
+		switch {
+		case apierrors.IsNotFound(err):
+		case err != nil:
+			return nil, fmt.Errorf("read root %s: %w", name, err)
+		}
+		out = append(out, pendingRoot{name: name, routing: err == nil && routingUnits[root.Spec.Unit]})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].routing != out[j].routing {
+			return out[i].routing
+		}
+		return out[i].name < out[j].name
+	})
+	return out, nil
 }
 
 // routesConverged reports whether every router serves the confirmed revision's routes from the
