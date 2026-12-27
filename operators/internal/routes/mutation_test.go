@@ -13,6 +13,27 @@ import (
 // tests that must fail with it, and what they must say (see package mutationtest). A cause is
 // what the test prints only when the guard is gone: "(<nil>)" is srv-r1 taken for drained.
 var mutants = []mutationtest.Mutant{
+	{Name: "the probe skips a router pod it cannot reach", Edits: []mutationtest.Edit{
+		{File: "probe.go", From: "\tif err != nil {\n\t\treturn fmt.Errorf(\"%w: router pod %s/%s cannot be reached: %w\", ErrNotConverged, pod.Namespace, pod.Name, err)", To: "\tif err != nil {\n\t\treturn nil\n\t\treturn fmt.Errorf(\"%w: router pod %s/%s cannot be reached: %w\", ErrNotConverged, pod.Namespace, pod.Name, err)"}},
+		CaughtBy: []string{"TestARouterThePortForwardCannotReachHoldsTheRoute"}, Cause: "cannot be reached"},
+	{Name: "the probe asks only the first router pod", Edits: []mutationtest.Edit{
+		{File: "probe.go", From: "\t\tasked++\n\t}", To: "\t\tasked++\n\t\tbreak\n\t}"}},
+		CaughtBy: []string{"TestOneRouterOnTheOldInstanceHoldsTheRoute"}, Cause: "the second router serves revision 1"},
+	{Name: "the probe counts answers that are not in a row", Edits: []mutationtest.Edit{
+		{File: "probe.go", From: "\t\t\trun, last = 0, fmt.Sprintf(\"%s %q\", RevisionHeader, got.revision)", To: "\t\t\tlast = fmt.Sprintf(\"%s %q\", RevisionHeader, got.revision)"}},
+		CaughtBy: []string{"TestAnswersMustComeInARow"}, Cause: "a router that alternates"},
+	{Name: "the probe refuses a 5xx on the instance's route", Edits: []mutationtest.Edit{
+		{File: "probe.go", From: "\t\tcase !slices.Equal(got.revision, []string{want}):", To: "\t\tcase got.status >= 500:\n\t\t\trun, last = 0, fmt.Sprintf(\"status %d\", got.status)\n\t\tcase !slices.Equal(got.revision, []string{want}):"}},
+		CaughtBy: []string{"TestOnlyTheInstancesOwnAnswerCounts"}, Cause: "status 502"},
+	{Name: "the probe takes any revision", Edits: []mutationtest.Edit{
+		{File: "probe.go", From: "case !slices.Equal(got.revision, []string{want}):", To: "case len(got.revision) == 0 && !slices.Equal(got.revision, []string{want}):"}},
+		CaughtBy: []string{"TestOnlyTheInstancesOwnAnswerCounts", "TestOneRouterOnTheOldInstanceHoldsTheRoute"}, Cause: "ErrNotConverged"},
+	{Name: "the probe proves a route with no router to ask", Edits: []mutationtest.Edit{
+		{File: "probe.go", From: "\tif asked == 0 {\n", To: "\tif asked < 0 {\n"}},
+		CaughtBy: []string{"TestNoRouterToAskProvesNothing"}, Cause: "no router pod"},
+	{Name: "the probe asks one host of the route", Edits: []mutationtest.Edit{
+		{File: "probe.go", From: "\t\tif err := p.servesOn(ctx, pod, address, host, route.Revision); err != nil {\n\t\t\treturn err\n\t\t}\n", To: "\t\tif err := p.servesOn(ctx, pod, address, host, route.Revision); err != nil {\n\t\t\treturn err\n\t\t}\n\t\tbreak\n"}},
+		CaughtBy: []string{"TestEveryRouterServingTheInstanceConverges"}, Cause: "want 3 per host"},
 	{Name: "a disabled weighted service serves its weights", Edits: []mutationtest.Edit{
 		{File: "weights.go", From: "if wrr.Status == \"disabled\" {", To: "if false {"}},
 		CaughtBy: []string{"TestReplicaThatCannotShowItsWeightsServesNone"}},

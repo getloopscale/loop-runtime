@@ -5,6 +5,7 @@ package celldelivery_test
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -19,11 +20,13 @@ import (
 // placementOf runs every root of s under <root>-r<revision>, and serves every workload from
 // the instance of serving.
 func placementOf(s celldelivery.Snapshot, revision, serving string) celldelivery.Placement {
-	p := celldelivery.Placement{Roots: map[string]string{}, Serving: map[string]string{}}
+	p := celldelivery.Placement{Roots: map[string]string{}, Serving: map[string]string{}, Revisions: map[string]int64{}}
 	for _, r := range s.Roots {
 		p.Roots[r.Name] = r.Name + "-r" + revision
 		if r.Unit == loopruntimev1.OwnershipUnitWorkload {
 			p.Serving[r.Name] = r.Name + "-r" + serving
+			p.Revisions[p.Roots[r.Name]], _ = strconv.ParseInt(revision, 10, 64)
+			p.Revisions[p.Serving[r.Name]], _ = strconv.ParseInt(serving, 10, 64)
 		}
 	}
 	return p

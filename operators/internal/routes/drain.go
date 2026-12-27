@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -264,32 +265,12 @@ func (r Routers) Rawdata(ctx context.Context, pod corev1.Pod) ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	transport, upgrader, err := forwardTransport(ctx, r.Config)
+	local, stop, err := forwardPort(ctx, r.Kube, r.Config, pod, r.Port)
 	if err != nil {
 		return nil, err
 	}
-	url := r.Kube.CoreV1().RESTClient().Post().Resource("pods").Namespace(pod.Namespace).Name(pod.Name).SubResource("portforward").URL()
-	dialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport}, http.MethodPost, url)
-	stop, ready := make(chan struct{}), make(chan struct{})
-	defer close(stop)
-	forward, err := portforward.NewOnAddresses(dialer, []string{"127.0.0.1"}, []string{"0:" + r.Port}, stop, ready, io.Discard, io.Discard)
-	if err != nil {
-		return nil, err
-	}
-	failed := make(chan error, 1)
-	go func() { failed <- forward.ForwardPorts() }()
-	select {
-	case <-ready:
-	case err := <-failed:
-		return nil, fmt.Errorf("port forward: %w", err)
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	ports, err := forward.GetPorts()
-	if err != nil || len(ports) != 1 {
-		return nil, fmt.Errorf("port forward: no local port (%v)", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/api/rawdata", ports[0].Local), nil)
+	defer stop()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s/api/rawdata", local), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -302,6 +283,44 @@ func (r Routers) Rawdata(ctx context.Context, pod corev1.Pod) ([]byte, error) {
 		return nil, fmt.Errorf("/api/rawdata answered %s", resp.Status)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+}
+
+// forwardPort forwards a local port to port of pod through the API server, until stop is called
+// or ctx ends, and returns the local address. A port forward reaches the pod's loopback and is
+// held to the RBAC of pods/portforward, not to the network policies of the operator's namespace.
+func forwardPort(ctx context.Context, kube kubernetes.Interface, config *rest.Config, pod corev1.Pod, port string) (string, func(), error) {
+	if config == nil {
+		return "", nil, errors.New("routes: no client configuration to forward a port with")
+	}
+	transport, upgrader, err := forwardTransport(ctx, config)
+	if err != nil {
+		return "", nil, err
+	}
+	url := kube.CoreV1().RESTClient().Post().Resource("pods").Namespace(pod.Namespace).Name(pod.Name).SubResource("portforward").URL()
+	dialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport}, http.MethodPost, url)
+	stopCh, ready := make(chan struct{}), make(chan struct{})
+	stop := sync.OnceFunc(func() { close(stopCh) })
+	forward, err := portforward.NewOnAddresses(dialer, []string{"127.0.0.1"}, []string{"0:" + port}, stopCh, ready, io.Discard, io.Discard)
+	if err != nil {
+		return "", nil, err
+	}
+	failed := make(chan error, 1)
+	go func() { failed <- forward.ForwardPorts() }()
+	select {
+	case <-ready:
+	case err := <-failed:
+		stop()
+		return "", nil, fmt.Errorf("port forward to %s/%s: %w", pod.Namespace, pod.Name, err)
+	case <-ctx.Done():
+		stop()
+		return "", nil, ctx.Err()
+	}
+	ports, err := forward.GetPorts()
+	if err != nil || len(ports) != 1 {
+		stop()
+		return "", nil, fmt.Errorf("port forward to %s/%s: no local port (%w)", pod.Namespace, pod.Name, err)
+	}
+	return fmt.Sprintf("127.0.0.1:%d", ports[0].Local), stop, nil
 }
 
 // DefaultReadTimeout bounds a read of a replica when Routers.ReadTimeout is zero.
