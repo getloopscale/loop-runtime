@@ -2268,6 +2268,11 @@ RetirementCompletes ==
   \A u \in Units : (Open /\ st[u] = "Retained" /\ u \notin TrueProtected)
                      ~> ((st[u] = "Gone" /\ \A d \in Units : secret[d] # u) \/ u \in TrueProtected \/ ~Open)
 
+\* RetirementCompletes for the behaviors whose candidate is given up or activated for good: a
+\* candidate held in compensated with a lost answer and no deadline (no ApiFail) keeps every
+\* retirement waiting, for a reason that is not the one a scenario without the deadline checks.
+RetirementCompletesOnceSettled == (<>[](dec.candidate = 0)) => RetirementCompletes
+
 \* An entry a chain renamed to its attempt goes back to the stable manager,
 \* or the object stops being the operator's to write (deleted, or the barrier
 \* closed for the deletion of the environment). A conflict, a lost answer and

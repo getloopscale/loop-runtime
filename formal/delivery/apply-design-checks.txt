@@ -120,7 +120,7 @@ quick apply-design-progress-held-converge-never-released property:Converges
 quick apply-design-progress-held-deadline pass
 quick apply-design-progress-converge-without-content-protection property:RetirementCompletes
 quick apply-design-progress-compensate-reuse pass
-quick apply-design-progress-compensate-reuse-without-confirmed-rewrite property:RetirementCompletes
+quick apply-design-progress-compensate-reuse-without-confirmed-rewrite property:RetirementCompletesOnceSettled
 quick apply-design-progress-reroute pass
 deep apply-design-progress-reroute-reuse-deep pass
 quick apply-design-progress-reroute-without-stale-route-first property:Converges
