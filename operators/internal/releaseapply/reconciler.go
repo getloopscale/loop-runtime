@@ -139,6 +139,13 @@ func statusApply(release *loopruntimev1.EnvironmentRelease, status loopruntimev1
 	if err != nil {
 		return nil, fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
 	}
+	// confirmedRevision and candidateRevision restate the roots record, which keeps them:
+	// they hold no state of their own. An operator that does not know them drops them with
+	// its next write and loses nothing, and this one writes them again before any effect
+	// (Applier.Settle). So they count toward no schema: counting them would make this
+	// release wait for a published release that knows them before it could write them, and
+	// would make the release before it refuse every status that holds them
+	// (TestAnOperatorThatDoesNotKnowTheRestatedRevisionsKeepsOperating).
 	projected := withoutProjections(st)
 	required, err := requiredSchema(since, st)
 	if err != nil {
