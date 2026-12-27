@@ -13,6 +13,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -106,5 +107,69 @@ func TestAPassLeavesTheReplicasOfAnAutoscaledDeploymentToItsAutoscaler(t *testin
 	}
 	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 3 {
 		t.Fatalf("the pass after the scale up left the Deployment at %v replicas, want the autoscaler's 3", dep.Spec.Replicas)
+	}
+}
+
+// autoscaledWorker is the worker of componentSnapshot with a ScaledObject on its Deployment,
+// applied at two replicas over a floor of one.
+func autoscaledWorker(t *testing.T, namespace string) []byte {
+	t.Helper()
+	snap, err := celldelivery.ParseSnapshot(componentSnapshot(t, namespace, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range snap.Objects {
+		if o.Manifest["kind"] == "Deployment" {
+			if err := unstructured.SetNestedField(o.Manifest, int64(2), "spec", "replicas"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	snap.Objects = append(snap.Objects, celldelivery.SnapshotObject{Root: "app-workload", Manifest: map[string]any{
+		"apiVersion": "keda.sh/v1alpha1", "kind": "ScaledObject", "metadata": map[string]any{"name": "app-scaledobject", "namespace": namespace},
+		"spec": map[string]any{"scaleTargetRef": map[string]any{"name": "app"}, "minReplicaCount": int64(1), "maxReplicaCount": int64(4),
+			"triggers": []any{map[string]any{"type": "cpu", "metricType": "Utilization", "metadata": map[string]any{"value": "70"}}}},
+	}})
+	b, err := celldelivery.EncodeSnapshot(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := celldelivery.ParseSnapshot(b); err != nil {
+		t.Fatalf("the fixture's snapshot: %v", err)
+	}
+	return b
+}
+
+// An autoscaled component is Ready at the replicas its autoscaler chose: the health read's
+// dry run applies the same Deployment the pass applied, without the replicas the HPA owns,
+// so it finds the template applied. A dry run of the rendered replicas would conflict with
+// the HPA and keep the component at TemplateNotApplied for as long as the HPA holds it.
+func TestAnAutoscaledComponentIsReadyAtTheReplicasOfItsAutoscaler(t *testing.T) {
+	f := componentOf(t, func(ns string) []byte { return autoscaledWorker(t, ns) }, nil)
+	f.passes(t)
+	ctx, ns := context.Background(), f.release.Namespace
+	dep := &appsv1.Deployment{}
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "app"}, dep); err != nil {
+		t.Fatal(err)
+	}
+	scale := &autoscalingv1.Scale{}
+	if err := admin.SubResource("scale").Get(ctx, dep, scale); err != nil {
+		t.Fatal(err)
+	}
+	scale.Spec.Replicas = 1
+	if err := admin.SubResource("scale").Update(ctx, dep, client.WithSubResourceBody(scale), client.FieldOwner("kube-controller-manager")); err != nil {
+		t.Fatal(err)
+	}
+	f.rollOut(t, false)
+	f.passes(t)
+	cond, comp := f.ready(t)
+	if cond == nil || cond.Status != metav1.ConditionTrue || comp.State != loopruntimev1.ComponentReady {
+		t.Fatalf("at the autoscaler's replica, ready: Ready %+v, component %+v; want both ready", cond, comp)
+	}
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "app"}, dep); err != nil {
+		t.Fatal(err)
+	}
+	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 1 {
+		t.Fatalf("the Deployment is at %v replicas, want the autoscaler's 1", dep.Spec.Replicas)
 	}
 }
