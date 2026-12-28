@@ -19,10 +19,6 @@ import (
 	"github.com/getloopscale/loop-runtime/infra/tests/livetest/alertsignals"
 )
 
-// No staging cell runs the write barrier: cellBarrier.enabled defaults to false and the cell
-// helmfile does not set it (#1538). The metrics store loads its two alerts anyway.
-const barrierIssue = "#1538"
-
 // barrierRegistrationsFile holds the webhooks the barrier server registers, generated from
 // barrierserver.Registrations (operators/cmd/cell-operator). The path is from this package's
 // directory, where go test runs.
@@ -35,12 +31,14 @@ const (
 	barrierUnreachableSelector = `apiserver_admission_webhook_rejection_count{error_type="calling_webhook_error",name=~".*(barrier|exclusive)\\.runtime\\.getloopscale\\.com|scale-(bounds|chain)\\.runtime\\.getloopscale\\.com"}`
 )
 
-// withBarrierOff is unseen with the barrier's two alerts excused, as Disabled entries. The
-// rejection counter of the Unreachable alert has no series while the barrier is healthy, so
-// it cannot tell that the barrier runs: its entry is judged by the API server's requests to
-// the webhooks the registrations file names. A registered webhook the alert's name matcher
-// does not cover is refused, since the alert would stay silent while that webhook fails.
-func withBarrierOff(unseen map[string]alertsignals.Unseen, registrationsFile string) (map[string]alertsignals.Unseen, error) {
+// withBarrierServed is unseen with the barrier's Unreachable alert excused: cell-1 serves the
+// barrier (#1538), and the rejection counter that alert reads has no series while every
+// barrier webhook answers. Its evidence is the API server's requests to the webhooks the
+// registrations file names, which a cell running the barrier makes at each CREATE, so a
+// barrier the API server never calls is not taken for a healthy one. A registered webhook the
+// alert's name matcher does not cover is refused, since the alert would stay silent while
+// that webhook fails. The ReplicasLow alert reads the Deployment's replicas, which exist.
+func withBarrierServed(unseen map[string]alertsignals.Unseen, registrationsFile string) (map[string]alertsignals.Unseen, error) {
 	names, err := webhookNames(registrationsFile)
 	if err != nil {
 		return nil, err
@@ -61,23 +59,16 @@ func withBarrierOff(unseen map[string]alertsignals.Unseen, registrationsFile str
 	requests := `apiserver_admission_webhook_request_total{name=~"` +
 		strings.ReplaceAll(strings.Join(quoted, "|"), `\`, `\\`) + `"}`
 
+	if _, ok := unseen[barrierUnreachableSelector]; ok {
+		return nil, fmt.Errorf("%s is excused twice", barrierUnreachableSelector)
+	}
 	out := maps.Clone(unseen)
-	for selector, u := range map[string]alertsignals.Unseen{
-		barrierReplicasSelector: {
-			Reason:   "no staging cell runs the write barrier (" + barrierIssue + "), so it has no Deployment",
-			Evidence: `kube_deployment_status_replicas_available{namespace="loop-runtime-system"}`,
-			Disabled: alertsignals.Disabled{Issue: barrierIssue, Running: barrierReplicasSelector},
-		},
-		barrierUnreachableSelector: {
-			Reason:   "no staging cell runs the write barrier (" + barrierIssue + "), so no API server calls its webhooks",
-			Evidence: `apiserver_admission_webhook_rejection_count`,
-			Disabled: alertsignals.Disabled{Issue: barrierIssue, Running: requests},
-		},
-	} {
-		if _, ok := out[selector]; ok {
-			return nil, fmt.Errorf("%s is excused twice", selector)
-		}
-		out[selector] = u
+	if out == nil {
+		out = map[string]alertsignals.Unseen{}
+	}
+	out[barrierUnreachableSelector] = alertsignals.Unseen{
+		Reason:   "the API server starts this counter at the first request it cannot send to a webhook, and every barrier webhook answers",
+		Evidence: requests,
 	}
 	return out, nil
 }

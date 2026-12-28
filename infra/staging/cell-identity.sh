@@ -17,6 +17,9 @@
 #   2. On core and every such cell, Secret loop-runtime-system/openbao-ca: the CA of OpenBao's
 #      server certificate (secrets-system/openbao-tls), by which the cluster's cert-manager
 #      Vault Issuers trust OpenBao.
+#   4. On every such cell, Service loop-runtime-system/loop-runtime-cell-gateway with no
+#      selector, at core's nodes on the gateway's NodePort (cellIdentity.gatewayNodePort): the
+#      delivery agent dials the name the gateway's certificate carries.
 #   3. On every such cell, Service secrets-system/openbao with no selector and its
 #      EndpointSlice at the secrets cluster's nodes on the NodePort, as core has it: the cell's
 #      cert-manager dials openbao.secrets-system.svc.cluster.local:8200, the name the server
@@ -71,6 +74,16 @@ for cluster in "${clusters[@]}"; do
   python3 -c 'import json,sys; m=json.load(open(sys.argv[1])).get(sys.argv[2]+"/"); sys.exit(0 if m and m.get("type")=="jwt" else 1)' \
     "$work/mounts.json" "jwt-$cluster" || die "OpenBao has no JWT mount jwt-$cluster: the openbao-init release did not provision it"
 done
+
+gateway_port=$(yq '.cellIdentity.gatewayPort // ""' "$ENVIRONMENT_FILE") || die "cannot read cellIdentity.gatewayPort from $ENVIRONMENT_FILE"
+gateway_node_port=$(yq '.cellIdentity.gatewayNodePort // ""' "$ENVIRONMENT_FILE") || die "cannot read cellIdentity.gatewayNodePort from $ENVIRONMENT_FILE"
+[[ "$gateway_port" =~ ^[0-9]+$ && "$gateway_node_port" =~ ^[0-9]+$ ]] ||
+  die "cellIdentity in $ENVIRONMENT_FILE must give gatewayPort and gatewayNodePort as numbers"
+# Core's worker nodes, where the cell gateway's NodePort answers.
+mapfile -t core_ips < <(kubectl --context core get nodes \
+  -l '!node-role.kubernetes.io/control-plane' \
+  -o 'jsonpath={range .items[*]}{.status.addresses[?(@.type=="InternalIP")].address}{"\n"}{end}')
+[[ ${#core_ips[@]} -gt 0 && -n "${core_ips[0]}" ]] || die "the core cluster has no worker node"
 
 mapfile -t node_ips < <(kubectl --context "$SECRETS_CONTEXT" get nodes \
   -l '!node-role.kubernetes.io/control-plane' \
@@ -154,4 +167,42 @@ endpoints:
 $endpoints
 EOF
   log "$cluster secrets-system/openbao points at ${node_ips[*]}:$NODE_PORT"
+
+  # The cell's way to core's cell gateway: the name its server certificate carries, at core's
+  # nodes on the gateway's NodePort.
+  gateway_endpoints=""
+  for ip in "${core_ips[@]}"; do
+    gateway_endpoints+="  - addresses: [\"$ip\"]"$'\n'"    conditions: {ready: true}"$'\n'
+  done
+  kubectl --context "$cluster" apply -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Service
+metadata:
+  name: loop-runtime-cell-gateway
+  namespace: loop-runtime-system
+  annotations:
+    loop-runtime.dev/points-at: "core's cell gateway (infra/staging/cell-identity.sh)"
+spec:
+  ports:
+    - name: cell-gateway
+      port: $gateway_port
+      targetPort: $gateway_node_port
+      protocol: TCP
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: loop-runtime-cell-gateway-core
+  namespace: loop-runtime-system
+  labels:
+    kubernetes.io/service-name: loop-runtime-cell-gateway
+addressType: IPv4
+ports:
+  - name: cell-gateway
+    port: $gateway_node_port
+    protocol: TCP
+endpoints:
+$gateway_endpoints
+EOF
+  log "$cluster loop-runtime-system/loop-runtime-cell-gateway points at ${core_ips[*]}:$gateway_node_port"
 done
