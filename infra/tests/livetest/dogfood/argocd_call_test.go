@@ -25,7 +25,7 @@ func applicationList(n int) string {
 }
 
 // The Applications of staging grow past 64 KiB within a day of validation rounds, and the
-// argocd-sync journey decoded a body cut at exactly 65536 bytes (#1835 is filed for it).
+// argocd-sync journey decoded a body cut at exactly 65536 bytes (#1835).
 func TestArgoCDCall_ReadsAListPastSixtyFourKiB(t *testing.T) {
 	body := applicationList(40)
 	if len(body) <= 64<<10 {
@@ -48,5 +48,19 @@ func TestArgoCDCall_ReadsAListPastSixtyFourKiB(t *testing.T) {
 	}
 	if len(list.Items) != 40 {
 		t.Fatalf("read %d Applications, want 40", len(list.Items))
+	}
+}
+
+// A body past the bound is an error that names the bound, never a body cut short that fails
+// later as a JSON syntax error.
+func TestArgoCDCall_RefusesABodyPastItsBound(t *testing.T) {
+	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(strings.Repeat(" ", argoCDMaxBody+1)))
+	}))
+	defer argo.Close()
+
+	_, err := argoCDCall(context.Background(), argo.Client(), http.MethodGet, argo.URL+"/api/v1/applications", "token", "")
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprint(argoCDMaxBody)) {
+		t.Fatalf("argoCDCall of a body past %d bytes = %v; want an error naming the bound", argoCDMaxBody, err)
 	}
 }
