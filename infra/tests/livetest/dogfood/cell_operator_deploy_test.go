@@ -470,3 +470,23 @@ func TestParseTenantDeliveryEnvironment(t *testing.T) {
 		t.Error("a Tenant that is not JSON passed")
 	}
 }
+
+// A failed clean up names every failure where the validate group's output keeps it: Ginkgo
+// shows an AfterAll failure that follows a failed step only with -vv, so the message alone
+// is lost.
+func TestReportCleanupFailures_WritesEveryFailure(t *testing.T) {
+	var out strings.Builder
+	err := ReportCleanupFailures(&out, "cell-operator-deploy", []error{errors.New("stop the recording proxy: boom"), errors.New("delete the identity i-1: 404")})
+	if err == nil {
+		t.Fatal("two failures gave no error")
+	}
+	for _, want := range []string{"cell-operator-deploy clean up: stop the recording proxy: boom\n", "cell-operator-deploy clean up: delete the identity i-1: 404\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the report %q does not hold %q", out.String(), want)
+		}
+	}
+	out.Reset()
+	if err := ReportCleanupFailures(&out, "cell-operator-deploy", nil); err != nil || out.Len() != 0 {
+		t.Errorf("no failure: %v, %q", err, out.String())
+	}
+}
