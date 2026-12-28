@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -44,11 +45,24 @@ func (f *effectsFixture) settle(t *testing.T) bool {
 	return done
 }
 
+// applyRead admits the spec's revision and applies it, on fresh reads, as a pass of the
+// reconciler does: the intent is recorded through the barrier first, and the effects start
+// only from a release whose status holds it.
 func (f *effectsFixture) applyRead(t *testing.T) {
 	t.Helper()
 	key := types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
-	if _, err := f.applier.Apply(context.Background(), read(t, key)); err != nil {
-		t.Fatalf("apply revision %d: %v", read(t, key).Spec.Revision, err)
+	r := read(t, key)
+	if d := releaseapply.Admit(r); d.Persist && !equality.Semantic.DeepEqual(d.Status, r.Status) {
+		if err := f.applier.RecordStatus(context.Background(), r, d.Status); err != nil {
+			t.Fatalf("admit revision %d: %v", r.Spec.Revision, err)
+		}
+		r = read(t, key)
+	}
+	if d := releaseapply.Admit(r); !d.Effects {
+		t.Fatalf("revision %d is not admitted for its effects: status %+v", r.Spec.Revision, r.Status)
+	}
+	if _, err := f.applier.Apply(context.Background(), r); err != nil {
+		t.Fatalf("apply revision %d: %v", r.Spec.Revision, err)
 	}
 }
 
