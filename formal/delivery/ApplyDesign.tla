@@ -55,7 +55,13 @@ CONSTANTS
   GNoHttpScaledObject, \* ... the admission refuses every HTTPScaledObject, so the add-on creates no ScaledObject of its own
   GWakeFirst,       \* ... the route leaves the interceptor only after the minimum is back to 1
   GFenceFresh,      \* ... a Doze or a mode change voids the fence the route was waiting on
-  GStatusFenced     \* "status": the barrier holds the operator's status write pending like any attempt
+  GStatusFenced,    \* "status": the barrier holds the operator's status write pending like any attempt
+  GAdmissionAnswer, \* the operator's own attempt ends on the API server's answer that the admission
+                    \* chain refused it after the barrier recorded it (#1246): a later webhook failed, or
+                    \* the barrier's own answer was lost. That answer is a 500 whose one cause is the
+                    \* dispatcher's "failed calling webhook", returned before storage runs
+  GAdmissionShape   \* ... and only that shape counts: a 5xx known by its code alone, such as the 504
+                    \* the API server answers while the handler still runs, is no such answer
 
 On(m) == m \in Mechanisms
 \* "revisions"  the agent delivers B and C
@@ -207,7 +213,7 @@ Dest(u) == IF GExclusiveIssuer THEN u ELSE <<1, "srv">>
 FreeSlot == {a \in Attempts : att[a].st = "free"}
 NoRun == [uid |-> 0, gen |-> 0, step |-> 0, w |-> 0, done |-> FALSE]
 NoAtt == [st |-> "free", prod |-> "op", kind |-> "unit", u |-> NoUnit, rv |-> 0, gen |-> 0, phaseRead |-> "Open",
-          lost |-> FALSE, ev |-> "none", next |-> FALSE, nrv |-> 0]
+          lost |-> FALSE, ev |-> "none", next |-> FALSE, nrv |-> 0, adm |-> FALSE]
 
 \* The monitor; each action ends with Mon.
 MonFinal == CASE Witness = 1 -> 4 [] Witness = 2 -> 3 [] Witness = 3 -> 4 [] Witness = 4 -> 3
@@ -436,7 +442,7 @@ Send(kind, prod, u) ==
     att' = [att EXCEPT ![a] = [st |-> "sent", prod |-> prod, kind |-> kind, u |-> u,
                                rv |-> IF kind \in UpdateKinds THEN urv[u] ELSE 0,
                                gen |-> auth.gen, phaseRead |-> auth.phase, lost |-> FALSE, ev |-> "none",
-                               next |-> FALSE, nrv |-> 0]]
+                               next |-> FALSE, nrv |-> 0, adm |-> FALSE]]
 
 Pending(kind, u) == \E a \in Attempts : att[a].kind = kind /\ att[a].u = u /\ att[a].st # "free"
 
@@ -467,7 +473,9 @@ Deny(a) ==
 \* the 5xx as evidence is the mutant.
 Timeout(a) ==
   /\ att[a].st = "admitted"
-  /\ att' = [att EXCEPT ![a].st = "executing", ![a].lost = TRUE, ![a].ev = IF GNo5xxProof THEN @ ELSE "5xx"]
+  /\ att' = [att EXCEPT ![a].st = "executing", ![a].lost = TRUE,
+                        ![a].ev = IF ~GNo5xxProof \/ (GAdmissionAnswer /\ ~GAdmissionShape /\ att[a].prod = "op")
+                                    THEN "5xx" ELSE @]
   /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
   /\ Mon
 
@@ -589,6 +597,29 @@ Refuse(a) ==
   /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, secret, ns, wk>>
   /\ Mon
 
+\* The admission chain refuses the request after the barrier recorded it: a
+\* later webhook fails (failure policy Fail). The API server answers 500 with
+\* the dispatcher's "failed calling webhook" before storage runs, so the
+\* request is never stored. Only the writer that sent it sees that answer.
+RefuseAtAdmission(a) ==
+  /\ att[a].st = "admitted"
+  /\ att' = [att EXCEPT ![a].st = "refused", ![a].adm = TRUE]
+  /\ OpFail(a)
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, secret, ns, wk>>
+  /\ Mon
+
+\* The barrier records the attempt and its own answer never reaches the API
+\* server (the webhook dies, or answers after the timeout): the API server
+\* refuses the request the same way, and the record holds the attempt.
+AdmitAnswerLost(a) ==
+  /\ att[a].st = "sent" /\ Admissible(a)
+  /\ att' = [att EXCEPT ![a].st = "refused", ![a].adm = TRUE]
+  /\ pend' = pend \cup {a}
+  /\ auth' = [auth EXCEPT !.ver = @ + 1]
+  /\ OpFail(a)
+  /\ UNCHANGED <<rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, secret, ns, wk>>
+  /\ Mon
+
 \* Evidence that ends an attempt (plan section 4.3). The API server's internal
 \* result (att[a].st) is never read by the resolution: only evidence an
 \* observer gets is, recorded in att[a].ev by the action that produces it.
@@ -603,8 +634,12 @@ Refuse(a) ==
 SetEv(a, e) == att' = [att EXCEPT ![a].ev = e]
 EvidenceUnchanged == UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
 
+\* An admission refusal is evidence only for the operator, which sent the
+\* request and reads its answer, and only with GAdmissionAnswer (FALSE is the
+\* code before #1246, which takes no 5xx at all).
 DeliverResult(a) ==
   /\ att[a].st \in {"stored", "refused"} /\ ~att[a].lost /\ att[a].ev = "none"
+  /\ att[a].adm => (GAdmissionAnswer /\ att[a].prod = "op")
   /\ SetEv(a, "answer") /\ EvidenceUnchanged /\ Mon
 
 \* The object this attempt created, found by the UID recorded for it (for the
@@ -746,7 +781,7 @@ SendApply(a) ==
        att' = [att EXCEPT ![a].next = TRUE,
                           ![b] = [st |-> "sent", prod |-> "op", kind |-> "update", u |-> att[a].u, rv |-> att[a].nrv,
                                   gen |-> auth.gen, phaseRead |-> auth.phase, lost |-> FALSE, ev |-> "none",
-                                  next |-> FALSE, nrv |-> 0]]
+                                  next |-> FALSE, nrv |-> 0, adm |-> FALSE]]
   /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
   /\ Mon
 
@@ -1706,7 +1741,7 @@ Next ==
   \/ RecordCompensation \/ CoreDelete \/ InvalidateRequest
   \/ \E a \in Attempts : Admit(a) \/ Deny(a) \/ Timeout(a) \/ Crash(a) \/ StoreUnit(a)
                          \/ StoreUpdate(a) \/ StoreWeighted(a) \/ StoreSecret(a) \/ Refuse(a)
-                         \/ StoreStatus(a)
+                         \/ RefuseAtAdmission(a) \/ AdmitAnswerLost(a) \/ StoreStatus(a)
                          \/ ResolveRead(a) \/ Forget(a) \/ RetryCreate(a)
                          \/ DeliverResult(a) \/ ReadUID(a) \/ PreconditionMoved(a) \/ AuditEvidence(a)
                          \/ ReadAbsent(a) \/ ReadPreexisting(a) \/ StoreAnalysis(a)
@@ -1937,6 +1972,11 @@ HeldReleased ==
   EnvironmentSettles =>
     \A u \in Units : \A g \in 1..2 :
       (<<u, g>> \in fl.held) ~> (<<u, g>> \notin fl.held \/ ~Live(st[u]) \/ ~Open)
+
+\* An attempt of the operator that the admission chain refused after the
+\* barrier recorded it leaves the record, with no audit log (#1246).
+AdmissionRefusalEnds ==
+  \A a \in Attempts : (a \in pend /\ att[a].adm /\ att[a].prod = "op") ~> (a \notin pend)
 
 \* With evidence, a deletion ends acknowledged and empty.
 DeletionCompletes == core.deleting ~> (fl.ack /\ EnvObjects = {})
