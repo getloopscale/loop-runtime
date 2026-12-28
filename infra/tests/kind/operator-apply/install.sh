@@ -54,7 +54,7 @@ fetch() {
 # The audit log directory kind.yaml shares with the runner.
 # A log left by an earlier cluster on this host would pass for the new API server's: it goes.
 audit_dir=/tmp/loop-runtime-kind-audit
-if kind get clusters | grep -qx "$cluster"; then
+if clusters="$(kind get clusters)" && grep -qxF -- "$cluster" <<<"$clusters"; then
   echo "kind cluster $cluster already exists: delete it first, its audit log is in $audit_dir" >&2
   exit 1
 fi

@@ -116,9 +116,9 @@ capture_config_state() {
                 env PGPASSWORD=loop-runtime-dev-password psql -U loop_runtime -d loop_runtime -tAc \
                 "SELECT max(version) FROM schema_migrations" 2>/dev/null | tr -d '[:space:]' || echo "0")"
     if [ -z "$pg_max" ] ; then pg_max=0 ; fi
-    if kubectl --context="$CONTEXT" -n loop-runtime-system exec -i postgresql-0 -c postgresql -- \
+    if plan_limits="$(kubectl --context="$CONTEXT" -n loop-runtime-system exec -i postgresql-0 -c postgresql -- \
          env PGPASSWORD=loop-runtime-dev-password psql -U loop_runtime -d loop_runtime -tAc \
-         "SELECT 1 FROM information_schema.tables WHERE table_name='plan_limits'" 2>/dev/null | grep -q 1 ; then
+         "SELECT 1 FROM information_schema.tables WHERE table_name='plan_limits'" 2>/dev/null)" && grep -q 1 <<<"$plan_limits"; then
       plan_limits_present=true
     else
       plan_limits_present=false

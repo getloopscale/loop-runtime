@@ -191,7 +191,7 @@ jobs:
             --annotation "dev.getloopscale.tool.xnet=${xnet}" \
             --annotation "dev.getloopscale.tool.platform=${PLATFORM}" \
             --format go-template='{{.digest}}')
-          printf '%s' "${digest}" | grep -Eq '^sha256:[0-9a-f]{64}$' || { echo "::error::oras push gave no digest (got '${digest}')"; exit 1; }
+          [[ ${digest} =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::oras push gave no digest (got '${digest}')"; exit 1; }
           ref="${oci_repository}@${digest}"
           cosign sign --yes "${ref}"
           oras attach --artifact-type application/spdx+json "${ref}" "sbom.spdx.json:application/spdx+json"

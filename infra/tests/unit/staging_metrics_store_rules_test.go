@@ -267,6 +267,54 @@ func TestMetricsStoreKeepsItsRulesWhenItRefusesTheNewOnes(t *testing.T) {
 	}
 }
 
+// find lists a large input in more than a pipe holds. A check that stopped reading at the
+// first name that is not a rule file left find to die of SIGPIPE on its next write, and
+// pipefail turned the refusal into a pass: the file was loaded.
+func TestMetricsStoreRefusesAFileThatIsNotARuleFileAmongManyThatAre(t *testing.T) {
+	s := newStoreHost(t, "0", "0")
+	before := s.files()
+	var extra []*tar.Header
+	for i := range 3000 {
+		// Names as long as a plain tar header takes, so that find writes about 360 KiB.
+		name := fmt.Sprintf("%s-%04d.yml", strings.Repeat("r", 86), i)
+		if i%10 == 0 {
+			name = strings.TrimSuffix(name, ".yml") + ".txt"
+		}
+		extra = append(extra, &tar.Header{Name: name, Mode: 0o644, Size: 3, Typeflag: tar.TypeReg})
+	}
+
+	out, err := s.load(ruleTar(t, extra...))
+
+	if err == nil || !strings.Contains(out, "not a rule file") {
+		t.Fatalf("err = %v, want a refusal that names a file that is not a rule file\n%s", err, out)
+	}
+	if after := s.files(); !maps.Equal(after, before) {
+		t.Errorf("the store changed from %v to %v", before, after)
+	}
+}
+
+// A listing that fails is no listing: the rules it did not show are not known to be rule files.
+func TestMetricsStoreRefusesTheRulesWhenItCannotListThem(t *testing.T) {
+	s := newStoreHost(t, "0", "0")
+	find, err := exec.LookPath("find")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// It lists what is there and then fails, for the one listing of the rule files.
+	s.write(filepath.Join(filepath.Dir(s.dir), "bin", "find"),
+		fmt.Sprintf("#!/usr/bin/env bash\n%q \"$@\"\n[[ \"$2 $3\" != \"-type f\" ]]\n", find), 0o755)
+	before := s.files()
+
+	out, err := s.load(ruleTar(t))
+
+	if err == nil {
+		t.Fatalf("load-rules.sh exited 0 with a listing that failed\n%s", out)
+	}
+	if after := s.files(); !maps.Equal(after, before) {
+		t.Errorf("the store changed from %v to %v\n%s", before, after, out)
+	}
+}
+
 func TestStagingHostSendsTheRenderedRulesToTheStore(t *testing.T) {
 	for _, tool := range []string{"python3", "helm"} {
 		if _, err := exec.LookPath(tool); err != nil {

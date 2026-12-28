@@ -13,7 +13,8 @@ done
 [ "${#missing[@]}" = 0 ] || { echo "check-ci-parity: not in the image: ${missing[*]}" >&2; exit 1; }
 python3 -c 'import yaml' || { echo "check-ci-parity: python3 has no yaml module (PyYAML)" >&2; exit 1; }
 # yq must be mikefarah's v4, which the scripts call, not the Python wrapper of the same name.
-yq --version | grep -q 'mikefarah' || { echo "check-ci-parity: yq is not mikefarah/yq: $(yq --version)" >&2; exit 1; }
+yq_version=$(yq --version) && [[ $yq_version == *mikefarah* ]] ||
+  { echo "check-ci-parity: yq is not mikefarah/yq: ${yq_version:-}" >&2; exit 1; }
 
 # A tree owned by another user at /work, read with a HOME of its own, as a test that changes HOME
 # does: git must still accept it.

@@ -47,6 +47,9 @@ func init() {
 			if len(args) > 0 && args[0] == "get" {
 				return 1 // nothing exists yet: a cold bootstrap
 			}
+			if argsMatch(args, "apply -f -") {
+				drainStdin()
+			}
 			return 0 // apply, create namespace, label, annotate: accepted
 		},
 	})

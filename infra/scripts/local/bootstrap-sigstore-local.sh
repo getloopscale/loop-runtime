@@ -54,7 +54,7 @@ command -v helm >/dev/null || die "helm CLI required"
 
 # -- Step 1: Helm repo + install scaffold --
 log "Step 1/6: Ensuring helm repo sigstore"
-if ! helm repo list 2>/dev/null | grep -q '^sigstore\s'; then
+if ! repos="$(helm repo list 2>/dev/null)" || ! grep -q '^sigstore\s' <<<"$repos"; then
   helm repo add sigstore https://sigstore.github.io/helm-charts >/dev/null
 fi
 helm repo update sigstore >/dev/null

@@ -58,7 +58,9 @@ case "$phase" in
   *) echo "$usage" >&2; exit 2 ;;
 esac
 if (($# > 1)); then
-  if [[ "$phase" != platform || "$2" != --stage || $# -ne 3 ]] || ! printf '%s\n' "${stages[@]}" | grep -qx -- "$3"; then
+  # The stages are searched as text, not through a pipe: under pipefail grep -q exits at its
+  # match, and printf, still writing the stages after it, would fail the pipeline (#1706).
+  if [[ "$phase" != platform || "$2" != --stage || $# -ne 3 ]] || ! grep -qxF -- "$3" <<<"$(printf '%s\n' "${stages[@]}")"; then
     echo "$usage" >&2
     exit 2
   fi
