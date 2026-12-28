@@ -7031,6 +7031,10 @@ ALTER TABLE public.rollbacks ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY rollbacks_tenant_isolation ON public.rollbacks USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
 
+-- Name: rollbacks rollbacks_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY rollbacks_worker_cross_tenant ON public.rollbacks FOR SELECT TO loop_runtime_worker USING (true);
+
 -- Name: rollbacks rollbacks_worker_functions; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY rollbacks_worker_functions ON public.rollbacks TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
