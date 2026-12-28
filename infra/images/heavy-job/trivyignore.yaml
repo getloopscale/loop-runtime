@@ -401,3 +401,293 @@ vulnerabilities:
       - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
     statement: "Upstream test binary, no traffic, no secret (etcd: google.golang.org/grpc v1.71.1, fixed in 1.82.1; kube-apiserver: google.golang.org/grpc v1.72.1, fixed in 1.82.1)"
     expired_at: 2027-01-23
+
+  # promtool 2.55.1 (infra/tools/test-tools.lock) stays the upstream binary while the Prometheus
+  # servers run 2.x: the 3.x source build evaluates ranges differently and fails a rule test, and no
+  # 2.x release carries these fixes (#1852). It only runs `promtool test rules` on local files in
+  # test jobs. Found by trivy 0.70.0 on 2026-12-28 (heavy-job-image run 52337814599).
+  - id: CVE-2024-45337
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/crypto v0.26.0, fixed in 0.31.0)"
+    expired_at: 2027-01-27
+  - id: CVE-2024-45338
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/net v0.28.0, fixed in 0.33.0)"
+    expired_at: 2027-01-27
+  - id: CVE-2025-22868
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/oauth2 v0.23.0, fixed in 0.27.0)"
+    expired_at: 2027-01-27
+  - id: CVE-2025-22869
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/crypto v0.26.0, fixed in 0.35.0)"
+    expired_at: 2027-01-27
+  - id: CVE-2025-30204
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (github.com/golang-jwt/jwt/v5 v5.2.1, fixed in 5.2.2)"
+    expired_at: 2027-01-27
+  - id: CVE-2025-47913
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/crypto v0.26.0, fixed in 0.43.0)"
+    expired_at: 2027-01-27
+  - id: CVE-2025-61726
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed only in a Go release no promtool 2.x is built with)"
+    expired_at: 2027-01-27
+  - id: CVE-2025-61729
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed only in a Go release no promtool 2.x is built with)"
+    expired_at: 2027-01-27
+  - id: CVE-2025-68121
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed only in a Go release no promtool 2.x is built with)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-111943
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed in 1.26.10, 1.27.3)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-116591
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (github.com/klauspost/compress v1.17.9, fixed in 1.20.2)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-25679
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed only in a Go release no promtool 2.x is built with)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-25681
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/net v0.28.0, fixed in 0.55.0)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-27136
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/net v0.28.0, fixed in 0.55.0)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-27145
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed in 1.25.11, 1.26.4)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-32280
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed only in a Go release no promtool 2.x is built with)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-32281
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed only in a Go release no promtool 2.x is built with)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-32283
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed only in a Go release no promtool 2.x is built with)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-33186
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed only in a Go release no promtool 2.x is built with)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-33811
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed in 1.25.10, 1.26.3)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-33814
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/net v0.28.0, fixed in 0.53.0; stdlib v1.23.2, fixed in 1.25.10, 1.26.3)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-33818
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-39820
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed in 1.25.10, 1.26.3)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-39821
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/net v0.28.0, fixed in 0.57.0; stdlib v1.23.2, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-39822
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed in 1.25.12, 1.26.5, 1.27.0-rc.2)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-39828
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/crypto v0.26.0, fixed in 0.52.0)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-39829
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/crypto v0.26.0, fixed in 0.52.0)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-39830
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/crypto v0.26.0, fixed in 0.52.0)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-39831
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/crypto v0.26.0, fixed in 0.52.0)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-39832
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/crypto v0.26.0, fixed in 0.52.0)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-39835
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/crypto v0.26.0, fixed in 0.52.0)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-39836
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed in 1.25.10, 1.26.3)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-42499
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed in 1.25.10, 1.26.3)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-42504
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed in 1.25.11, 1.26.4)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-42508
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/crypto v0.26.0, fixed in 0.52.0)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-46597
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/crypto v0.26.0, fixed in 0.52.0)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-46600
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/net v0.28.0, fixed in 0.56.0)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-56851
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/text v0.18.0, fixed in 0.41.0)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-56852
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/text v0.18.0, fixed in 0.39.0)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-56853
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-56854
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/crypto v0.26.0, fixed in 0.55.0)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-56858
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-56859
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-56860
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-56862
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-63209
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (github.com/klauspost/compress v1.17.9, fixed in 1.18.7)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-78661
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/net v0.28.0, fixed in 0.62.0)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-78667
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed in 1.26.9, 1.27.2)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-78669
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/net v0.28.0, fixed in 0.60.0; stdlib v1.23.2, fixed in 1.26.9, 1.27.2)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-84304
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (google.golang.org/grpc v1.66.0, fixed in 1.83.1)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-84445
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (google.golang.org/grpc v1.66.0, fixed in 1.82.2, 1.83.2, 1.84.0-dev.0.20260825144003-d5a41119e0e3, 1.85.0-dev.0.20260825072537-93e31b48545e)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-97031
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed in 1.26.9, 1.27.2)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-97044
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (golang.org/x/net v0.28.0, fixed in 0.64.0; stdlib v1.23.2, fixed in 1.26.12, 1.27.5)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-97048
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed in 1.26.12, 1.27.5)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-97049
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed in 1.26.12, 1.27.5)"
+    expired_at: 2027-01-27
+  - id: CVE-2026-97053
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (stdlib v1.23.2, fixed in 1.26.12, 1.27.5)"
+    expired_at: 2027-01-27
+  - id: GHSA-hrxh-6v49-42gf
+    paths:
+      - "opt/test-tools/promtool"
+    statement: "Upstream test binary held at the servers' Prometheus 2.x, no traffic, no secret, #1852 (google.golang.org/grpc v1.66.0, fixed in 1.82.1)"
+    expired_at: 2027-01-27
