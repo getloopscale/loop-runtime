@@ -33,6 +33,7 @@ import (
 	"time"
 
 	apiv1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/pkg/domain"
 	"github.com/getloopscale/loop-runtime/pkg/sourceupload"
 )
 
@@ -280,6 +281,9 @@ func (e *Engine) json(ctx context.Context, method, path string, headers map[stri
 		if err != nil {
 			return fmt.Errorf("encode the body of %s %s: %w", method, path, err)
 		}
+		if err := refuseAReservedEnvironment(method, path, raw); err != nil {
+			return err
+		}
 		body = bytes.NewReader(raw)
 		if headers == nil {
 			headers = map[string]string{}
@@ -287,6 +291,27 @@ func (e *Engine) json(ctx context.Context, method, path string, headers map[stri
 		headers["Content-Type"] = "application/json"
 	}
 	return e.do(ctx, method, path, headers, body, out)
+}
+
+// refuseAReservedEnvironment fails a request to create an environment the API refuses to
+// create (domain.ReservedEnvironmentName), before it is sent: a journey that asks for one is
+// wrong, and the unit tests see it without staging. production is the environment a
+// project's bootstrap creates; a journey reads it, it never asks for it.
+func refuseAReservedEnvironment(method, path string, body []byte) error {
+	if method != http.MethodPost || path != "/api/v1/environments" {
+		return nil
+	}
+	var request struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		return fmt.Errorf("read the environment name of %s %s: %w", method, path, err)
+	}
+	if domain.ReservedEnvironmentName(request.Name) {
+		return fmt.Errorf("%s %s with name %q: the API refuses a reserved environment name; a project's %s comes from its bootstrap",
+			method, path, request.Name, domain.DefaultPermanentEnv)
+	}
+	return nil
 }
 
 // ProbeTarget is the project the journey deploys to.

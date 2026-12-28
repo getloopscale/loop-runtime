@@ -9,8 +9,9 @@
 // operator:
 //
 //	step 1  a new account's team, pinned to the operator's cell before it has a project,
-//	        creates a project and its production environment; the API answers the
-//	        environment's UUID and the cell, and the outbox registered it there
+//	        creates a project; its bootstrap gives it a production environment whose
+//	        delivery record on the Tenant names a UUID and the cell, and the outbox
+//	        registered it there
 //	step 2  the `loopscale` package from npm deploys the probe app with the round's marker
 //	        in its version.txt
 //	step 3  the API: the release is ACTIVE; the outbox has revision 1 alone, one deploy
@@ -210,7 +211,7 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 		Expect(errors.Join(failures...)).ToNot(HaveOccurred(), "clean up")
 	})
 
-	It("step 1: creates a project and an environment the API registers for delivery on the operator's cell", func() {
+	It("step 1: creates a project whose production environment the API registers for delivery on the operator's cell", func() {
 		placed, err := TenantCell(ctx, HostKubectl, core, tenantID)
 		must("step 1: read the Tenant", err)
 		Expect(placed).To(Equal(cell), "step 1: the Tenant %s names its cell", tenantID)
@@ -218,8 +219,10 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 		must("step 1: create the project", err)
 		Expect(team).To(Equal(tenantID), "step 1: the project belongs to the pinned team")
 
-		created, err := engine.CreateDeliveryEnvironment(ctx, cellOperatorDeployProject, ProbeEnvironment)
-		must("step 1: create the environment", err)
+		// The project's bootstrap creates its production environment, as it does for every
+		// customer: the API refuses to create one (domain.ReservedEnvironmentName).
+		created, err := TenantDeliveryEnvironmentOf(ctx, HostKubectl, core, tenantID, cellOperatorDeployProject, ProbeEnvironment)
+		must("step 1: read the delivery record of the project's "+ProbeEnvironment, err)
 		Expect(created.CellID).To(Equal(cell), "step 1: the API places the environment on the team's cell")
 		environmentUID = created.UID
 

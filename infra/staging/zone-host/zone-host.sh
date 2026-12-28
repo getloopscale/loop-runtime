@@ -35,8 +35,10 @@
 #   zone-host.sh verify <vpc-cidr> <vpc-network-mtu>
 #       On the staging host, after the rebuild's infrastructure: the zone host was installed,
 #       the Docker network whose subnet is the VPC's CIDR has the MTU, and vx-vpc is on its
-#       bridge. Fails otherwise, so a rebuild never installs the platform on a cell whose
-#       remote zone cannot reach it. Waits ZONE_VERIFY_SECONDS (60) for the keeper's attach.
+#       bridge, and a node container on each zone host reaches every service only the staging
+#       host has (STAGING_HOST_SERVICES). Fails otherwise, so a rebuild never installs the
+#       platform on a cell whose remote zone cannot reach it. Waits ZONE_VERIFY_SECONDS (60) for
+#       the keeper's attach.
 #   zone-host.sh engine <docker-ce-version> <containerd-version>
 #       On the zone host: Docker Engine from Docker's apt repository at the versions the
 #       staging host runs, held there, and the kernel limits the staging host has.
@@ -63,6 +65,20 @@ WG_MTU=1420
 VXLAN=vx-vpc
 VNI=4240
 VXLAN_PORT=4789
+# The metrics store's address in wg-metrics (metrics-store/wireguard.sh), a tunnel that ends
+# on the staging host only.
+METRICS_STORE_ADDRESS=10.77.0.1
+# The emulator's Docker network and its gateway, where the emulator listens
+# (systemd/aws-emulator.service): the AWS APIs and ECR on 9597, RDS on 5432 and ElastiCache on
+# 6379. The whole network is the staging host's; the zone host has none of it.
+EMULATOR_NETWORK=172.29.0.0/16
+EMULATOR_ADDRESS=172.29.0.1
+# What only the staging host has and the nodes use, in one place: the zone host routes these
+# through the VPC's gateway (attach), and verify reaches these services from a node of the
+# zone host. 172.17.0.0/16 is not here: each host has its own docker0 there, and no node uses
+# the staging host's.
+STAGING_HOST_ROUTES=("$METRICS_STORE_ADDRESS/32" "$EMULATOR_NETWORK")
+STAGING_HOST_SERVICES=("$EMULATOR_ADDRESS:9597" "$EMULATOR_ADDRESS:5432" "$EMULATOR_ADDRESS:6379" "$METRICS_STORE_ADDRESS:9090")
 KEY="$ROOT/etc/wireguard/$IFACE.key"
 CONF="$ROOT/etc/wireguard/$IFACE.conf"
 STATE="$ROOT/etc/loop-runtime-staging/zone-link.env"
@@ -187,6 +203,29 @@ attach() {
   ip link set "$VXLAN" master "$bridge" || fail "putting $VXLAN on $bridge"
   ip link set "$VXLAN" up || fail "bringing $VXLAN up"
   echo "zone-host.sh: $VXLAN is on $bridge (network $name, MTU $mtu)"
+  if [[ $LINK_SELF == "$ZONE_ADDRESS" ]]; then
+    route_staging_host "$bridge"
+  fi
+}
+
+# route_staging_host <bridge>: on the zone host, the nodes' traffic to what only the staging
+# host has (STAGING_HOST_ROUTES) goes to the VPC's gateway on the staging host, over the VPC's
+# network. The nodes' gateway here is this host's bridge, whose own route to those addresses
+# leads to the internet: the Prometheus agent of a cell node on this host timed out on every
+# remote write (#1869), and the image policy webhook on every pull of the image's manifest
+# from ECR (#1873). The staging host has the emulator's network itself and routes the metrics
+# store into wg-metrics, masquerading as it does for its own nodes. The VPC's gateway is the
+# first address of its CIDR, as in AWS.
+route_staging_host() {
+  local bridge="$1" network a b c d gateway prefix
+  network="${VPC_CIDR%/*}"
+  IFS=. read -r a b c d <<<"$network"
+  gateway="$a.$b.$c.$((d + 1))"
+  for prefix in "${STAGING_HOST_ROUTES[@]}"; do
+    ip route replace "$prefix" via "$gateway" dev "$bridge" ||
+      fail "routing $prefix through the staging host"
+    echo "zone-host.sh: $prefix is reached through $gateway, the staging host"
+  done
 }
 
 # attach_reported: attach as its own process, so a refusal or a failed step stops that
@@ -235,6 +274,35 @@ verify() {
   [[ $master == "$bridge" ]] ||
     fail "$VXLAN is on '${master:-no bridge}', not $bridge of network $name: see journalctl -u loop-runtime-zone-link"
   echo "zone-host.sh: network $name has MTU $mtu and $VXLAN is on $bridge"
+  verify_reach "$deadline"
+}
+
+# verify_reach <deadline>: from a node container on each zone host's engine, every service of
+# STAGING_HOST_SERVICES accepts a TCP connection, retried until the deadline for the keeper's
+# attach. A route missing on a zone host is found here, by the rebuild, and not by a journey
+# whose pod landed there (#1869, #1873).
+verify_reach() {
+  local deadline="$1" engine node service missing
+  while read -r engine; do
+    [[ -n $engine ]] || continue
+    while :; do
+      node="$(docker --host "$engine" ps --filter label=io.x-k8s.kind.role --format '{{.Names}}' | head -n 1)"
+      missing=()
+      if [[ -n $node ]]; then
+        for service in "${STAGING_HOST_SERVICES[@]}"; do
+          docker --host "$engine" exec "$node" timeout 5 bash -c "exec 3<>/dev/tcp/${service%:*}/${service##*:}" 2>/dev/null ||
+            missing+=("$service")
+        done
+        ((${#missing[@]} == 0)) && break
+      fi
+      ((SECONDS < deadline)) || break
+      sleep 2
+    done
+    [[ -n $node ]] || fail "no node container runs on the zone host's engine $engine to reach the staging host from"
+    ((${#missing[@]} == 0)) ||
+      fail "node $node on $engine does not reach ${missing[*]}: the zone host's route to the staging host is missing (zone-host.sh attach)"
+    echo "zone-host.sh: node $node on $engine reaches ${STAGING_HOST_SERVICES[*]}"
+  done < <(python3 -I -c 'import json,sys; [print(z["docker_host"]) for z in json.load(open(sys.argv[1])).get("zones", {}).values()]' "$ZONE_FILE")
 }
 
 engine() {
