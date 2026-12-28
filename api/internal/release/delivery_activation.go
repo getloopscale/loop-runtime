@@ -72,6 +72,18 @@ func (a DeliveryActivation) AnnounceDeliveryActivation(ctx context.Context, tx d
 	return nil
 }
 
+// AnnounceDeliveryRollback points, in tx, the environment target at the release the rollback
+// brought back, as the GitOps rollback does (RollbackOrchestrator.activateTarget). A rollback
+// is no deploy: it writes no deploy events and queues no deploy effects, and the rollback
+// counter counts it (deliverydecision.RollbackCounter).
+func (a DeliveryActivation) AnnounceDeliveryRollback(ctx context.Context, tx db.DBTX, rollback store.DeliveredRollback) error {
+	if err := a.EnvTargets.SetDelivered(ctx, tx, rollback.TenantID, rollback.ProjectID, rollback.Environment,
+		rollback.ReleaseID, rollback.RequestedBy, rollback.CorrelationID); err != nil {
+		return fmt.Errorf("delivery rollback: set the target of %s/%s: %w", rollback.ProjectID, rollback.Environment, err)
+	}
+	return nil
+}
+
 // AnnounceDeliveryFailure writes, in tx, the deploy.failed the CLI and the dashboard end a
 // failed deploy on, with reason_code PROGRESS_DEADLINE_EXCEEDED and the reason that names
 // what held the deploy back, as the release reaper writes a deploy it times out (#1630). The

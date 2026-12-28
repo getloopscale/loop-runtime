@@ -90,6 +90,7 @@ DROP FUNCTION delivery_end_rollback(TEXT, UUID, UUID, TEXT, TEXT, TEXT, TEXT);
 
 DROP FUNCTION delivery_claim_ended_rollbacks(INT);
 DROP POLICY rollbacks_worker_functions ON rollbacks;
+DROP POLICY rollbacks_worker_cross_tenant ON rollbacks;
 DROP INDEX rollbacks_to_count;
 ALTER TABLE rollbacks DROP COLUMN counted_at;
 DROP INDEX rollbacks_operation_id;

@@ -15,6 +15,18 @@ JOIN releases r ON r.id = o.release_id AND r.tenant_id = o.tenant_id
 WHERE o.environment_uid = @environment_uid::uuid AND o.operation_id = @operation_id::uuid
   AND o.operation_kind = 'deploy' AND r.status = 'ACTIVE';
 
+-- name: DeliveredRollbackRelease :one
+-- Worker pool, across tenants: the release a rollback brought back, read in the transaction of
+-- the decision that activated it, when the end of the operation made it ACTIVE (migration
+-- 000123), with who asked for the rollback and its correlation. No row for an operation of
+-- another kind nor for a target the end left as it was.
+SELECT r.tenant_id, r.project_id, r.environment, r.id AS release_id, b.created_by, b.correlation_id
+FROM delivery_operations o
+JOIN releases r ON r.id = o.release_id AND r.tenant_id = o.tenant_id
+JOIN rollbacks b ON b.operation_id = o.operation_id AND b.tenant_id = o.tenant_id
+WHERE o.environment_uid = @environment_uid::uuid AND o.operation_id = @operation_id::uuid
+  AND o.operation_kind = 'rollback' AND r.status = 'ACTIVE';
+
 -- tenantpredicate:exempt
 -- name: FailedDeployRelease :one
 -- Worker pool, across tenants: the release a deploy names, read in the transaction of the

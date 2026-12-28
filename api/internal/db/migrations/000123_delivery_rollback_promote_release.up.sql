@@ -175,6 +175,11 @@ CREATE INDEX rollbacks_to_count ON rollbacks (finished_at, id)
 CREATE POLICY rollbacks_worker_functions ON rollbacks TO CURRENT_USER
     USING (session_user = 'loop_runtime_worker') WITH CHECK (session_user = 'loop_runtime_worker');
 
+-- The decision that activates a rollback points the environment target at its target, with
+-- who asked for the rollback (DeliveredRollbackRelease): the worker reads the record across
+-- tenants, as it reads releases.
+CREATE POLICY rollbacks_worker_cross_tenant ON rollbacks FOR SELECT TO loop_runtime_worker USING (true);
+
 CREATE FUNCTION delivery_claim_ended_rollbacks(p_batch INT)
 RETURNS TABLE (tenant_id TEXT, environment TEXT, status TEXT)
 LANGUAGE sql SECURITY DEFINER
