@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -102,6 +103,9 @@ type Applier struct {
 	// Operator is the subject the hold of each namespace of an environment binds: the
 	// identity the operator writes as.
 	Operator rbacv1.Subject
+	// Events reports on a release the attempts that hold it. Its status cannot say so: the
+	// status write is itself fenced until those attempts end.
+	Events events.EventRecorder
 }
 
 // Environment is the name of a release's environment in the barrier's record.
@@ -468,6 +472,10 @@ func stalledByEffects(release *loopruntimev1.EnvironmentRelease) bool {
 }
 
 // stall records that the revision cannot go on, and why, and starts nothing else.
+// ReasonAttemptPending is the reason of the Event that names the barrier attempts a release
+// waits on.
+const ReasonAttemptPending = "AttemptPending"
+
 func (a *Applier) stall(ctx context.Context, release *loopruntimev1.EnvironmentRelease, reason string, cause error) (reconcile.Result, error) {
 	st := *release.Status.DeepCopy()
 	changed := setCondition(&st, release.Generation, loopruntimev1.TypeStalled, metav1.ConditionTrue, reason, cause.Error())

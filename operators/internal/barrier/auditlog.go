@@ -14,6 +14,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // AuditSource is where the audit log is read from: the API server's log file on kind
@@ -97,7 +99,13 @@ type rawAuditEvent struct {
 		Name        string `json:"name"`
 	} `json:"objectRef"`
 	ResponseStatus struct {
-		Code int `json:"code"`
+		Code    int                 `json:"code"`
+		Reason  metav1.StatusReason `json:"reason"`
+		Details *struct {
+			Causes []struct {
+				Message string `json:"message"`
+			} `json:"causes"`
+		} `json:"details"`
 	} `json:"responseStatus"`
 	Annotations map[string]string `json:"annotations"`
 }
@@ -117,10 +125,17 @@ func DecodeAuditEvent(raw []byte) (AuditEvent, error) {
 	if r.ImpersonatedUser != nil && r.ImpersonatedUser.Username != "" {
 		user = r.ImpersonatedUser.Username
 	}
+	var causes []string
+	if d := r.ResponseStatus.Details; d != nil {
+		for _, c := range d.Causes {
+			causes = append(causes, c.Message)
+		}
+	}
 	return AuditEvent{
 		AuditID: r.AuditID, Stage: r.Stage, Verb: r.Verb, APIGroup: r.ObjectRef.APIGroup,
 		Resource: r.ObjectRef.Resource, Subresource: r.ObjectRef.Subresource, Namespace: r.ObjectRef.Namespace,
-		Name: r.ObjectRef.Name, Code: r.ResponseStatus.Code, User: user, Annotations: r.Annotations,
+		Name: r.ObjectRef.Name, Code: r.ResponseStatus.Code, Reason: r.ResponseStatus.Reason, Causes: causes,
+		User: user, Annotations: r.Annotations,
 	}, nil
 }
 
