@@ -16,6 +16,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deliverydecision"
+	"github.com/getloopscale/loop-runtime/api/internal/deliveryrepair"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/domains"
 	"github.com/getloopscale/loop-runtime/api/internal/domains/cfzone"
@@ -148,6 +149,12 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 		}).Start})
 		loops = append(loops, Loop{"delivery-activation-effects",
 			(&release.DeliveryActivationEffects{Queue: effects, Logger: logger}).Start})
+		// The repair sweep issues the current revision again to a cell that lost its release
+		// or holds it under another UID, and reports what needs a new revision or a
+		// compensation (slice 7 of #1094).
+		loops = append(loops, Loop{"delivery-repair", (&deliveryrepair.Sweep{
+			Store: &store.PostgresDeliveryRepair{DB: d.WorkerPool}, Metrics: metrics.DeliveryRepair{}, Logger: logger,
+		}).Start})
 	}
 	if d.SourceObjects != nil {
 		collector := &sourcearchive.Collector{

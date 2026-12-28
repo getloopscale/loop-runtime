@@ -200,35 +200,37 @@ type DeliveryCellObservationSession struct {
 }
 
 type DeliveryCellState struct {
-	EnvironmentUid           pgtype.UUID        `json:"environment_uid"`
-	CellID                   string             `json:"cell_id"`
-	TenantID                 string             `json:"tenant_id"`
-	AckedResourceUid         string             `json:"acked_resource_uid"`
-	AckedEpoch               int64              `json:"acked_epoch"`
-	AckedRevision            int64              `json:"acked_revision"`
-	StatusUid                *string            `json:"status_uid"`
-	StatusEpoch              *int64             `json:"status_epoch"`
-	StatusRevision           *int64             `json:"status_revision"`
-	StatusGeneration         *int64             `json:"status_generation"`
-	StatusObservedGeneration *int64             `json:"status_observed_generation"`
-	StatusReady              bool               `json:"status_ready"`
-	StatusDigest             *string            `json:"status_digest"`
-	StatusReceivedAt         pgtype.Timestamptz `json:"status_received_at"`
-	UpdatedAt                pgtype.Timestamptz `json:"updated_at"`
-	StatusVersion            int64              `json:"status_version"`
-	StatusBaseVersion        *int64             `json:"status_base_version"`
-	StatusComponents         []byte             `json:"status_components"`
-	UnobservableSession      *int64             `json:"unobservable_session"`
-	UnobservableSeq          *int64             `json:"unobservable_seq"`
-	UnobservableReason       *string            `json:"unobservable_reason"`
-	ProgressOperationID      pgtype.UUID        `json:"progress_operation_id"`
-	ProgressConsumed         pgtype.Interval    `json:"progress_consumed"`
-	ProgressCountedSession   *int64             `json:"progress_counted_session"`
-	ProgressCountedSeq       int64              `json:"progress_counted_seq"`
-	ProgressCountedAt        pgtype.Timestamptz `json:"progress_counted_at"`
-	StatusSession            *int64             `json:"status_session"`
-	EvidenceSession          *int64             `json:"evidence_session"`
-	EvidenceSeq              *int64             `json:"evidence_seq"`
+	EnvironmentUid              pgtype.UUID        `json:"environment_uid"`
+	CellID                      string             `json:"cell_id"`
+	TenantID                    string             `json:"tenant_id"`
+	AckedResourceUid            string             `json:"acked_resource_uid"`
+	AckedEpoch                  int64              `json:"acked_epoch"`
+	AckedRevision               int64              `json:"acked_revision"`
+	StatusUid                   *string            `json:"status_uid"`
+	StatusEpoch                 *int64             `json:"status_epoch"`
+	StatusRevision              *int64             `json:"status_revision"`
+	StatusGeneration            *int64             `json:"status_generation"`
+	StatusObservedGeneration    *int64             `json:"status_observed_generation"`
+	StatusReady                 bool               `json:"status_ready"`
+	StatusDigest                *string            `json:"status_digest"`
+	StatusReceivedAt            pgtype.Timestamptz `json:"status_received_at"`
+	UpdatedAt                   pgtype.Timestamptz `json:"updated_at"`
+	StatusVersion               int64              `json:"status_version"`
+	StatusBaseVersion           *int64             `json:"status_base_version"`
+	StatusComponents            []byte             `json:"status_components"`
+	UnobservableSession         *int64             `json:"unobservable_session"`
+	UnobservableSeq             *int64             `json:"unobservable_seq"`
+	UnobservableReason          *string            `json:"unobservable_reason"`
+	ProgressOperationID         pgtype.UUID        `json:"progress_operation_id"`
+	ProgressConsumed            pgtype.Interval    `json:"progress_consumed"`
+	ProgressCountedSession      *int64             `json:"progress_counted_session"`
+	ProgressCountedSeq          int64              `json:"progress_counted_seq"`
+	ProgressCountedAt           pgtype.Timestamptz `json:"progress_counted_at"`
+	StatusSession               *int64             `json:"status_session"`
+	EvidenceSession             *int64             `json:"evidence_session"`
+	EvidenceSeq                 *int64             `json:"evidence_seq"`
+	RepairedUnobservableSession *int64             `json:"repaired_unobservable_session"`
+	RepairedUnobservableSeq     *int64             `json:"repaired_unobservable_seq"`
 }
 
 type DeliveryCertificationRequest struct {
@@ -267,6 +269,7 @@ type DeliveryCommand struct {
 	AckedResourceUid    *string            `json:"acked_resource_uid"`
 	AckedGeneration     *int64             `json:"acked_generation"`
 	AckedSnapshotDigest *string            `json:"acked_snapshot_digest"`
+	Redelivery          int32              `json:"redelivery"`
 }
 
 type DeliveryEnvironment struct {

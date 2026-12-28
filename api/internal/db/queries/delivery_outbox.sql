@@ -25,7 +25,7 @@ SELECT delivery_settle_operation(@tenant_id::text, @environment_uid::uuid, @oper
 -- name: DeliveryCommandsOfEnvironment :many
 SELECT * FROM delivery_commands
 WHERE tenant_id = @tenant_id AND environment_uid = @environment_uid
-ORDER BY placement_epoch, revision, cell_id, kind;
+ORDER BY placement_epoch, revision, cell_id, kind, redelivery;
 
 -- tenantpredicate:exempt
 -- name: ClaimDeliveryCommands :many

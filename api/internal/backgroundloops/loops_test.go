@@ -66,7 +66,7 @@ func TestBuildAddsTheWorkerPoolLoopsWithAWorkerPool(t *testing.T) {
 	names := loopNames(Build(config.Config{BaseDomain: "example.test"}, Deps{WorkerPool: &db.PgxAdapter{Pool: pool}},
 		slog.New(slog.NewTextHandler(io.Discard, nil))))
 
-	for _, want := range []string{"domain-work-listener", "delivery-decision", "delivery-activation-effects"} {
+	for _, want := range []string{"domain-work-listener", "delivery-decision", "delivery-activation-effects", "delivery-repair"} {
 		if !slices.Contains(names, want) {
 			t.Fatalf("loops = %v, want %s with a worker pool", names, want)
 		}

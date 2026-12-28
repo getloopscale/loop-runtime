@@ -79,7 +79,7 @@ func (q *Queries) DeliveryCellObservation(ctx context.Context, db DBTX, cellID s
 }
 
 const deliveryCellStatesOfEnvironment = `-- name: DeliveryCellStatesOfEnvironment :many
-SELECT environment_uid, cell_id, tenant_id, acked_resource_uid, acked_epoch, acked_revision, status_uid, status_epoch, status_revision, status_generation, status_observed_generation, status_ready, status_digest, status_received_at, updated_at, status_version, status_base_version, status_components, unobservable_session, unobservable_seq, unobservable_reason, progress_operation_id, progress_consumed, progress_counted_session, progress_counted_seq, progress_counted_at, status_session, evidence_session, evidence_seq FROM delivery_cell_states
+SELECT environment_uid, cell_id, tenant_id, acked_resource_uid, acked_epoch, acked_revision, status_uid, status_epoch, status_revision, status_generation, status_observed_generation, status_ready, status_digest, status_received_at, updated_at, status_version, status_base_version, status_components, unobservable_session, unobservable_seq, unobservable_reason, progress_operation_id, progress_consumed, progress_counted_session, progress_counted_seq, progress_counted_at, status_session, evidence_session, evidence_seq, repaired_unobservable_session, repaired_unobservable_seq FROM delivery_cell_states
 WHERE tenant_id = $1 AND environment_uid = $2
 ORDER BY cell_id
 `
@@ -129,6 +129,8 @@ func (q *Queries) DeliveryCellStatesOfEnvironment(ctx context.Context, db DBTX, 
 			&i.StatusSession,
 			&i.EvidenceSession,
 			&i.EvidenceSeq,
+			&i.RepairedUnobservableSession,
+			&i.RepairedUnobservableSeq,
 		); err != nil {
 			return nil, err
 		}

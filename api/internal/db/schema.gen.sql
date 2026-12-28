@@ -516,10 +516,10 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
     IF (NEW.id, NEW.tenant_id, NEW.environment_uid, NEW.cell_id, NEW.placement_epoch, NEW.revision,
-        NEW.revision_cell_id, NEW.kind, NEW.snapshot_digest)
+        NEW.revision_cell_id, NEW.kind, NEW.snapshot_digest, NEW.redelivery)
        IS DISTINCT FROM
        (OLD.id, OLD.tenant_id, OLD.environment_uid, OLD.cell_id, OLD.placement_epoch, OLD.revision,
-        OLD.revision_cell_id, OLD.kind, OLD.snapshot_digest) THEN
+        OLD.revision_cell_id, OLD.kind, OLD.snapshot_digest, OLD.redelivery) THEN
         RAISE EXCEPTION 'delivery command % keeps its identity and key', OLD.id
             USING ERRCODE = 'check_violation';
     END IF;
@@ -598,6 +598,7 @@ CREATE TABLE public.delivery_commands (
     acked_resource_uid text,
     acked_generation bigint,
     acked_snapshot_digest text,
+    redelivery integer DEFAULT 0 NOT NULL,
     CONSTRAINT delivery_commands_acked CHECK (((state = 'acknowledged'::text) = ((acked_resource_uid IS NOT NULL) AND (acked_generation IS NOT NULL) AND (acked_snapshot_digest IS NOT NULL)))),
     CONSTRAINT delivery_commands_acked_by_claim CHECK (((state <> 'acknowledged'::text) OR (claim_id IS NOT NULL))),
     CONSTRAINT delivery_commands_acked_snapshot_digest_check CHECK ((acked_snapshot_digest ~ '^[0-9a-f]{64}$'::text)),
@@ -609,6 +610,7 @@ CREATE TABLE public.delivery_commands (
     CONSTRAINT delivery_commands_id_check CHECK ((id <> '00000000-0000-0000-0000-000000000000'::uuid)),
     CONSTRAINT delivery_commands_kind_check CHECK ((kind = ANY (ARRAY['apply'::text, 'retire'::text]))),
     CONSTRAINT delivery_commands_placement_epoch_check CHECK ((placement_epoch >= 1)),
+    CONSTRAINT delivery_commands_redelivery_check CHECK ((redelivery >= 0)),
     CONSTRAINT delivery_commands_revision_check CHECK ((revision >= 1)),
     CONSTRAINT delivery_commands_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'acknowledged'::text, 'superseded'::text, 'failed'::text, 'blocked'::text])))
 );
@@ -1365,6 +1367,164 @@ BEGIN
             env.project_id, env.environment, rel.id, rel.project_id, rel.environment USING ERRCODE = 'LD036';
     END IF;
     RETURN rel.status;
+END
+$$;
+
+-- Name: delivery_repair_candidates(uuid, integer); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_repair_candidates(p_after uuid, p_limit integer) RETURNS SETOF uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+    SELECT e.environment_uid
+    FROM public.delivery_environments e
+    LEFT JOIN public.delivery_cell_states s ON s.environment_uid = e.environment_uid AND s.cell_id = e.cell_id
+    WHERE e.environment_uid > p_after AND e.deleted_at IS NULL AND e.recovery_mode = 'serving'
+      AND NOT EXISTS (SELECT 1 FROM public.delivery_commands c
+                      WHERE c.environment_uid = e.environment_uid AND c.cell_id = e.cell_id
+                        AND c.state = 'pending')
+      AND ((s.unobservable_reason = 'RELEASE_MISSING'
+            AND (s.repaired_unobservable_session IS NULL
+                 OR (s.unobservable_session, s.unobservable_seq)
+                    > (s.repaired_unobservable_session, s.repaired_unobservable_seq)))
+           OR (s.status_uid IS NOT NULL AND s.status_uid <> s.acked_resource_uid)
+           OR EXISTS (SELECT 1 FROM public.delivery_commands c
+                      WHERE c.environment_uid = e.environment_uid AND c.cell_id = e.cell_id
+                        AND c.kind = 'apply' AND c.placement_epoch = e.placement_epoch
+                        AND c.revision = e.last_revision AND c.state IN ('failed', 'blocked')))
+    ORDER BY e.environment_uid
+    LIMIT p_limit
+$$;
+
+-- Name: delivery_repair_environment(uuid); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_repair_environment(p_environment_uid uuid) RETURNS TABLE(outcome text, reason text, placement_epoch bigint, revision bigint)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    env public.delivery_environments;
+    st  public.delivery_cell_states;
+    obs public.delivery_cell_observations;
+    cmd public.delivery_commands;
+    op_state TEXT;
+    trigger_ TEXT;
+BEGIN
+    PERFORM public.delivery_worker_call_alone('delivery_repair_environment');
+    IF p_environment_uid IS NULL THEN
+        RAISE EXCEPTION 'delivery_repair_environment takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'a delivery repair runs under READ COMMITTED, not %: an older snapshot misses the revision a deploy just recorded',
+            current_setting('transaction_isolation') USING ERRCODE = 'LD035';
+    END IF;
+    SELECT * INTO env FROM public.delivery_environments e
+    WHERE e.environment_uid = p_environment_uid
+    FOR NO KEY UPDATE;
+    IF NOT FOUND OR env.deleted_at IS NOT NULL OR env.recovery_mode <> 'serving' OR env.last_revision < 1 THEN
+        RETURN QUERY SELECT 'nothing'::text, ''::text, NULL::bigint, NULL::bigint;
+        RETURN;
+    END IF;
+    -- Redundant with the newest command below being acknowledged, and with the one-pending
+    -- index: a pending command of the cell is the outbox's to deliver.
+    IF EXISTS (SELECT 1 FROM public.delivery_commands c
+               WHERE c.environment_uid = env.environment_uid AND c.cell_id = env.cell_id
+                 AND c.state = 'pending') THEN
+        RETURN QUERY SELECT 'nothing'::text, ''::text, NULL::bigint, NULL::bigint;
+        RETURN;
+    END IF;
+
+    -- The newest command of the current key in the environment's cell. Given up, it
+    -- needs a new revision, whatever the cell reports.
+    SELECT * INTO cmd FROM public.delivery_commands c
+    WHERE c.environment_uid = env.environment_uid AND c.cell_id = env.cell_id AND c.kind = 'apply'
+      AND c.placement_epoch = env.placement_epoch AND c.revision = env.last_revision
+    ORDER BY c.redelivery DESC
+    LIMIT 1;
+    IF cmd.state IN ('failed', 'blocked') THEN
+        RETURN QUERY SELECT 'needs_new_revision'::text, 'COMMAND_' || upper(cmd.state),
+            env.placement_epoch, env.last_revision;
+        RETURN;
+    END IF;
+
+    SELECT * INTO st FROM public.delivery_cell_states s
+    WHERE s.environment_uid = env.environment_uid AND s.cell_id = env.cell_id
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT 'nothing'::text, ''::text, NULL::bigint, NULL::bigint;
+        RETURN;
+    END IF;
+    IF st.unobservable_reason = 'RELEASE_MISSING'
+       AND (st.repaired_unobservable_session IS NULL
+            OR (st.unobservable_session, st.unobservable_seq)
+               > (st.repaired_unobservable_session, st.repaired_unobservable_seq)) THEN
+        -- A report of an earlier observation session than the cell's current one says
+        -- nothing about the release now.
+        SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = env.cell_id;
+        IF FOUND AND obs.observation_session = st.unobservable_session THEN
+            trigger_ := 'RELEASE_MISSING';
+        END IF;
+    END IF;
+    IF trigger_ IS NULL AND st.status_uid IS NOT NULL AND st.status_uid <> st.acked_resource_uid THEN
+        trigger_ := 'UID_DIVERGED';
+        -- A UID the API retired came back (a restore of the cell): the agent would write
+        -- nothing, as the key is the same, and delivery_acknowledge_command refuses it.
+        IF EXISTS (SELECT 1 FROM public.delivery_retired_uids r
+                   WHERE r.environment_uid = env.environment_uid AND r.cell_id = env.cell_id
+                     AND r.resource_uid = st.status_uid) THEN
+            RETURN QUERY SELECT 'needs_compensation'::text, 'UID_RETIRED'::text,
+                env.placement_epoch, env.last_revision;
+            RETURN;
+        END IF;
+    END IF;
+    IF trigger_ IS NULL THEN
+        RETURN QUERY SELECT 'nothing'::text, ''::text, NULL::bigint, NULL::bigint;
+        RETURN;
+    END IF;
+
+    -- A revision recorded without an operation (000106) has no outcome to respect. A
+    -- superseded operation never holds a revision (delivery_operations_pending).
+    SELECT o.state INTO op_state FROM public.delivery_operations o
+    WHERE o.environment_uid = env.environment_uid AND o.revision = env.last_revision;
+    IF op_state IN ('failed', 'cancelled') THEN
+        RETURN QUERY SELECT 'needs_compensation'::text, 'OPERATION_' || upper(op_state),
+            env.placement_epoch, env.last_revision;
+        RETURN;
+    END IF;
+    -- An operation in flight is the deadlines' to end.
+    IF env.inflight_operation_id IS NOT NULL THEN
+        RETURN QUERY SELECT 'nothing'::text, ''::text, NULL::bigint, NULL::bigint;
+        RETURN;
+    END IF;
+    -- A restore supersedes the pending commands (000104) and issues none: a command of
+    -- the current key it superseded was never delivered, and the sweep redelivers only an
+    -- acknowledged one.
+    IF cmd.state = 'superseded' THEN
+        RETURN QUERY SELECT 'needs_new_revision'::text, 'COMMAND_SUPERSEDED'::text,
+            env.placement_epoch, env.last_revision;
+        RETURN;
+    END IF;
+    -- Only the acknowledged current key: an older acknowledgement is the outbox's to
+    -- deliver past. Once the operation succeeded the two checks agree (the newest command
+    -- of the key is acknowledged exactly when the cell acknowledged the key); each covers
+    -- the other, as the pending check does above.
+    IF cmd.state IS DISTINCT FROM 'acknowledged'
+       OR st.acked_epoch <> env.placement_epoch OR st.acked_revision <> env.last_revision THEN
+        RETURN QUERY SELECT 'nothing'::text, ''::text, NULL::bigint, NULL::bigint;
+        RETURN;
+    END IF;
+
+    INSERT INTO public.delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
+        revision_cell_id, kind, snapshot_digest, next_attempt_at, redelivery)
+    VALUES (cmd.tenant_id, cmd.environment_uid, cmd.cell_id, cmd.placement_epoch, cmd.revision,
+        cmd.revision_cell_id, 'apply', cmd.snapshot_digest, clock_timestamp(), cmd.redelivery + 1);
+    IF trigger_ = 'RELEASE_MISSING' THEN
+        UPDATE public.delivery_cell_states s
+        SET repaired_unobservable_session = st.unobservable_session,
+            repaired_unobservable_seq = st.unobservable_seq, updated_at = clock_timestamp()
+        WHERE s.environment_uid = env.environment_uid AND s.cell_id = env.cell_id;
+    END IF;
+    RETURN QUERY SELECT 'redelivered'::text, trigger_, env.placement_epoch, env.last_revision;
 END
 $$;
 
@@ -3603,6 +3763,8 @@ CREATE TABLE public.delivery_cell_states (
     status_session bigint,
     evidence_session bigint,
     evidence_seq bigint,
+    repaired_unobservable_session bigint,
+    repaired_unobservable_seq bigint,
     CONSTRAINT delivery_cell_states_acked_epoch_check CHECK ((acked_epoch >= 1)),
     CONSTRAINT delivery_cell_states_acked_resource_uid_check CHECK ((acked_resource_uid <> ''::text)),
     CONSTRAINT delivery_cell_states_acked_revision_check CHECK ((acked_revision >= 1)),
@@ -3610,6 +3772,7 @@ CREATE TABLE public.delivery_cell_states (
     CONSTRAINT delivery_cell_states_components_with_status CHECK (((status_components IS NULL) OR (status_uid IS NOT NULL))),
     CONSTRAINT delivery_cell_states_evidence CHECK ((((evidence_session IS NULL) = (evidence_seq IS NULL)) AND (evidence_seq >= 1))),
     CONSTRAINT delivery_cell_states_progress_counted CHECK ((((progress_counted_at IS NULL) OR (progress_counted_session IS NOT NULL)) AND (progress_consumed >= '00:00:00'::interval))),
+    CONSTRAINT delivery_cell_states_repaired_whole CHECK (((repaired_unobservable_session IS NULL) = (repaired_unobservable_seq IS NULL))),
     CONSTRAINT delivery_cell_states_status_base_version CHECK (((status_base_version IS NULL) OR ((status_base_version >= 1) AND (status_base_version < status_version)))),
     CONSTRAINT delivery_cell_states_status_of_acked_key CHECK (((status_uid IS NULL) OR ((status_epoch = acked_epoch) AND (status_revision = acked_revision)))),
     CONSTRAINT delivery_cell_states_status_version_check CHECK ((status_version >= 1)),
@@ -4921,7 +5084,7 @@ ALTER TABLE public.delivery_commands
 -- Name: delivery_commands delivery_commands_key; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.delivery_commands
-    ADD CONSTRAINT delivery_commands_key UNIQUE (environment_uid, cell_id, placement_epoch, revision, kind);
+    ADD CONSTRAINT delivery_commands_key UNIQUE (environment_uid, cell_id, placement_epoch, revision, kind, redelivery);
 
 -- Name: delivery_commands delivery_commands_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
