@@ -387,3 +387,29 @@ func TestTheWatchAttachesAgainOnANewNetworkAndOutlivesARefusal(t *testing.T) {
 		t.Errorf("the event stream does not start before the first attach:\n%s", s.calls())
 	}
 }
+
+// The metrics store is reached through wg-metrics, which ends on the staging host only. A
+// node on the zone host has the zone host's bridge as its gateway, which would send the
+// store's traffic to the internet, so the zone host hands it to the VPC's gateway on the
+// staging host over the VPC's own network. The staging host routes it into the tunnel itself
+// and adds no such route.
+func TestTheZoneHostSendsTheMetricsStoresTrafficToTheStagingHost(t *testing.T) {
+	mtu := stagingVar(t, "VPC_NETWORK_MTU")
+	route := "ip route replace 10.77.0.1/32 via 10.40.0.1 dev br-" + vpcNetworkID[:12]
+	for role, routed := range map[string]bool{"zone": true, "staging": false} {
+		t.Run(role, func(t *testing.T) {
+			s := newClusterStub(t, zoneHostCommands, map[string]string{"mtu": mtu})
+			root := "HOST_ROOT=" + t.TempDir()
+			link := []string{"link", role, zonePeerKey, "189.24.5.17", stagingVar(t, "VPC_CIDR"), mtu}
+			if out, err := s.runArgs("zone-host/zone-host.sh", link, root); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			if out, err := s.runArgs("zone-host/zone-host.sh", []string{"attach"}, root); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			if got := strings.Contains(s.calls(), route); got != routed {
+				t.Fatalf("%s host: route to the metrics store through the staging host = %v, want %v:\n%s", role, got, routed, s.calls())
+			}
+		})
+	}
+}
