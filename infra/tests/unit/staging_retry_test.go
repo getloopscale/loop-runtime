@@ -93,12 +93,65 @@ func TestRetryDoesNotRepeatAFailureThatIsNotTransient(t *testing.T) {
 	}
 }
 
-// The failures staging's syncs recovered from on a second run, from the deploy and rebuild
-// logs of 2026-12: timeouts, unreachable repositories, and CRDs another release was still
-// installing.
-func TestRetryRepeatsATransientFailure(t *testing.T) {
+// helmfile reports a failed release with the helm command it ran, one argument a line, and
+// every sync passes --timeout. Those lines describe the command, not the failure: a manifest
+// the API server refuses ran three times on staging (2026-12-27, loop-edge), and so did every
+// other failed sync, because "--timeout" matched the timeout pattern (#1847).
+func TestRetryDoesNotTakeHelmfilesEchoOfTheCommandForATransientError(t *testing.T) {
+	report := `in infra/helmfile/core.helmfile.yaml.gotmpl: failed processing release loop-edge: command "/usr/local/bin/helm" exited with non-zero status:
+
+PATH:
+  /usr/local/bin/helm
+
+ARGS:
+  0: helm (4 bytes)
+  1: upgrade (7 bytes)
+  2: --wait (6 bytes)
+  3: --timeout (9 bytes)
+  4: 600s (4 bytes)
+
+ERROR:
+  exit status 1
+
+STDERR:
+  Error: UPGRADE FAILED: cannot patch "loop-edge" with kind Deployment: Deployment.apps "loop-edge" is invalid: spec.template.spec.containers[1].ports[0].name: Invalid value: "resolver-metrics": must be no more than 15 characters`
+	cmd, count := failing(t, 9, report)
+	if err := retry(t, cmd); err == nil {
+		t.Fatal("a command that always fails passed")
+	}
+	if got := runs(t, count); got != "1" {
+		t.Errorf("ran %s times, want 1: the only timeout in the report is the --timeout argument", got)
+	}
+}
+
+// Helm prints a bare "context deadline exceeded" when its own --wait ran out: the release did
+// not become ready within --timeout, and a second sync waits the same time for the same pods.
+// No such retry recovered in the staging deploy and rebuild logs of 2026-12-08 to 2026-12-28,
+// and four deploys of 2026-12-27 and 28 spent 21 extra minutes each on two more waits (#767).
+func TestRetryDoesNotRepeatAHelmWaitThatRanOut(t *testing.T) {
 	for _, message := range []string{
 		"Error: UPGRADE FAILED: context deadline exceeded",
+		"Error: INSTALLATION FAILED: context deadline exceeded",
+		"Error: context deadline exceeded",
+		"  Error: UPGRADE FAILED: context deadline exceeded",
+	} {
+		cmd, count := failing(t, 9, message)
+		if err := retry(t, cmd); err == nil {
+			t.Fatalf("a command that always fails passed")
+		}
+		if got := runs(t, count); got != "1" {
+			t.Errorf("%q: ran %s times, want 1", message, got)
+		}
+	}
+}
+
+// The failures staging's syncs recovered from on a second run, from the deploy and rebuild
+// logs of 2026-12: API calls that timed out, unreachable repositories, and CRDs another
+// release was still installing.
+func TestRetryRepeatsATransientFailure(t *testing.T) {
+	for _, message := range []string{
+		`Error: UPGRADE FAILED: Kubernetes cluster unreachable: Get "https://10.0.0.1:6443/version": context deadline exceeded`,
+		`Error: looks like "https://charts.external-secrets.io" is not a valid chart repository or cannot be reached: Get "https://charts.external-secrets.io/index.yaml": dial tcp: i/o timeout`,
 		`Error: unable to build kubernetes objects from release manifest: [resource mapping not found for name: "x" namespace: "" from "": no matches for kind "IngressRouteTCP" in version "traefik.io/v1alpha1"`,
 		"Error: failed to fetch https://github.com/grafana/helm-charts/releases/download/promtail-6.16.6/promtail-6.16.6.tgz : 502 Bad Gateway",
 		`Error: Internal error occurred: failed calling webhook "webhook.cert-manager.io": dial tcp 10.0.0.1:443: connect: connection refused`,
