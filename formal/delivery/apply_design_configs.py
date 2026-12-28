@@ -12,14 +12,14 @@ GResolveCAS GDrainPending GNo5xxProof GVerifyAbsence GExclusiveNamespace GExclus
 GSingleChain GChainTarget GCanonicalChain GScaleOrder GPauseDrain
 GResumeExact GAnalysisCurrent GPublishBeforeAdvance GInvalidateOnLoss GSingleWeightWriter GIndependentPause
 GQueuePause GStableRoute GBackendReady GDrainInflight GDrainInstalled GAdmitLiveOwner GFreshIdentity
-GAnalysisBarrier GRecoverInitial GResultBound GCreatePaused GContentProtect GRewriteFirst GStaleRouteFirst GRestoreRoute GConfirmedRewrite
+GAnalysisBarrier GRecoverInitial GResultBound GCreatePaused GStableAfterActive GCanaryOnlyWeights GContentProtect GRewriteFirst GStaleRouteFirst GConfirmedRewrite
 GProtectedCheck GDecisionVersion GScaleObserved GPreserveBoth GRequery GRestoreWorker GRestore GRequeryOutcome GAbandonAfterRestore GConfirmDeferred
 GScaleAdmit GAttemptRV GDeleteAdmit GDeleteCollection GLastFinalizer GScaleBounds GNoWriterExemption
 GRenameBack GRecoverHeld
 GRouteAfterTable GMinAfterRoute GDropAfterRoute GNoHttpScaledObject GWakeFirst GFenceFresh GStatusFenced""".split()
 SAFETY = """TypeOK NoForeignMutation NoResurrection NoStaleMutation NoFalseDeletion RetirementIsMonotonic
 NoLiveChildDeleted SingleScaleChain InterceptorRoutesItsHosts ScaleCapacity ScaleTransitionSafe StablePathAvailable NoTrafficCut
-WeightsFollowCertification StableRouteServesActivated CompensationRestoresContent ActiveContentKept KnownIsTheTerminal NoAbandonedActivation ConfirmedServesItsOwn""".split()
+WeightsFollowCertification StableRouteServesActivated WeightsOnlyInCanary CompensationRestoresContent ActiveContentKept KnownIsTheTerminal NoAbandonedActivation ConfirmedServesItsOwn""".split()
 ACTION = "NoLateEffect NoLateDependent ExactSafeStepRecovery NoAdvanceBeforeRecert CertifiedIsCurrent PauseKept PauseRequestKept PauseAfterPromotion ActivationSound".split()
 
 SCEN = {
@@ -48,6 +48,9 @@ SCEN = {
  'barrier':           (["b9", "deletion"], 2, 1, 0, 2, True, True),
  'barrier-deep':      (["b9", "deletion", "leaders", "promote"], 2, 1, 0, 2, True, True),
  'backend':           (["b9", "promote"], 2, 1, 0, 1, True, True),
+ # The weights of a canary are the one route to a backend before ACTIVE, so the readiness
+ # guard lives in StartCanary and its mutant needs the canary.
+ 'backend-canary':    (["b9", "promote", "canary"], 2, 1, 0, 1, True, True),
  'update':            (["update", "deletion", "leaders"], 1, 1, 0, 2, True, True),
  'handoff':           (["update", "handoff", "deletion", "leaders"], 1, 1, 0, 2, True, True),
  'handoff-deep':      (["update", "handoff", "deletion", "leaders"], 1, 1, 0, 2, True, True),
@@ -177,7 +180,7 @@ MUTANTS = [
  ('GInvalidateOnLoss', 'canary', 'prop', 'CertifiedIsCurrent', 'evidence of the lost object survives'),
  ('GSingleWeightWriter', 'canary', 'inv', 'WeightsFollowCertification', 'a second writer of the weights'),
  ('GStableRoute', 'canary', 'inv', 'StablePathAvailable', 'stable route missing during the canary'),
- ('GBackendReady', 'backend', 'inv', 'StablePathAvailable', 'backend not ready receives traffic'),
+ ('GBackendReady', 'backend-canary', 'inv', 'StablePathAvailable', 'a canary weighs traffic to a backend that is not ready'),
  ('GDrainInflight', 'traffic', 'inv', 'NoTrafficCut', 'retirement with a request in flight'),
  ('GDrainInstalled', 'compensation', 'inv', 'NoLiveChildDeleted', 'retirement before the routers install the roll forward'),
  ('GAdmitLiveOwner', 'issuance', 'prop', 'NoLateDependent', 'a dependent admitted for a retiring owner'),
@@ -194,7 +197,9 @@ MUTANTS = [
  ('GRestoreWorker', 'compensation', 'inv', 'CompensationRestoresContent', 'compensation leaves the candidate worker'),
  ('GAbandonAfterRestore', 'compensation', 'inv', 'CompensationRestoresContent', 'candidate abandoned before the restore'),
  ('GConfirmDeferred', 'activation', 'inv', 'ConfirmedServesItsOwn', 'confirmation before the deferred write'),
- ('GRestoreRoute', 'reroute-compensation', 'inv', 'CompensationRestoresContent', "a compensation ends while a router serves the candidate's IngressRoute"),
+ ('GStableAfterActive', 'activation', 'inv', 'StableRouteServesActivated', 'the stable route moves to the candidate before the core activates it'),
+ ('GStableAfterActive', 'canary', 'inv', 'StableRouteServesActivated', "the canary's stable route moves to the candidate before the core activates it", 'canary'),
+ ('GCanaryOnlyWeights', 'activation', 'inv', 'WeightsOnlyInCanary', 'a promotion outside a canary weighs traffic to the candidate'),
  ('GStatusFenced', 'status', 'inv', 'NoStaleMutation', 'the status write passes the fence without staying pending'),
 ]
 WITNESSES = {1: 'barrier', 2: 'barrier', 3: 'issuance-deletion', 4: 'activation', 5: 'leaders', 6: 'scale',
