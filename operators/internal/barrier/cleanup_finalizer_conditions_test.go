@@ -173,6 +173,13 @@ func TestFinalizerConditionsDecideOnWhatTheUpdateDoes(t *testing.T) {
 				t.Errorf("%s: sent %t, want %t", c.w.name, got, c.want)
 			}
 		}
+		// A length that fails decides the test. The next one is longer, and a condition that
+		// counts finalizers costs the square of the length: at 60000 the evaluation takes
+		// longer than the go test timeout, and a test that times out reports none of the
+		// failures it already found.
+		if t.Failed() {
+			t.FailNow()
+		}
 	}
 	// Across the bound: 33 finalizers, 31 kept and a new one.
 	across := manyFinalizers(33)
