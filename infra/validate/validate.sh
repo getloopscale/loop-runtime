@@ -1030,7 +1030,7 @@ run_screens() {
     -e SCREENS_AUTH_URL="$LOOP_RUNTIME_DOGFOOD_AUTH_URL" -e SCREENS_MCP_URL="$LOOP_RUNTIME_DOGFOOD_MCP_URL" \
     -e SCREENS_IDENTITY_EMAIL="$LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL" -e SCREENS_MEMBER_EMAIL="$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL" \
     -e SCREENS_REPORT_FILE=/work/report.json -w /work \
-    mcr.microsoft.com/playwright:v1.60.0-noble \
+    mcr.microsoft.com/playwright:v1.66.1-noble \
     bash -c 'cp /screens/package.json /screens/package-lock.json /screens/pillars.json /screens/*.mjs . && npm ci --no-audit --no-fund && npx playwright test'
 }
 
