@@ -40,6 +40,9 @@ type PlatformCell struct {
 	Connected bool
 	// Delivery is the cell's spec.delivery: GitOps or Operator.
 	Delivery string
+	// RegistryWriter is true when a ClusterCredential of the cell names its registry writer,
+	// the cells the tenant operator renews a writer token for.
+	RegistryWriter bool
 }
 
 // PlatformCells lists the cells of the ClusterCredentials on the core context, each once, in
@@ -53,8 +56,13 @@ func PlatformCells(ctx context.Context, kubectl Kubectl, core string) ([]Platfor
 	var list struct {
 		Items []struct {
 			Spec struct {
-				CellID   string `json:"cellID"`
-				Delivery string `json:"delivery"`
+				CellID         string `json:"cellID"`
+				Delivery       string `json:"delivery"`
+				RegistryWriter *struct {
+					SecretRef struct {
+						Name string `json:"name"`
+					} `json:"secretRef"`
+				} `json:"registryWriter"`
 			} `json:"spec"`
 			Status struct {
 				Connected bool `json:"connected"`
@@ -66,6 +74,7 @@ func PlatformCells(ctx context.Context, kubectl Kubectl, core string) ([]Platfor
 	}
 	connected := map[string]bool{}
 	delivery := map[string]string{}
+	writer := map[string]bool{}
 	for _, item := range list.Items {
 		id := item.Spec.CellID
 		if id == "" {
@@ -82,13 +91,16 @@ func PlatformCells(ctx context.Context, kubectl Kubectl, core string) ([]Platfor
 		if delivery[id] != "Operator" {
 			delivery[id] = d
 		}
+		if item.Spec.RegistryWriter != nil && item.Spec.RegistryWriter.SecretRef.Name != "" {
+			writer[id] = true
+		}
 	}
 	if len(connected) == 0 {
 		return nil, fmt.Errorf("no ClusterCredential on %s names a cell: the API has no cell to deploy to", core)
 	}
 	cells := make([]PlatformCell, 0, len(connected))
 	for id, ok := range connected {
-		cells = append(cells, PlatformCell{ID: id, Connected: ok, Delivery: delivery[id]})
+		cells = append(cells, PlatformCell{ID: id, Connected: ok, Delivery: delivery[id], RegistryWriter: writer[id]})
 	}
 	sort.Slice(cells, func(i, j int) bool { return cells[i].ID < cells[j].ID })
 	return cells, nil
