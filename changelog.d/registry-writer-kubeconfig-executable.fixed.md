@@ -1,0 +1,1 @@
+The staging rebuild and deploy get past `post-core` again: `lib/registry-writer-kubeconfig.sh`, which `bootstrap-aws-clusters.sh` runs by its path, is executable, and a unit test now fails on any helmfile script run by its path that is not (#1772)
