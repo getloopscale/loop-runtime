@@ -1,0 +1,1 @@
+The mutation controls of the operators report a mutant run whose test binary exited before its tests ran as giving no verdict, instead of as a mutant not caught, and the scalebounds suite waits until the API server serves its ScaledObject listing before it registers the guard, so a first review no longer runs out of its 10 s while the CRD's watch cache starts. (#1831)
