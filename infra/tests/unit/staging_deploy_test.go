@@ -1357,3 +1357,87 @@ func TestStagingDeployFailsWhenTheEdgeResolverDoesNotStart(t *testing.T) {
 		t.Errorf("validated %v with an edge resolver that did not start", got)
 	}
 }
+
+// A build found by a deploy that then failed is remembered past the search depth. From
+// 2026-12-27 on, every deploy after the loop-edge chart began running the edge resolver
+// failed, so the pins of the last good deploy stayed in images.json. Once develop moved
+// more than DEPLOY_PIN_SEARCH_DEPTH commits past the only loopedge build with the resolver,
+// no deploy found it again, and each one ran a loopedge from before the resolver.
+func TestStagingDeployRemembersABuildPastTheSearchDepthWhoseDeployFailed(t *testing.T) {
+	h := newDeployHarness(t)
+	h.extraEnv = append(h.extraEnv, "DEPLOY_PIN_SEARCH_DEPTH=2")
+	built := h.commit(stagingPins + "# builds the api\n")
+	h.artifactsRun("completed", "success")
+	h.github.published["loopruntime-api:develop-"+built[:7]] = true
+	h.exitCode = "1"
+	if out, err := h.deploy(); err == nil {
+		t.Fatalf("the platform failed and the deploy passed\n%s", out)
+	}
+	for i := range 3 {
+		h.commit(stagingPins + fmt.Sprintf("# builds nothing %d\n", i))
+	}
+	h.exitCode = "0"
+
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("second deploy failed: %v\n%s", err, out)
+	}
+
+	calls := h.deployedTags()
+	if got := calls[len(calls)-1]["loopruntime-api"]; got != "develop-"+built[:7] {
+		t.Errorf("loopruntime-api deployed as %q, want develop-%s, the build the failed deploy found", got, built[:7])
+	}
+}
+
+// A git pin newer than the running build wins when no newer build lies within the search
+// depth, so a pull request that moves the pin in staging.yaml brings a stuck image forward.
+func TestStagingDeployTakesAGitPinNewerThanTheRunningBuild(t *testing.T) {
+	h := newDeployHarness(t)
+	h.extraEnv = append(h.extraEnv, "DEPLOY_PIN_SEARCH_DEPTH=2")
+	running := h.commit(stagingPins + "# builds the api\n")
+	h.artifactsRun("completed", "success")
+	h.github.published["loopruntime-api:develop-"+running[:7]] = true
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("first deploy failed: %v\n%s", err, out)
+	}
+	newer := h.commit(stagingPins + "# builds the api again\n")
+	h.github.published["loopruntime-api:develop-"+newer[:7]] = true
+	for i := range 3 {
+		h.commit(stagingPins + fmt.Sprintf("# builds nothing %d\n", i))
+	}
+	h.commit(strings.Replace(stagingPins, `loopruntime-api: "develop-1111111"`, `loopruntime-api: "develop-`+newer[:7]+`"`, 1))
+
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("second deploy failed: %v\n%s", err, out)
+	}
+
+	calls := h.deployedTags()
+	if got := calls[len(calls)-1]["loopruntime-api"]; got != "develop-"+newer[:7] {
+		t.Errorf("loopruntime-api deployed as %q, want develop-%s, the git pin newer than the running build", got, newer[:7])
+	}
+}
+
+// A git pin older than the running build does not take it back.
+func TestStagingDeployKeepsTheRunningBuildOverAnOlderGitPin(t *testing.T) {
+	h := newDeployHarness(t)
+	h.extraEnv = append(h.extraEnv, "DEPLOY_PIN_SEARCH_DEPTH=2")
+	older := h.commit(stagingPins + "# an older build\n")
+	running := h.commit(stagingPins + "# builds the api\n")
+	h.artifactsRun("completed", "success")
+	h.github.published["loopruntime-api:develop-"+running[:7]] = true
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("first deploy failed: %v\n%s", err, out)
+	}
+	for i := range 3 {
+		h.commit(stagingPins + fmt.Sprintf("# builds nothing %d\n", i))
+	}
+	h.commit(strings.Replace(stagingPins, `loopruntime-api: "develop-1111111"`, `loopruntime-api: "develop-`+older[:7]+`"`, 1))
+
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("second deploy failed: %v\n%s", err, out)
+	}
+
+	calls := h.deployedTags()
+	if got := calls[len(calls)-1]["loopruntime-api"]; got != "develop-"+running[:7] {
+		t.Errorf("loopruntime-api deployed as %q, want the running develop-%s", got, running[:7])
+	}
+}
