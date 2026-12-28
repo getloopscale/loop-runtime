@@ -119,6 +119,13 @@ platformImages:
     # token that reads only that tenant's repositories, for the policy-controller to read
     # image signatures with.
     loopruntime-registry-token-minter: "develop-056ad23"
+    # The cell operator, whose delivery agent, write barrier and release operator run on the
+    # cells that deliver by operator (#1094, #1296, #1466). The barrier's registrations
+    # (charts/loop-runtime-admission-policies/files/cell-barrier-registrations.yaml) are
+    # generated from its code, so the build is one that has them. The release operator of
+    # this build records the health of each component, proves a server's route through the
+    # cell's routers and holds every namespace of an environment before it writes there.
+    loopruntime-cell-operator: "develop-c30d17a"
     # The custom domain edge, which runs without privileges (#216).
     loopedge: "develop-9000579"
     # getloopscale/loop-console publishes these two (private on GHCR, pulled with
@@ -507,6 +514,10 @@ cellIdentity:
   enabled: true
   trustDomain: staging.getloopscale.com
   cells: [cell-1]
+  # The cell gateway's port, and the NodePort of core where the cells reach it
+  # (infra/staging/cell-identity.sh points each cell's loop-runtime-cell-gateway Service there).
+  gatewayPort: 8443
+  gatewayNodePort: 30843
 # One web server per cell, which the metrics store's host probes through the public edge
 # (infra/helm/edge-canary, infra/staging/metrics-store/prometheus.yml).
 edgeCanary: true

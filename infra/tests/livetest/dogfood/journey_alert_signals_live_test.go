@@ -137,7 +137,7 @@ var _ = Describe("Alerts have a signal", Label("live", "dogfood", "alert-signals
 		Expect(err).ToNot(HaveOccurred())
 		unseen, err = withFirstEventCounters(unseen)
 		Expect(err).ToNot(HaveOccurred())
-		unseen, err = withBarrierOff(unseen, barrierRegistrationsFile)
+		unseen, err = withBarrierServed(unseen, barrierRegistrationsFile)
 		Expect(err).ToNot(HaveOccurred())
 		// The cells the registry writer's alerts cover are the ones deployed with a writer, as
 		// the tenant operator's factory reads them on core, not what the environment's values say.
