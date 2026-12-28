@@ -743,7 +743,7 @@ func TestDeliveryDeletionRollbackRefusesWhileADeletionIsRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, migrationStatements(t, "000120_delivery_environment_deletion.down.sql")); pgCode(err) != "55000" {
+	if _, err := tx.Exec(ctx, migrationStatements(t, "000117_delivery_environment_deletion.down.sql")); pgCode(err) != "55000" {
 		t.Fatalf("the rollback with a deletion recorded: %v, want 55000", err)
 	}
 }
