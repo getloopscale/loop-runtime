@@ -170,8 +170,11 @@ platformImages:
     # (getloopscale/loop-console#933) and opens the links between pages of the Knowledge Base
     # (getloopscale/loop-console#934). It also reads GET /api/v1/billing/standing
     # and shows nothing when the API does not have it.
+    # Dashboard build b5e291e runs on loopzero-ui 0.14 and keeps the period of the resource
+    # usage chart and the searches of Overview and Environments in the address
+    # (getloopscale/loop-console#950). The backend did not change and stays on b2dbc6f.
     loopconsole: "develop-b2dbc6f"
-    loopconsole-dashboard: "develop-04be522"
+    loopconsole-dashboard: "develop-b5e291e"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. It has no fake driver and no
     # default driver: sandbox/compose.yaml must set LOOPSANDBOX_DRIVER, and it sets container
