@@ -44,7 +44,7 @@ outputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0 (SHA-pin; issue #233)
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v5.5.0 (SHA-pin; issue #233)
       with:
         go-version-file: ${{ inputs.repo-dir }}/${{ inputs.go-version-file }}
         cache: false

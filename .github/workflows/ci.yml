@@ -74,7 +74,7 @@ jobs:
       operator_kind: ${{ steps.filter.outputs.operator_kind }}
     steps:
       - id: filter
-        uses: dorny/paths-filter@d1c1ffe0248fe513906c8e24db8ea791d46f8590 # v3 (SHA-pin; issue #233)
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v3 (SHA-pin; issue #233)
         with:
           filters: |
             formal:
@@ -132,7 +132,7 @@ jobs:
       reference: ${{ steps.verdict.outputs.reference }}
       reference_run: ${{ steps.verdict.outputs.reference_run }}
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -224,7 +224,7 @@ jobs:
             cache-scope: infra
             cache-save: true
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -347,7 +347,7 @@ jobs:
 
       - name: envtest archive (from the envtest-cache job)
         if: matrix.shard == 'api'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (SHA-pin)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4 (SHA-pin)
         with:
           name: envtest-archive
           path: ${{ runner.temp }}/envtest-archive
@@ -585,7 +585,7 @@ jobs:
     env:
       GOPRIVATE: github.com/getloopscale/contracts
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -672,7 +672,7 @@ jobs:
           --health-retries 24
 
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -825,7 +825,7 @@ jobs:
       GOWORK: "off"
 
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -1017,7 +1017,7 @@ jobs:
       sha512: ${{ steps.pins.outputs.sha512 }}
       key: ${{ steps.pins.outputs.key }}
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -1049,7 +1049,7 @@ jobs:
           bash loop-runtime/infra/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" "${RUNNER_TEMP}/envtest-archive/envtest.tar.gz" "${RUNNER_TEMP}/envtest"
 
       - name: Hand the archive to the envtest jobs
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (SHA-pin)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4 (SHA-pin)
         with:
           name: envtest-archive
           path: ${{ runner.temp }}/envtest-archive/envtest.tar.gz
@@ -1156,7 +1156,7 @@ jobs:
       ENVTEST_K8S_VERSION: ${{ needs.envtest-cache.outputs.version }}
       ENVTEST_ARCHIVE_SHA512: ${{ needs.envtest-cache.outputs.sha512 }}
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -1189,7 +1189,7 @@ jobs:
       # The archive envtest-cache uploaded; install-envtest.sh checks its SHA-512 again and
       # downloads nothing.
       - name: envtest archive (from the envtest-cache job)
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (SHA-pin)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4 (SHA-pin)
         with:
           name: envtest-archive
           path: ${{ runner.temp }}/envtest-archive
@@ -1245,7 +1245,7 @@ jobs:
       ENVTEST_K8S_VERSION: ${{ needs.envtest-cache.outputs.version }}
       ENVTEST_ARCHIVE_SHA512: ${{ needs.envtest-cache.outputs.sha512 }}
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -1274,7 +1274,7 @@ jobs:
           "${RUNNER_TEMP}/tools/helm" version --short
 
       - name: envtest archive (from the envtest-cache job)
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (SHA-pin)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4 (SHA-pin)
         with:
           name: envtest-archive
           path: ${{ runner.temp }}/envtest-archive
@@ -1325,7 +1325,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 3
         env:
@@ -1345,7 +1345,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -1374,7 +1374,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -1405,7 +1405,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -1556,7 +1556,7 @@ jobs:
     env:
       GOPRIVATE: github.com/getloopscale/contracts
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
