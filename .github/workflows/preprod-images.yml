@@ -34,4 +34,13 @@ jobs:
           bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
           echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
       - name: Check, as anyone can read them
-        run: bash infra/preprod/images.sh
+        env:
+          # On a pull request, the newest-build check covers only the pins it moves (#739).
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "${BASE_SHA}" ]; then
+            export PREPROD_PINS_BASE_FILE="${RUNNER_TEMP}/base-preprod.yaml"
+            git show "${BASE_SHA}:infra/helmfile/environments/preprod.yaml" >"${PREPROD_PINS_BASE_FILE}"
+          fi
+          bash infra/preprod/images.sh
