@@ -189,7 +189,7 @@
       "type": "stat",
       "targets": [
         {
-          "expr": "sum by (environment) (kube_deployment_status_replicas_available{namespace=~\"$tenant.*\"})",
+          "expr": "sum by (environment) (loop_runtime_app:kube_pod_status_ready:sum{tenant_id=\"$tenant\"})",
           "legendFormat": "{{environment}}",
           "refId": "A"
         }
@@ -277,7 +277,7 @@
       "type": "stat",
       "targets": [
         {
-          "expr": "sum(kube_pod_container_status_waiting_reason{reason=~\"CrashLoopBackOff|ImagePullBackOff\", namespace=~\"$tenant.*\"}) or vector(0)",
+          "expr": "sum(kube_pod_container_status_waiting_reason{reason=~\"CrashLoopBackOff|ImagePullBackOff\"} * on (cluster, namespace, pod) group_left () loop_runtime_pod:kube_pod_labels:max{tenant_id=\"$tenant\"}) or vector(0)",
           "refId": "A"
         }
       ]
@@ -402,12 +402,12 @@
           "type": "prometheus",
           "uid": "${DS_PROMETHEUS}"
         },
-        "definition": "label_values(loop_runtime_cell_tenant_count, tenant)",
+        "definition": "label_values(loop_runtime_pod:kube_pod_labels:max, tenant_id)",
         "label": "Tenant",
         "name": "tenant",
         "options": [],
         "query": {
-          "query": "label_values(loop_runtime_cell_tenant_count, tenant)",
+          "query": "label_values(loop_runtime_pod:kube_pod_labels:max, tenant_id)",
           "refId": "PrometheusVariableQueryEditor-VariableQuery"
         },
         "refresh": 1,

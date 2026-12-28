@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -165,9 +166,13 @@ var _ = Describe("Parity: Cell-2 Activation", Ordered, Label("parity"), func() {
 		if tenant == "" {
 			Skip("no cell-1 tenant pinned yet — isolation check N/A (runs after first pin)")
 		}
-		ns := tenant + "-production"
-		onCell1 := exec.Command("kubectl", "--context", cell1Ctx, "get", "ns", ns).Run() == nil
-		Expect(onCell1).To(BeFalse(), "tenant %s pinned to cell-1 but ns %s also on cell-0 (isolation breach)", tenant, ns)
+		// pkg/naming composes a tenant namespace with the project and a hash, so the check
+		// selects by the tenant label the environment operator sets on each of them (#1429).
+		out, err := exec.Command("kubectl", "--context", cell1Ctx, "get", "ns",
+			"-l", naming.LabelTenant+"="+tenant, "-o", "name").Output()
+		Expect(err).NotTo(HaveOccurred(), "listing tenant %s namespaces on cell-0", tenant)
+		ns := strings.TrimSpace(string(out))
+		Expect(ns).To(BeEmpty(), "tenant %s pinned to cell-1 but has namespaces on cell-0 (isolation breach): %s", tenant, ns)
 	})
 
 	It("C11: admin-pin authz invariant (go test TestAdminPinCell_AuthzInvariantC11)", func() {
