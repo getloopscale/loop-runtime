@@ -1,0 +1,1 @@
+A staging journey that times out now removes the CLI container it started, which used to keep deploying after the step failed. The `cell-operator-deploy` journey also prints each clean up failure to stderr, where the validate log keeps it. (#1876)
