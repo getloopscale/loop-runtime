@@ -166,7 +166,7 @@ platformImages:
     loopguardrails: "763d9c530812643a5bafd9e7c715d3a44a5dcfbc"
     loopprompt: "fde512ecea3edc61b6de5c72c8ab0a6d9acf9aae"
     loopstore: "6250a3c9efab30523c2117ec87359e79a59a7154"
-    loopskills: "f5ca6938bcf14bce198aa304590b5eb4d06f3118"
+    loopskills: "7e0eec51ce149c0fb125bcbb26c75c5f29dbc572"
     loopdatabases: "d601c507ceba53c0fdf5375f50b6d0e731fb26ff"
     # loopsandbox-firecracker, the files its microVMs boot from, has the same tag, so image and
     # assets move together: the API refuses an image, its guest agent answers a missing program
@@ -223,13 +223,31 @@ platformPostgres:
     - name: loopstore
       owner: loopstore
       passwordSecret: loopstore-postgres-role
-    - name: loopskills
-      owner: loopskills
-      passwordSecret: loopskills-postgres-role
-      extensions: [vector]
     - name: loopdatabases
       owner: loopdatabases
       passwordSecret: loopdatabases-postgres-role
+
+# Data-plane services with a PostgreSQL cluster of their own, as production runs each of them
+# (docs/decisions/2026-12-01-data-plane-postgres-clusters.md), on the image and with the backup
+# settings of platformPostgres. The address of a cluster is <name>-rw and its CA <name>-ca.
+servicePostgres:
+  clusters:
+    - name: loopskills-postgres
+      instances: 3
+      storage: 20Gi
+      walStorage: 5Gi
+      cpu: 500m
+      memory: 1Gi
+      parameters:
+        shared_buffers: 256MB
+      databases:
+        - name: loopskills
+          owner: loopskills
+          passwordSecret: loopskills-postgres-role
+          extensions: [vector]
+          roles:
+            - { name: loopskills_api, passwordSecret: loopskills-api-postgres-role }
+            - { name: loopskills_worker, passwordSecret: loopskills-worker-postgres-role }
 
 # Inside the VPC the private zone db.preprod.getloopscale.app answers for the database names
 # and holds no _acme-challenge record, so through the VPC's resolver cert-manager would take

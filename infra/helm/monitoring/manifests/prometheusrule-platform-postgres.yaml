@@ -78,8 +78,8 @@ spec:
 
         - alert: LoopRuntimePlatformPostgresVolumeFilling
           expr: >-
-            kubelet_volume_stats_available_bytes{namespace="loop-runtime-data-plane", persistentvolumeclaim=~"platform-postgres-.+"}
-            / kubelet_volume_stats_capacity_bytes{namespace="loop-runtime-data-plane", persistentvolumeclaim=~"platform-postgres-.+"} < 0.2
+            kubelet_volume_stats_available_bytes{namespace="loop-runtime-data-plane", persistentvolumeclaim=~"[a-z]+-postgres-.+"}
+            / kubelet_volume_stats_capacity_bytes{namespace="loop-runtime-data-plane", persistentvolumeclaim=~"[a-z]+-postgres-.+"} < 0.2
           for: 15m
           labels:
             severity: critical

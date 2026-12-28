@@ -1403,6 +1403,44 @@ releases:
         recovery: {{ .Values | get "platformPostgres.recovery" (dict "serverName" "" "targetTime" "") | toJson }}
         databases: {{ .Values | get "platformPostgres.databases" list | toJson }}
 
+  # A data-plane service with a cluster of its own (servicePostgres.clusters), the layout of
+  # production (docs/decisions/2026-12-01-data-plane-postgres-clusters.md): its load, its
+  # restores and its major upgrades leave the other services alone. It is a second release of
+  # the chart above and archives to the same bucket, under its own name.
+  {{- range $serviceCluster := .Values | get "servicePostgres.clusters" list }}
+  - name: {{ $serviceCluster.name }}
+    continueOnError: true
+    namespace: loop-runtime-data-plane
+    chart: ../helm/platform-postgres
+    needs:
+      - cnpg-system/cloudnative-pg
+      - cnpg-system/plugin-barman-cloud
+    values:
+      - image: {{ $.Values | get "platformPostgres.image" "" | quote }}
+        instances: {{ $serviceCluster | get "instances" 3 }}
+        storage:
+          size: {{ $serviceCluster.storage | quote }}
+          storageClass: {{ $.Values | get "underlyingStorageClass" "" | quote }}
+        walStorage:
+          size: {{ $serviceCluster | get "walStorage" "" | quote }}
+          storageClass: {{ $.Values | get "underlyingStorageClass" "" | quote }}
+        resources:
+          cpu: {{ $serviceCluster.cpu | quote }}
+          memory: {{ $serviceCluster.memory | quote }}
+        parameters: {{ $serviceCluster | get "parameters" dict | toJson }}
+        {{- $serviceBackup := $.Values | get "platformPostgres.backup" dict }}
+        # The role trusts the service account of each cluster by name
+        # (infra-live identity/core-platform-postgres).
+        backup:
+          bucket: {{ printf "%s-%s-%s" $.Values.aws.namePrefix $serviceBackup.bucketPurpose $.Values.aws.accountId | quote }}
+          roleArn: {{ printf "arn:aws:iam::%s:role/%s-core-platform-postgres" $.Values.aws.accountId $.Values.aws.namePrefix | quote }}
+          serverName: {{ $serviceCluster.name | quote }}
+          retention: {{ $serviceBackup | get "retention" "30d" | quote }}
+          schedule: {{ $serviceBackup | get "schedule" "0 0 3 * * *" | quote }}
+        recovery: {{ $serviceCluster | get "recovery" (dict "serverName" "" "targetTime" "") | toJson }}
+        databases: {{ $serviceCluster.databases | toJson }}
+  {{- end }}
+
   # The databases customers create for their own applications: PostgreSQL clusters of
   # their own, one release each, apart from platform-postgres. A customer writes the SQL
   # that runs there, so its load and its failures stay out of the platform's data. The

@@ -94,6 +94,7 @@ var notNeeded = map[string]string{
 	"loop-runtime-data-plane/loopprompt -> loop-runtime-data-plane/platform-postgres-rw":                          waitsForDB,
 	"loop-runtime-data-plane/looprag -> loop-runtime-data-plane/platform-postgres-rw":                             waitsForDB,
 	"loop-runtime-data-plane/loopskills -> loop-runtime-data-plane/platform-postgres-rw":                          waitsForDB,
+	"loop-runtime-data-plane/loopskills -> loop-runtime-data-plane/loopskills-postgres-rw":                        waitsForDB,
 	"loop-runtime-data-plane/loopstore -> loop-runtime-data-plane/platform-postgres-rw":                           waitsForDB,
 	"loop-runtime-data-plane/looptrace -> loop-runtime-data-plane/platform-postgres-rw":                           waitsForDB,
 	"loop-runtime-data-plane/loopdatabases -> loop-runtime-tenant-databases/tenant-postgres-1-rw":                 tenantCluster,

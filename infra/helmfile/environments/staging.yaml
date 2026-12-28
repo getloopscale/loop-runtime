@@ -227,7 +227,7 @@ platformImages:
     loopstore: "develop-6250a3c"
     # getloopscale/loop-skills develop 20ffc68, public on GHCR: DELETE /v1/bundles/{id}
     # removes a bundle with its items and tokens (getloopscale/loop-skills#215).
-    loopskills: "develop-f5ca693"
+    loopskills: "develop-7e0eec5"
     # getloopscale/loop-databases develop d601c50 on GHCR, private there and pulled with the
     # ghcr-pull Secret: sha256:5e771fa03b5474634242085cc322c4717d02f72b8fc80e66a0e30f902040de2d.
     # Its proxy caps the sessions of each customer database (getloopscale/loop-runtime#354), and
@@ -312,6 +312,9 @@ platformPostgres:
       owner: loopskills
       passwordSecret: loopskills-postgres-role
       extensions: [vector]
+      roles:
+        - { name: loopskills_api, passwordSecret: loopskills-api-postgres-role }
+        - { name: loopskills_worker, passwordSecret: loopskills-worker-postgres-role }
     # loopdatabases keeps the directory of which workspace owns which customer database,
     # with row level security forced on the owner.
     - name: loopdatabases

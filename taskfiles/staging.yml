@@ -802,11 +802,17 @@ tasks:
         EDGE_APPS_DOMAIN={{.EDGE_APPS_DOMAIN}} EDGE_LEGO_DIR=/var/lib/loop-runtime-edge-certificate \
           EDGE_DNS_TOKEN_FILE=/etc/loop-runtime-edge/cloudflare-dns-token EDGE_CERT_EMAIL=ops@getloopscale.com \
           /usr/local/lib/loop-runtime-staging/apps-certificate.sh
-        # The workspace files bucket, the only one the S3 site serves (infra-live,
-        # _envcommon/storage-s3.hcl). Its name carries the account id.
+        # The buckets the S3 site serves, and no other (infra-live, _envcommon/storage-s3.hcl):
+        # the workspace files and the archives of published skills. Their names carry the
+        # account id.
         s3_bucket=$(aws s3api list-buckets --query 'Buckets[].Name' --output text | tr '\t' '\n' | grep -E -- '-workspace-files-[0-9]+$' || true)
         if [ "$(printf '%s\n' "$s3_bucket" | grep -c .)" -ne 1 ]; then
           echo "want exactly one workspace files bucket, found: ${s3_bucket:-none}" >&2
+          exit 1
+        fi
+        archives_bucket=$(aws s3api list-buckets --query 'Buckets[].Name' --output text | tr '\t' '\n' | grep -E -- '-skill-archives-[0-9]+$' || true)
+        if [ "$(printf '%s\n' "$archives_bucket" | grep -c .)" -ne 1 ]; then
+          echo "want exactly one skill archives bucket, found: ${archives_bucket:-none}" >&2
           exit 1
         fi
         kvs_arn=$(aws cloudfront describe-key-value-store --name {{.EDGE_APPS_KVS}} --query KeyValueStore.ARN --output text)
@@ -846,6 +852,7 @@ tasks:
         EDGE_CELL_ORIGINS=/etc/loop-runtime-edge/cell-origins
         EDGE_S3_HOST={{.EDGE_S3_HOST}}
         EDGE_S3_BUCKET=$s3_bucket
+        EDGE_S3_ARCHIVES_BUCKET=$archives_bucket
         EDGE_S3_CORS_ORIGIN={{.EDGE_S3_CORS_ORIGIN}}
         EDGE_S3_MAX_BODY={{.EDGE_S3_MAX_BODY}}
         EOF
