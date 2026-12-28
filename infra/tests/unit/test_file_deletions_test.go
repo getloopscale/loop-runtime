@@ -20,6 +20,9 @@ var approvedTestFileDeletions = []string{
 	// The unit test of infra/tests/livetest/dogfood/preflight.sh, which nothing ran and which
 	// checked a namespace no deploy creates (#1429).
 	"infra/tests/unit/dogfood_preflight_test.go",
+	// The render test of the loop-runtime-platform umbrella chart, which ef0ea5cc8 removed, so
+	// it tested a chart that no longer exists (#1516).
+	"infra/tests/helm/loop-runtime-platform/defaults_test.go",
 }
 
 func TestNoTestFileDeletedWithoutDeclaration(t *testing.T) {
