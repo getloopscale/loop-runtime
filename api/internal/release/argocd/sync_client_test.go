@@ -13,9 +13,6 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 )
 
-// What the live Argo CD answers the API's credential, a missing Application included, is the
-// validate journey argocd-sync (infra/tests/livetest/dogfood).
-
 // CHG-2026-05-05-DOGFOOD-B32: TriggerSync must hard-refresh the Application
 // before POST /sync. ArgoCD repo-server caches manifest errors for ~5min;
 // without hard-refresh, the first sync after an empty bootstrap commit fails

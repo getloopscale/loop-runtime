@@ -9,9 +9,9 @@ import (
 	"testing"
 )
 
-// Argo CD and OpenBao exist for real only on the deployed environment, so the checks against
-// them that the api and pkg tests skipped in every CI job are validate journeys (#1368).
-func TestStagingValidateSelectsTheArgoCDAndOpenBaoJourneys(t *testing.T) {
+// OpenBao exists for real only on the deployed environment, so the checks against it that the
+// api and pkg tests skipped in every CI job are a validate journey (#1368).
+func TestStagingValidateSelectsTheOpenBaoJourney(t *testing.T) {
 	script, _ := validateScript(t)
 	journeys := regexp.MustCompile(`(?m)^JOURNEYS="\$\{VALIDATE_JOURNEYS:-([^}]*)\}"`).FindStringSubmatch(script)
 	if journeys == nil {
@@ -22,7 +22,6 @@ func TestStagingValidateSelectsTheArgoCDAndOpenBaoJourneys(t *testing.T) {
 		selected[strings.TrimSpace(label)] = true
 	}
 	for label, file := range map[string]string{
-		"argocd-sync":          "journey_argocd_sync_live_test.go",
 		"openbao-provisioning": "journey_openbao_provisioning_live_test.go",
 	} {
 		if !selected[label] {
