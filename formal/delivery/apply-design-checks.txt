@@ -111,4 +111,5 @@ quick apply-design-progress-handoff-without-rename-back property:HeldReleased
 quick apply-design-progress-handoff-without-recovery property:HeldReleased
 quick apply-design-progress-admission-refusal pass
 quick apply-design-progress-admission-refusal-without-answer property:AdmissionRefusalEnds
+quick apply-design-progress-admission-refusal-without-tombstone property:AdmissionRefusalEnds
 quick apply-design-pending-without-evidence pass

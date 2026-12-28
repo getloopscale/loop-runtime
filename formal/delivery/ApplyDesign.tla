@@ -60,8 +60,11 @@ CONSTANTS
                     \* chain refused it after the barrier recorded it (#1246): a later webhook failed, or
                     \* the barrier's own answer was lost. That answer is a 500 whose one cause is the
                     \* dispatcher's "failed calling webhook", returned before storage runs
-  GAdmissionShape   \* ... and only that shape counts: a 5xx known by its code alone, such as the 504
+  GAdmissionShape,  \* ... and only that shape counts: a 5xx known by its code alone, such as the 504
                     \* the API server answers while the handler still runs, is no such answer
+  GTombstone        \* ... and that answer, for an attempt not on record yet, leaves a tombstone the
+                    \* barrier's late record write of the attempt is refused on; a new generation
+                    \* collects the tombstones
 
 On(m) == m \in Mechanisms
 \* "revisions"  the agent delivers B and C
@@ -213,7 +216,7 @@ Dest(u) == IF GExclusiveIssuer THEN u ELSE <<1, "srv">>
 FreeSlot == {a \in Attempts : att[a].st = "free"}
 NoRun == [uid |-> 0, gen |-> 0, step |-> 0, w |-> 0, done |-> FALSE]
 NoAtt == [st |-> "free", prod |-> "op", kind |-> "unit", u |-> NoUnit, rv |-> 0, gen |-> 0, phaseRead |-> "Open",
-          lost |-> FALSE, ev |-> "none", next |-> FALSE, nrv |-> 0, adm |-> FALSE]
+          lost |-> FALSE, ev |-> "none", next |-> FALSE, nrv |-> 0, adm |-> FALSE, late |-> FALSE, tomb |-> FALSE, ann |-> TRUE]
 
 \* The monitor; each action ends with Mon.
 MonFinal == CASE Witness = 1 -> 4 [] Witness = 2 -> 3 [] Witness = 3 -> 4 [] Witness = 4 -> 3
@@ -442,7 +445,7 @@ Send(kind, prod, u) ==
     att' = [att EXCEPT ![a] = [st |-> "sent", prod |-> prod, kind |-> kind, u |-> u,
                                rv |-> IF kind \in UpdateKinds THEN urv[u] ELSE 0,
                                gen |-> auth.gen, phaseRead |-> auth.phase, lost |-> FALSE, ev |-> "none",
-                               next |-> FALSE, nrv |-> 0, adm |-> FALSE]]
+                               next |-> FALSE, nrv |-> 0, adm |-> FALSE, late |-> FALSE, tomb |-> FALSE, ann |-> TRUE]]
 
 Pending(kind, u) == \E a \in Attempts : att[a].kind = kind /\ att[a].u = u /\ att[a].st # "free"
 
@@ -608,16 +611,47 @@ RefuseAtAdmission(a) ==
   /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, secret, ns, wk>>
   /\ Mon
 
-\* The barrier records the attempt and its own answer never reaches the API
-\* server (the webhook dies, or answers after the timeout): the API server
-\* refuses the request the same way, and the record holds the attempt.
-AdmitAnswerLost(a) ==
+\* The barrier's own answer never reaches the API server: the webhook dies, or
+\* its record write is slow and the call times out. The API server refuses the
+\* request the same way, while the barrier's write of the attempt may still
+\* land (late): it is a separate step, LateAdmit, which may come after the
+\* operator settled the answer. The audit log has no annotation of the barrier
+\* for such a request (ann).
+AnswerLost(a) ==
   /\ att[a].st = "sent" /\ Admissible(a)
-  /\ att' = [att EXCEPT ![a].st = "refused", ![a].adm = TRUE]
-  /\ pend' = pend \cup {a}
-  /\ auth' = [auth EXCEPT !.ver = @ + 1]
+  /\ att' = [att EXCEPT ![a].st = "refused", ![a].adm = TRUE, ![a].late = TRUE, ![a].ann = FALSE]
   /\ OpFail(a)
-  /\ UNCHANGED <<rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, secret, ns, wk>>
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, secret, ns, wk>>
+  /\ Mon
+
+\* The barrier's late record write, conditional on the record it reads like any
+\* admission: refused on a tombstone of the attempt (GTombstone).
+LateAdmit(a) ==
+  /\ att[a].late
+  /\ att' = [att EXCEPT ![a].late = FALSE]
+  /\ IF Admissible(a) /\ ~(GTombstone /\ att[a].tomb)
+       THEN /\ pend' = pend \cup {a}
+            /\ auth' = [auth EXCEPT !.ver = @ + 1]
+       ELSE UNCHANGED <<pend, auth>>
+  /\ UNCHANGED <<rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ Mon
+
+\* Or the late write never lands: the barrier dies, or its update fails.
+LateDrop(a) ==
+  /\ att[a].late
+  /\ att' = [att EXCEPT ![a].late = FALSE]
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ Mon
+
+\* The operator settles an admission refusal once, when it gets the answer: an
+\* attempt not on record leaves the record unchanged, and the answer is spent.
+\* With GTombstone the settlement writes the attempt's tombstone, conditional on
+\* the record it read, like every write of the record.
+SettleAbsent(a) ==
+  /\ att[a].adm /\ att[a].prod = "op" /\ att[a].ev = "answer" /\ a \notin pend /\ ~rsv.on
+  /\ att' = [att EXCEPT ![a].ev = "none", ![a].lost = TRUE, ![a].tomb = GTombstone]
+  /\ auth' = IF GTombstone THEN [auth EXCEPT !.ver = @ + 1] ELSE auth
+  /\ UNCHANGED <<pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
   /\ Mon
 
 \* Evidence that ends an attempt (plan section 4.3). The API server's internal
@@ -659,8 +693,11 @@ PreconditionMoved(a) ==
   /\ att[a].kind \in UpdateKinds /\ att[a].st # "free" /\ att[a].ev = "none" /\ urv[att[a].u] # att[a].rv
   /\ SetEv(a, "precondition") /\ EvidenceUnchanged /\ Mon
 
+\* A controller's attempt ends on its audit event only with the barrier's
+\* annotation, which a request whose barrier answer was lost does not carry.
 AuditEvidence(a) ==
   /\ AssumeEvidence /\ att[a].st \in {"stored", "refused", "dead"} /\ att[a].ev = "none"
+  /\ att[a].ann \/ att[a].prod = "op"
   /\ SetEv(a, "audit") /\ EvidenceUnchanged /\ Mon
 
 \* Mutant: a read before the storage finds no object and takes it as proof.
@@ -725,6 +762,9 @@ RenameAnswered(a, u) ==
 \* removes the pending entry.
 Forget(a) ==
   /\ att[a].st \in {"refused", "stored", "dead"} /\ a \notin pend /\ ~(rsv.on /\ rsv.a = a)
+  \* A slot is the attempt's ID: it is not taken again while the barrier's
+  \* write of the attempt may still land.
+  /\ ~att[a].late
   \* The operator still holds the answer of a rename whose apply it has to
   \* send; a new generation no longer does.
   /\ ~(RenameAnswered(a, att[a].u) /\ att[a].gen = auth.gen)
@@ -781,7 +821,7 @@ SendApply(a) ==
        att' = [att EXCEPT ![a].next = TRUE,
                           ![b] = [st |-> "sent", prod |-> "op", kind |-> "update", u |-> att[a].u, rv |-> att[a].nrv,
                                   gen |-> auth.gen, phaseRead |-> auth.phase, lost |-> FALSE, ev |-> "none",
-                                  next |-> FALSE, nrv |-> 0, adm |-> FALSE]]
+                                  next |-> FALSE, nrv |-> 0, adm |-> FALSE, late |-> FALSE, tomb |-> FALSE, ann |-> TRUE]]
   /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
   /\ Mon
 
@@ -893,7 +933,10 @@ RootReady(u) ==
 Takeover ==
   /\ On("leaders") /\ auth.gen = 1 /\ Open
   /\ auth' = [auth EXCEPT !.gen = 2, !.ver = @ + 1]
-  /\ UNCHANGED <<coreVars, decVars, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  \* The new generation collects the tombstones: a late write of an attempt of
+  \* the old one is refused by its generation.
+  /\ att' = [b \in Attempts |-> [att[b] EXCEPT !.tomb = FALSE]]
+  /\ UNCHANGED <<coreVars, decVars, unitVars, cn, trafVars, scaleVars, pend, rsv, worldVars>>
   /\ Mon
 
 \* The new generation writes only after every attempt of the old one ended.
@@ -1741,7 +1784,7 @@ Next ==
   \/ RecordCompensation \/ CoreDelete \/ InvalidateRequest
   \/ \E a \in Attempts : Admit(a) \/ Deny(a) \/ Timeout(a) \/ Crash(a) \/ StoreUnit(a)
                          \/ StoreUpdate(a) \/ StoreWeighted(a) \/ StoreSecret(a) \/ Refuse(a)
-                         \/ RefuseAtAdmission(a) \/ AdmitAnswerLost(a) \/ StoreStatus(a)
+                         \/ RefuseAtAdmission(a) \/ AnswerLost(a) \/ LateAdmit(a) \/ LateDrop(a) \/ SettleAbsent(a) \/ StoreStatus(a)
                          \/ ResolveRead(a) \/ Forget(a) \/ RetryCreate(a)
                          \/ DeliverResult(a) \/ ReadUID(a) \/ PreconditionMoved(a) \/ AuditEvidence(a)
                          \/ ReadAbsent(a) \/ ReadPreexisting(a) \/ StoreAnalysis(a)
@@ -1912,7 +1955,7 @@ Fairness ==
                          /\ WF_vars(ResolveRead(a)) /\ WF_vars(Forget(a))
                          /\ WF_vars(DeliverResult(a)) /\ WF_vars(ReadUID(a))
                          /\ WF_vars(PreconditionMoved(a)) /\ WF_vars(AuditEvidence(a))
-                         /\ WF_vars(SendApply(a))
+                         /\ WF_vars(SendApply(a)) /\ WF_vars(SettleAbsent(a)) /\ WF_vars(LateAdmit(a) \/ LateDrop(a))
   /\ WF_vars(ResolveWrite)
   /\ \A u \in Units : /\ WF_vars(CollectSecret(u)) /\ WF_vars(RootReady(u)) /\ WF_vars(DeleteRoot(u))
                       /\ WF_vars(FinalizeRoot(u)) /\ WF_vars(WorkerHeal(u)) /\ WF_vars(KedaLand(u))

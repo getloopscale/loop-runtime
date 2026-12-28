@@ -17,7 +17,7 @@ GProtectedCheck GDecisionVersion GScaleObserved GPreserveBoth GRequery GRestoreW
 GScaleAdmit GAttemptRV GDeleteAdmit GDeleteCollection GLastFinalizer GScaleBounds GNoWriterExemption
 GRenameBack GRecoverHeld
 GRouteAfterTable GMinAfterRoute GDropAfterRoute GNoHttpScaledObject GWakeFirst GFenceFresh GStatusFenced
-GAdmissionAnswer GAdmissionShape""".split()
+GAdmissionAnswer GAdmissionShape GTombstone""".split()
 SAFETY = """TypeOK NoForeignMutation NoResurrection NoStaleMutation NoFalseDeletion RetirementIsMonotonic
 NoLiveChildDeleted SingleScaleChain InterceptorRoutesItsHosts ScaleCapacity ScaleTransitionSafe StablePathAvailable NoTrafficCut
 WeightsFollowCertification CompensationRestoresContent ActiveContentKept""".split()
@@ -236,6 +236,9 @@ def emit_all():
     cfg('progress-admission-refusal-without-answer', 'progress-deletion', spec='FairSpec', evidence=False,
         off=('GAdmissionAnswer',), props=['AdmissionRefusalEnds'], expect='property:AdmissionRefusalEnds',
         comment='Negative control, the code before #1246: no 5xx is an answer, and with no audit log the attempt never ends.')
+    cfg('progress-admission-refusal-without-tombstone', 'progress-deletion', spec='FairSpec', evidence=False,
+        off=('GTombstone',), props=['AdmissionRefusalEnds'], expect='property:AdmissionRefusalEnds',
+        comment='Negative control: the barrier records the attempt after the operator settled its answer, and nothing ends it.')
     cfg('pending-without-evidence', 'progress-deletion', spec='FairSpec', evidence=False,
         props=['LostStaysPending'], comment='Without evidence the deletion stays pending, reserve kept, no ACK.')
 
