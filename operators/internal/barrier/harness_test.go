@@ -502,13 +502,11 @@ func serveHold(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.Unmarshal(review.Request.Object.Raw, &obj)
 	if _, ok := breaks.LoadAndDelete(obj.Metadata.Name); ok {
-		// The connection closes with no answer: the API server fails the call to this
-		// webhook (failure policy Fail) as it does a webhook that times out or dies.
-		conn, _, err := w.(http.Hijacker).Hijack()
-		if err == nil {
-			_ = conn.Close()
-		}
-		return
+		// The request ends with no answer: the API server fails the call to this webhook
+		// (failure policy Fail) as it does a webhook that times out or dies. ErrAbortHandler
+		// resets the stream over HTTP/2, which the API server speaks to webhooks, and closes
+		// the connection over HTTP/1, with nothing logged.
+		panic(http.ErrAbortHandler)
 	}
 	if v, ok := holds.Load(obj.Metadata.Name); ok {
 		// Only the first CREATE of the name is held: a retry goes through at once.
