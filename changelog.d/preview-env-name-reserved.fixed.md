@@ -1,0 +1,1 @@
+A permanent environment can no longer take the name of a pull request preview (`preview-pr-<n>`). Creating an environment, deploying a build and promoting into such a name are refused, so a permanent environment no longer shares a preview's release state, Argo CD Application and hostname. (#1423)

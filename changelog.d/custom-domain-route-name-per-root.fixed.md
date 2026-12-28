@@ -1,0 +1,1 @@
+A custom domain of 45 characters or more gets a shorter IngressRoute name, at most 47 characters with its hash, so the route and its canary copy leave room for the suffix the cell adds per root; such a domain's IngressRoute is renamed once, its Certificate keeps its name. (#1709)

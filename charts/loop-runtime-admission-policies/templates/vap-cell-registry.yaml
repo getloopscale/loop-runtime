@@ -1,6 +1,7 @@
 {{- if .Values.vaps.cellDelivery }}
 {{- $registry := printf "system:serviceaccount:loop-runtime-system:%s" .Values.cellDelivery.registryWriterServiceAccount }}
 {{- $label := .Values.cellDelivery.namespaceLabel }}
+{{- $appSA := .Values.cellDelivery.appServiceAccount }}
 # Who writes the cell's registry. The registration of an environment, the
 # CellEnvironment parameters derived from it and the delivery namespaces they
 # authorize are the registry writer's alone: no other identity, a cluster admin
@@ -147,5 +148,48 @@ metadata:
   name: loop-runtime-registry-writer-networkpolicies
 spec:
   policyName: loop-runtime-registry-writer-networkpolicies
+  validationActions: [Deny]
+---
+# The registry writer creates, in each delivery namespace, the ServiceAccount the
+# environment's pods run as, before it registers the environment: the cell
+# operator's policy admits only pods of that ServiceAccount, and the API server
+# refuses a pod whose ServiceAccount does not exist. Its right to write
+# ServiceAccounts holds for that alone: only in a delivery namespace, only that
+# name, with no token mounted and no Secret.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-registry-writer-serviceaccounts
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["serviceaccounts"]
+  matchConditions:
+    - name: registry-writer
+      expression: "request.userInfo.username == '{{ $registry }}'"
+  validations:
+    - expression: "namespaceObject.metadata.?labels.orValue({})[?'{{ $label }}'].orValue('') == 'true'"
+      message: "The registry writer writes ServiceAccounts only in a delivery namespace."
+      reason: Forbidden
+    - expression: "object.metadata.name == '{{ $appSA }}'"
+      message: "The registry writer writes only the ServiceAccount the environment's pods run as: {{ $appSA }}."
+      reason: Forbidden
+    - expression: "has(object.automountServiceAccountToken) && object.automountServiceAccountToken == false"
+      message: "The environment's ServiceAccount mounts no token: automountServiceAccountToken is false."
+      reason: Forbidden
+    - expression: "size(object.?secrets.orValue([])) == 0 && size(object.?imagePullSecrets.orValue([])) == 0"
+      message: "The environment's ServiceAccount holds no Secret and no image pull Secret."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-registry-writer-serviceaccounts
+spec:
+  policyName: loop-runtime-registry-writer-serviceaccounts
   validationActions: [Deny]
 {{- end }}

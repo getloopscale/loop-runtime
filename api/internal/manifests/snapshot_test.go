@@ -6,16 +6,20 @@ package manifests
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
 
 var updateCellSnapshotFixtures = flag.Bool("update-cell-snapshot-fixtures", false,
@@ -232,6 +236,7 @@ func TestSnapshotGroupsEachObjectUnderItsUnit(t *testing.T) {
 		"Service/shop-api":                                           "shop-api-workload",
 		"ExternalSecret/shop-api-secrets-" + fixtureEnvSecretVersion: "shop-api-workload",
 		"ExternalSecret/shop-api-secrets-" + fixtureAppSecretVersion: "shop-api-workload",
+		"Middleware/shop-api-revision":                               "shop-api-workload",
 		"Certificate/tls-shop-api":                                   "shop-api-routes",
 		"Middleware/shop-api-body-limit":                             "shop-api-routes",
 		"IngressRoute/shop-api":                                      "shop-api-routes",
@@ -321,24 +326,55 @@ func TestComponentContentOutlivesReleases(t *testing.T) {
 	}
 }
 
-// A snapshot of MaxSnapshotBytes is taken and one byte more is refused, at the API, before
-// it reaches the outbox.
+// A snapshot is bounded twice, at the API, before it reaches the outbox: its canonical bytes
+// at MaxDecodedSnapshotBytes, what the cell may hold, and their gzip at MaxSnapshotBytes,
+// what travels. Canonical bytes past MaxSnapshotBytes are taken while their gzip fits.
 func TestSnapshotAboveTheCeilingIsRefused(t *testing.T) {
-	withPayload := func(n int) RenderInput {
+	withPayload := func(value string) RenderInput {
 		in := snapshotInputs()["direct-manual"]
 		in.Apps = slices.Clone(in.Apps)
-		in.Apps[0].Env = map[string]string{"PAYLOAD": strings.Repeat("a", n)}
+		in.Apps[0].Env = map[string]string{"PAYLOAD": value}
 		return in
 	}
-	base := len(mustSnapshot(t, withPayload(1000)))
+	base := len(mustSnapshot(t, withPayload(strings.Repeat("a", 1000))))
 	// The value appears once, in the Deployment: each byte more of it is one byte more of the
-	// snapshot.
-	n := 1000 + MaxSnapshotBytes - base
-	if got := len(mustSnapshot(t, withPayload(n))); got != MaxSnapshotBytes {
-		t.Fatalf("the snapshot with a payload of %d bytes is %d bytes, want %d", n, got, MaxSnapshotBytes)
+	// canonical snapshot.
+	n := 1000 + MaxDecodedSnapshotBytes - base
+	if got := len(mustSnapshot(t, withPayload(strings.Repeat("a", n)))); got != MaxDecodedSnapshotBytes {
+		t.Fatalf("the snapshot with a payload of %d bytes is %d bytes, want %d", n, got, MaxDecodedSnapshotBytes)
 	}
-	if _, err := RenderSnapshot(withPayload(n + 1)); !errors.Is(err, ErrSnapshotTooLarge) {
-		t.Fatalf("want ErrSnapshotTooLarge one byte above the ceiling, got %v", err)
+	if _, err := RenderSnapshot(withPayload(strings.Repeat("a", n+1))); !errors.Is(err, ErrSnapshotTooLarge) {
+		t.Fatalf("want ErrSnapshotTooLarge one canonical byte above the ceiling, got %v", err)
+	}
+	// Bytes gzip cannot shrink: past MaxSnapshotBytes of canonical bytes, their gzip is too.
+	noise := make([]byte, MaxSnapshotBytes)
+	rand.New(rand.NewSource(1)).Read(noise)
+	if _, err := RenderSnapshot(withPayload(base64.StdEncoding.EncodeToString(noise))); !errors.Is(err, ErrSnapshotTooLarge) {
+		t.Fatalf("want ErrSnapshotTooLarge for a gzip above MaxSnapshotBytes, got %v", err)
+	}
+}
+
+// The largest render of a revision, MaxSnapshotComponents servers, leaves room as it
+// travels: its gzip takes at most a quarter of MaxSnapshotBytes, so an object more per
+// component does not take a revision past what a cell takes.
+func TestTheLargestRenderLeavesRoomAsItTravels(t *testing.T) {
+	in := snapshotInputs()["direct-manual"]
+	app := in.Apps[0]
+	in.Apps = nil
+	for i := range MaxSnapshotComponents {
+		a := app
+		a.Name, a.CustomDomains = fmt.Sprintf("app-%02d", i), nil
+		in.Apps = append(in.Apps, a)
+	}
+	raw := mustSnapshot(t, in)
+	encoded, err := cellapi.EncodeSnapshotGzip(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d components: %d canonical bytes, %d as they travel (%.1f%% of %d)", MaxSnapshotComponents,
+		len(raw), len(encoded), 100*float64(len(encoded))/MaxSnapshotBytes, MaxSnapshotBytes)
+	if len(encoded) > MaxSnapshotBytes/4 {
+		t.Fatalf("%d components travel in %d bytes, above a quarter of %d", MaxSnapshotComponents, len(encoded), MaxSnapshotBytes)
 	}
 }
 
@@ -442,5 +478,46 @@ func TestSnapshotHangsTheSharedInterceptorServiceFromOneRoutesUnit(t *testing.T)
 	}
 	if want := resourceName(in.ProjectID, "aa-api") + "-routes"; len(roots) != 1 || roots[0] != want {
 		t.Fatalf("the interceptor's Service hangs from %v, want once from %s", roots, want)
+	}
+}
+
+// A custom domain long enough to be cut still renders a snapshot in which every IngressRoute
+// the cell names per root, the canary's weighted copy of the domain route included, leaves
+// room for the cell's 9-character suffix: at most 54 characters (#1709).
+func TestSnapshotLongCustomDomainFitsThePerRootLimit(t *testing.T) {
+	domains := map[string]string{
+		"52": strings.Repeat("a", 40) + ".example.com",
+		"70": strings.Repeat("b", 58) + ".example.com",
+	}
+	for _, modality := range []string{"direct-manual", "canary-autoscaled"} {
+		for length, domain := range domains {
+			t.Run(modality+"/"+length, func(t *testing.T) {
+				in := snapshotInputs()[modality]
+				in.Apps = slices.Clone(in.Apps)
+				in.Apps[0].CustomDomains = []CustomDomainInput{{Domain: domain, ID: "d1"}}
+				raw, err := RenderSnapshot(in)
+				if err != nil {
+					t.Fatalf("RenderSnapshot with a %s-character domain: %v", length, err)
+				}
+				route, _ := domainResourceNames(domain)
+				found := map[string]bool{}
+				for _, o := range decodeSnapshot(t, raw).Objects {
+					if o.Manifest["kind"] != "IngressRoute" {
+						continue
+					}
+					name := o.Manifest["metadata"].(map[string]any)["name"].(string)
+					found[name] = true
+					if len(name) > 54 {
+						t.Errorf("IngressRoute %s has %d characters; the cell names it per root, which leaves at most 54", name, len(name))
+					}
+				}
+				if !found[route] {
+					t.Errorf("the snapshot has no domain IngressRoute %s", route)
+				}
+				if strings.HasPrefix(modality, "canary") && !found[route+"-canary"] {
+					t.Errorf("the snapshot has no weighted copy %s-canary of the domain route", route)
+				}
+			})
+		}
 	}
 }

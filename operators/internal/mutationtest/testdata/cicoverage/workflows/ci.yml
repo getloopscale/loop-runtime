@@ -15,3 +15,12 @@ jobs:
           go test -count=1 "${packages[@]}"
   kind:
     uses: ./.github/workflows/kind.yml
+  # The pull request's subset of the packages above: the merge group runs each test once
+  # without it, so the check reads only the jobs the merge group runs.
+  affected:
+    if: github.event.pull_request.draft != true && (github.event_name == 'pull_request' && github.base_ref == 'develop')
+    steps:
+      - working-directory: checkout/module
+        run: |
+          mapfile -t pkgs <"${RUNNER_TEMP}/affected.txt"
+          go test -count=1 "${pkgs[@]}"

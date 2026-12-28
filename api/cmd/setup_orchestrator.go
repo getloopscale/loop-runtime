@@ -243,7 +243,7 @@ func setupOrchestrator(
 	// rollback, so the two write through the same outbox. It used to be built inside NewBuildOrchestrator
 	// as a fallback, which hid a concrete sqlc store in the build package and
 	// left rollback on a separate inline copy of the same delivery steps.
-	delivery := release.NewContainerDeliveryActivator(release.ContainerDeliveryDeps{
+	gitOpsDelivery := release.NewContainerDeliveryActivator(release.ContainerDeliveryDeps{
 		ReleaseStore:      stores.ReleaseStore,
 		EnvTargetStore:    stores.EnvTargetStore,
 		EventStore:        stores.PgEventStore,
@@ -260,6 +260,18 @@ func setupOrchestrator(
 		DeployEventStore: store.NewDeployEventStoreSqlc(),
 		Secrets:          deploySecrets,
 	})
+	// An environment registered for delivery deploys through the outbox to its cell's
+	// operator; any other keeps GitOps. The registration is the only thing that picks.
+	delivery := &release.DeliveryRouter{
+		Operator: release.NewOperatorDeploy(release.OperatorDeployDeps{
+			Reader:       dbAdapter,
+			Outbox:       &store.PostgresDeliveryOutbox{DB: dbAdapter},
+			Pool:         dbAdapter.Pool,
+			Releases:     stores.ReleaseStore,
+			Attestations: store.NewAppAttestationStoreSqlc(dbAdapter),
+		}),
+		GitOps: gitOpsDelivery,
+	}
 
 	var imageRegistry builds.ImageRegistry
 	if cfg.TenantRegistryECR {

@@ -1,0 +1,1 @@
+`GET /api/v1/builds/{id}` carries `deploy_error_code` beside `deploy_status` and `deploy_error` when the deploy failed: the typed code of the failure, with the values of the failure events' `reason_code`. (#1568)

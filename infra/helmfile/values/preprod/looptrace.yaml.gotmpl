@@ -29,10 +29,10 @@ env:
   LOOPTRACE_REQUIRE_CREDENTIAL: "true"
   DISABLE_ERROR_REPORTING: "1"
   # The provider behind the trace copilot (Ask), experiment runs and LLM-judge evaluators.
-  # Unset, looptrace answers 503 COPILOT_DISABLED and RUN_DISABLED. gpt-4o-mini is cheap
-  # and strong enough to judge and to answer about one trace.
+  # Unset, looptrace answers 503 COPILOT_DISABLED and RUN_DISABLED. gpt-6-luna replaces the
+  # earlier model, which OpenAI shuts down on 2027-01-14 (#1611).
   LOOPTRACE_JUDGE_BASE_URL: "https://api.openai.com/v1"
-  LOOPTRACE_JUDGE_MODEL: "gpt-4o-mini"
+  LOOPTRACE_JUDGE_MODEL: "gpt-6-luna"
   # Traces older than 30 days are pruned every six hours, as looptrace_worker (below). With
   # retention on, looptrace refuses to start when the worker cannot see every workspace.
   LOOPTRACE_RETENTION_DAYS: "30"

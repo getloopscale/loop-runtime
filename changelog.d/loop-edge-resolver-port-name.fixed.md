@@ -1,0 +1,1 @@
+The loop-edge chart names the edge resolver's metrics port `resolver-metric`. The API server refused the previous name, `resolver-metrics`, which is longer than the 15 characters a container port name may have, so every install and upgrade of loop-edge with the resolver failed. Core's Prometheus scrapes the resolver by the new name. (#1789)

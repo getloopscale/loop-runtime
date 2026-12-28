@@ -12,6 +12,146 @@ import (
 // The negative controls: each mutant breaks one guard of the production code and names the
 // tests that must fail with it, and what they must say (see package mutationtest).
 var mutants = []mutationtest.Mutant{
+	{Name: "a candidate is proven through the routes of the confirmed instance", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\tif p.Serving[c.Root.Name] != p.Roots[c.Root.Name] {\n", To: "\tif false {\n"}},
+		CaughtBy: []string{"TestARouteThatLeadsToTheConfirmedInstanceProvesNothingOfTheCandidate"},
+		Cause:    "want none, the confirmed instance serving"},
+	{Name: "a route the routers do not serve from the instance yet fails the read", Edits: []mutationtest.Edit{
+		{File: "route_prover.go", From: "\tcase errors.Is(err, routes.ErrNotConverged):\n", To: "\tcase false && errors.Is(err, routes.ErrNotConverged):\n"}},
+		CaughtBy: []string{"TestAServerIsReadyOnceTheRoutersServeItsHostFromItsInstance"},
+		Cause:    "want reason RouteNotProven"},
+	{Name: "a component no route leads to is asked about", Edits: []mutationtest.Edit{
+		{File: "route_prover.go", From: "\tif c.Served == nil {\n", To: "\tif c.Served == nil && false {\n"}},
+		CaughtBy: []string{"TestARouteThatLeadsToTheConfirmedInstanceProvesNothingOfTheCandidate"},
+		Cause:    "nil pointer"},
+	{Name: "a proof is given whatever the routers answer", Edits: []mutationtest.Edit{
+		{File: "route_prover.go", From: "\terr := p.Routers.Serves(ctx, *c.Served)\n", To: "\t_ = p.Routers.Serves(ctx, *c.Served)\n\tvar err error\n"}},
+		CaughtBy: []string{"TestAServerIsReadyOnceTheRoutersServeItsHostFromItsInstance"},
+		Cause:    "want ready false"},
+	{Name: "a refusal to ask the routers is waited out", Edits: []mutationtest.Edit{{File: "route_prover.go",
+		From: "case apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err):", To: "case false && (apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err)):"}},
+		CaughtBy: []string{"TestAServerIsReadyOnceTheRoutersServeItsHostFromItsInstance"}, Cause: "want reason HealthUnreadable"},
+	{Name: "two workloads of one component are applied", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "if other, ok := names[name]; ok {", To: "if other, ok := names[name]; ok && false {"}},
+		CaughtBy: []string{"TestARevisionWithTwoWorkloadsOfOneComponentStalls"},
+		Cause:    "want True with reason SnapshotInvalid"},
+	{Name: "a prover that fails to ask is taken for a route not proven", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\tcase errors.Is(err, ErrRouteNotProven):\n\t\t// Why", To: "\tcase err != nil:\n\t\t// Why"}},
+		CaughtBy: []string{"TestAProverThatFailsMakesTheServersHealthUnreadable"},
+		Cause:    "want Unknown with HealthUnreadable"},
+	{Name: "a component that could not be read repeats the pass every few seconds", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "c.State == loopruntimev1.ComponentUnknown && c.Reason == string(health.ReasonChangedDuringReading):", To: "c.State == loopruntimev1.ComponentUnknown:"}},
+		CaughtBy: []string{"TestAComponentThatCannotBeReadIsUnknown"},
+		Cause:    "want the next read after 30s"},
+	{Name: "an observation that changed while read is made again slowly", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "c.State == loopruntimev1.ComponentUnknown && c.Reason == string(health.ReasonChangedDuringReading):", To: "false:"}},
+		CaughtBy: []string{"TestAnObservationThatChangedWhileReadIsMadeAgainSoon"},
+		Cause:    "want 2s"},
+	{Name: "a server with no prover is read again at once", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "case c.Reason == string(health.ReasonRouteNotProven) && a.Routes == nil:", To: "case false:"}},
+		CaughtBy: []string{"TestAServerIsReadyOnlyWithTheProofOfItsRoute"},
+		Cause:    "a server with no prover is read again after 2s"},
+	{Name: "a revision with more components than the status holds is applied", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "if len(names) > loopruntimev1.MaxReleaseComponents {", To: "if len(names) > 10*loopruntimev1.MaxReleaseComponents {"}},
+		CaughtBy: []string{"TestARevisionWithMoreComponentsThanTheStatusHoldsStalls"},
+		Cause:    "want True with reason SnapshotInvalid"},
+	{Name: "the route is asked about whatever the Deployment says", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "if res.Reason != health.ReasonRouteNotProven || r.applier.Routes == nil {", To: "if r.applier.Routes == nil {"}},
+		CaughtBy: []string{"TestAServerIsReadyOnlyWithTheProofOfItsRoute"},
+		Cause:    "while no replica runs"},
+	{Name: "a component that cannot be read leaves the status as it was", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\t\t\t\tr = health.Result{Component: c.Name, Role: c.Role, Release: c.Health, Status: health.StatusUnknown,", To: "\t\t\t\treturn reconcile.Result{RequeueAfter: healthRecheck}, nil\n\t\t\t\tr = health.Result{Component: c.Name, Role: c.Role, Release: c.Health, Status: health.StatusUnknown,"}},
+		CaughtBy: []string{"TestAComponentThatCannotBeReadIsUnknown"},
+		Cause:    "after a read that failed, want False"},
+	{Name: "a role with no rule is read again at once", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\treturn healthRecheck\n}", To: "\treturn healthRetry\n}"}},
+		CaughtBy: []string{"TestARoleWithNoRuleIsReadAgainSlowly"},
+		Cause:    "want 30s"},
+	{Name: "the effects never certify the components they applied", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\treturn a.certify(ctx, release, long)", To: "\t_ = long\n\treturn reconcile.Result{}, nil"}},
+		CaughtBy: []string{"TestAWorkerIsReadyOnlyOnceItsReplicasAre"},
+		Cause:    "no pass recorded the health of the components"},
+	{Name: "a Deployment another root controls is taken for the component's", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "if obs.Deployment != nil && controlledBy(obs.Deployment.OwnerReferences, c.Owner.UID) {", To: "if obs.Deployment != nil {"}},
+		CaughtBy: []string{"TestObjectsItsRootDoesNotControlAreNotTheComponent"},
+		Cause:    "a Deployment another root controls"},
+	{Name: "a Service another owner controls is taken for the component's", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "if obs.Service != nil && controlledBy(obs.Service.OwnerReferences, c.Owner.UID) {", To: "if obs.Service != nil {"}},
+		CaughtBy: []string{"TestObjectsItsRootDoesNotControlAreNotTheComponent"},
+		Cause:    "a Service another owner controls"},
+	{Name: "a result of another release or component is recorded as the component's", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "if res.Component != c.Name || res.Release != c.Health || c.Health.Epoch != intent.Epoch || c.Health.Revision != intent.Revision {", To: "if false {"}},
+		CaughtBy: []string{"TestARuleCertifiesOnlyTheComponentItWasAskedAbout"},
+		Cause:    "want ready false"},
+	{Name: "a role with no rule is certified by the replica rule", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\tif r, ok := a.Rules[role]; ok {\n\t\treturn r\n\t}", To: "\tif r, ok := a.Rules[role]; ok && r != nil {\n\t\treturn r\n\t}\n\treturn a.ReplicaRule()"}},
+		CaughtBy: []string{"TestARuleCertifiesOnlyTheComponentItWasAskedAbout"},
+		Cause:    "UnsupportedRole"},
+	{Name: "a release that is not Ready is not read again", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\t\t\treturn healthRetry\n", To: "\t\t\treturn healthRecheck\n"}},
+		CaughtBy: []string{"TestAWorkerIsReadyOnlyOnceItsReplicasAre"},
+		Cause:    "a component on its way is read again after 30s"},
+	{Name: "every object of the routes is taken for a route to the component", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: `if o.GetKind() == "IngressRoute" && routesTo(o, svc.GetName()) {`, To: `if o != nil {`}},
+		CaughtBy: []string{"TestTheProverIsAskedAboutTheServersOwnObjects"},
+		Cause:    "want Deployment"},
+	{Name: "a route of more than hosts is asked by its hosts", Edits: []mutationtest.Edit{
+		{File: "served_routes.go", From: "if !hostRule.MatchString(match) {", To: "if !hostRule.MatchString(match) && false {"}},
+		CaughtBy: []string{"TestARouteTheProbeCannotTellAboutIsNotProvable"},
+		Cause:    "not hosts alone"},
+	{Name: "a route to two services is asked", Edits: []mutationtest.Edit{
+		{File: "served_routes.go", From: "if len(services) != 1 {", To: "if len(services) > 2 {"}},
+		CaughtBy: []string{"TestARouteTheProbeCannotTellAboutIsNotProvable"},
+		Cause:    "leads to 2 services"},
+	{Name: "a route to something other than an instance is asked", Edits: []mutationtest.Edit{
+		{File: "served_routes.go", From: "if !ok || (kind != \"\" && kind != \"Service\") {", To: "if !ok {"}},
+		CaughtBy: []string{"TestARouteTheProbeCannotTellAboutIsNotProvable"},
+		Cause:    "not a workload instance"},
+	{Name: "a route without the revision Middleware last is asked", Edits: []mutationtest.Edit{
+		{File: "served_routes.go", From: "if !revisionOf[workload][last] {", To: "if !revisionOf[workload][last] && false {"}},
+		CaughtBy: []string{"TestARouteTheProbeCannotTellAboutIsNotProvable"},
+		Cause:    "does not end with the revision Middleware"},
+	{Name: "a serving root without a revision is asked for revision 0", Edits: []mutationtest.Edit{
+		{File: "served_routes.go", From: "if revision <= 0 {", To: "if revision < 0 {"}},
+		CaughtBy: []string{"TestServedRoutesNeedTheServingRevisionOnRecord"},
+		Cause:    "want the serving root's revision missing from the record"},
+	{Name: "a domain's routes are left out", Edits: []mutationtest.Edit{
+		{File: "served_routes.go", From: "if u.GetKind() != \"IngressRoute\" || (units[o.Root] != loopruntimev1.OwnershipUnitRoutes && units[o.Root] != loopruntimev1.OwnershipUnitDomain) {", To: "if u.GetKind() != \"IngressRoute\" || units[o.Root] != loopruntimev1.OwnershipUnitRoutes {"}},
+		CaughtBy: []string{"TestServedRoutesAreTheStableRoutesWithTheServingRevision"},
+		Cause:    "want [{Namespace:app"},
+	{Name: "the routes are written before the revision Middleware they name", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "for _, o := range workloadsFirst(snap, objects) {", To: "for _, o := range objects {"}},
+		CaughtBy: []string{"TestNoRouteNamesARevisionMiddlewareTheNamespaceDoesNotHold"},
+		Cause:    "which the namespace did not hold"},
+	{Name: "a route names the revision Middleware of a serving instance that has none", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\t\tp.Unrevisioned[p.Serving[r.Name]] = true", To: "\t\t\tp.Unrevisioned[p.Serving[r.Name]] = false"}},
+		CaughtBy: []string{"TestNoRouteNamesARevisionMiddlewareTheNamespaceDoesNotHold"},
+		Cause:    "which the namespace did not hold"},
+	{Name: "a Middleware carries no revision", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\t\tp.Revisions[root] = rec.Roots[root].Revision\n", To: "\t\t\t_ = root\n"}},
+		CaughtBy: []string{"TestNoRouteNamesARevisionMiddlewareTheNamespaceDoesNotHold"},
+		Cause:    "revision is not known"},
+	{Name: "the intent hashes the snapshot as it travels", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "digest, err := cellapi.StoredSnapshotDigest(r.Spec.Snapshot)", To: "digest, err := cellapi.SnapshotDigest(cellapi.SnapshotEncodingIdentity, r.Spec.Snapshot)"}},
+		CaughtBy: []string{"TestTheIntentHoldsTheCanonicalDigestInEitherEncoding"}, Cause: "want {Epoch:1 Revision:3"},
+	{Name: "a snapshot that does not decode is admitted", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "\tif err != nil {\n\t\treturn refuse(r, st, ReasonSnapshotInvalid", To: "\tif err != nil && false {\n\t\treturn refuse(r, st, ReasonSnapshotInvalid"}},
+		CaughtBy: []string{"TestAReleaseWhoseSnapshotDoesNotDecodeIsRefused"}, Cause: "want neither"},
+	{Name: "the decoder takes any size as it travels", Edits: []mutationtest.Edit{
+		{File: "../../../pkg/cellapi/snapshot_encoding.go", From: "if len(raw) > MaxSnapshotBytes {", To: "if len(raw) > MaxSnapshotBytes && false {"}},
+		CaughtBy: []string{"TestAReleaseWhoseSnapshotDoesNotDecodeIsRefused"}, Cause: "identity bytes past what travels"},
+	{Name: "the decoder inflates past the bound", Edits: []mutationtest.Edit{
+		{File: "../../../pkg/cellapi/snapshot_encoding.go", From: "io.LimitReader(r, MaxDecodedSnapshotBytes+1)", To: "r"}, {File: "../../../pkg/cellapi/snapshot_encoding.go", From: "case n > MaxDecodedSnapshotBytes:", To: "case n < 0:"}},
+		CaughtBy: []string{"TestAReleaseWhoseSnapshotDoesNotDecodeIsRefused"}, Cause: "a gzip that inflates past the bound"},
+	{Name: "the decoder reads a second gzip member", Edits: []mutationtest.Edit{
+		{File: "../../../pkg/cellapi/snapshot_encoding.go", From: "\tr.Multistream(false)\n", To: "\n"}},
+		CaughtBy: []string{"TestAReleaseWhoseSnapshotDoesNotDecodeIsRefused"}, Cause: "a gzip of two members"},
+	{Name: "the decoder takes bytes after the gzip stream", Edits: []mutationtest.Edit{
+		{File: "../../../pkg/cellapi/snapshot_encoding.go", From: "if _, err := src.ReadByte(); err != io.EOF {", To: "if _, err := src.ReadByte(); false && err != io.EOF {"}},
+		CaughtBy: []string{"TestAReleaseWhoseSnapshotDoesNotDecodeIsRefused"}, Cause: "a gzip with bytes after it"},
+	{Name: "the release's bytes are read as the identity", Edits: []mutationtest.Edit{
+		{File: "../../../pkg/cellapi/snapshot_encoding.go", From: "if bytes.HasPrefix(raw, gzipMagic) {", To: "if false {"}},
+		CaughtBy: []string{"TestTheIntentHoldsTheCanonicalDigestInEitherEncoding"}, Cause: "want {Epoch:1 Revision:3"},
 	{Name: "a status write goes on over an attempt a lost answer left", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\topen, err := w.ResolvePending(ctx)\n\tif err != nil {\n\t\treturn nil, err\n\t}", To: "\topen, err := []barrier.OpenAttempt(nil), error(nil)\n\tif err != nil {\n\t\treturn nil, err\n\t}"}},
 		CaughtBy: []string{"TestAStatusWriteAfterALostAnswerEndsItFirst"},
@@ -114,7 +254,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestNoEffectBeforeTheIntentIsRecorded", "TestNewRevisionInvalidatesReadiness", "TestNewRevisionIsIntendedBeforeItsEffects"},
 		Cause:    "Ready"},
 	{Name: "a deleted release starts effects", Edits: []mutationtest.Edit{
-		{File: "state.go", From: "return Decision{Status: st, Persist: changed}\n\t}\n\twant := IntentOf(r)", To: "return Decision{Status: st, Persist: changed, Effects: true}\n\t}\n\twant := IntentOf(r)"}},
+		{File: "state.go", From: "return Decision{Status: st, Persist: changed}\n\t}\n\twant, err := IntentOf(r)", To: "return Decision{Status: st, Persist: changed, Effects: true}\n\t}\n\twant, err := IntentOf(r)"}},
 		CaughtBy: []string{"TestDeletionStartsNoEffect"},
 		Cause:    "want Deleting recorded and no effect"},
 	{Name: "a component of another revision certifies", Edits: []mutationtest.Edit{
@@ -122,11 +262,11 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
 		Cause:    "a_component_ready_for_the_previous_revision"},
 	{Name: "a status computed from another generation certifies", Edits: []mutationtest.Edit{
-		{File: "state.go", From: "if st.ObservedGeneration != r.Generation || st.Intent == nil", To: "if st.Intent == nil"}},
+		{File: "state.go", From: "err != nil || st.ObservedGeneration != r.Generation || st.Intent == nil", To: "err != nil || st.Intent == nil"}},
 		CaughtBy: []string{"TestReadyNeedsTheObservedGenerationOfTheRelease"},
 		Cause:    "a status computed from generation 0"},
 	{Name: "a status whose intent is not the spec's certifies", Edits: []mutationtest.Edit{
-		{File: "state.go", From: "|| st.Intent == nil || *st.Intent != IntentOf(r) ||", To: "|| st.Intent == nil ||"}},
+		{File: "state.go", From: "|| st.Intent == nil || *st.Intent != want ||", To: "|| st.Intent == nil || false && *st.Intent != want ||"}},
 		CaughtBy: []string{"TestReadyNeedsTheIntentOfTheSpec"},
 		Cause:    "revision 4 with the intent of revision 3"},
 	{Name: "a component that is not Ready certifies", Edits: []mutationtest.Edit{
@@ -170,7 +310,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestReadyNeedsObservationsOfTheIntent"},
 		Cause:    "an observation of another generation certified"},
 	{Name: "a status of another observed revision certifies", Edits: []mutationtest.Edit{
-		{File: "state.go", From: " || st.ObservedRevision != st.Intent.Revision {", To: " {"}},
+		{File: "state.go", From: " ||\n\t\tst.ObservedRevision != st.Intent.Revision {", To: " {"}},
 		CaughtBy: []string{"TestReadyNeedsTheObservedRevisionOfTheIntent"},
 		Cause:    "observed revision 1 certified revision 3"},
 	{Name: "a release being deleted certifies", Edits: []mutationtest.Edit{
@@ -182,7 +322,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestCertifiedReleaseIsNotReconciling"},
 		Cause:    "want False"},
 	{Name: "the intent is compared with the spec by revision alone", Edits: []mutationtest.Edit{
-		{File: "state.go", From: "|| st.Intent == nil || *st.Intent != IntentOf(r) ||", To: "|| st.Intent == nil || st.Intent.Revision != r.Spec.Revision ||"}},
+		{File: "state.go", From: "|| st.Intent == nil || *st.Intent != want ||", To: "|| st.Intent == nil || st.Intent.Revision != want.Revision ||"}},
 		CaughtBy: []string{"TestReadyNeedsEveryFieldOfTheSpecsIntent"},
 		Cause:    "certified: Ready"},
 	{Name: "the status apply sends the conditions of other writers", Edits: []mutationtest.Edit{
@@ -497,6 +637,15 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "\t\tref.UID == root.UID && ref.Name == root.Name {", To: "\t\t(ref.UID == root.UID || ref.UID != \"\") {"}},
 		CaughtBy: []string{"TestObjectOfAnotherRootOfTheEnvironmentIsNotWritten"},
 		Cause:    "want True with reason ObjectNotOwned"},
+	{Name: "a pass declares the replicas of an autoscaled Deployment", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\t\tcelldelivery.LeaveReplicasToTheAutoscaler(obj, o.Root, scaled, live)\n", To: "\t\t\t_ = live\n"}},
+		CaughtBy: []string{"TestAPassLeavesTheReplicasOfAnAutoscaledDeploymentToItsAutoscaler"},
+		Cause:    "the pass after the scale up stalled the release"},
+	{Name: "the health read dry-runs the replicas the autoscaler owns", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\tif scaled[o.Root] == obj.GetName()", To: "\t\trendered := obj.DeepCopy()\n\t\tif scaled[o.Root] == obj.GetName()"},
+		{File: "effects.go", From: "append(applied[o.Root], obj.DeepCopy())", To: "append(applied[o.Root], rendered)"}},
+		CaughtBy: []string{"TestAnAutoscaledComponentIsReadyAtTheReplicasOfItsAutoscaler"},
+		Cause:    "want both ready"},
 	{Name: "an object the API server refuses is retried", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\t\tcase apierrors.IsInvalid(err):\n", To: "\t\tcase apierrors.IsInvalid(err) && false:\n"}},
 		CaughtBy: []string{"TestAnObjectTheAPIServerRefusesStallsTheRevision"},

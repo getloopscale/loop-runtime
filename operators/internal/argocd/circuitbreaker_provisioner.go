@@ -86,6 +86,14 @@ func (p *CircuitBreakerProvisioner) ListApplicationNames(ctx context.Context, te
 	})
 }
 
+// OrphanApplication delegates with circuit breaker protection.
+func (p *CircuitBreakerProvisioner) OrphanApplication(ctx context.Context, appName string) error {
+	_, err := guarded(ctx, p, "OrphanApplication", []any{"app", appName}, noResult(func(ctx context.Context) error {
+		return p.inner.OrphanApplication(ctx, appName)
+	}))
+	return err
+}
+
 // DeleteApplication delegates with circuit breaker protection.
 func (p *CircuitBreakerProvisioner) DeleteApplication(ctx context.Context, appName string) error {
 	_, err := guarded(ctx, p, "DeleteApplication", []any{"app", appName}, noResult(func(ctx context.Context) error {

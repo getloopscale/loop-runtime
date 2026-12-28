@@ -67,8 +67,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -96,7 +98,34 @@ var (
 	// became clean — it is a scan that did not reach the history. Reporting green there is the
 	// `PASS — 0 routes` shape this repository has already paid for three times.
 	ErrNothingScanned = errors.New("scan reached nothing — finding nothing is not the same as finding nothing wrong")
+	// ErrWholeHistoryRequired means a scan outside a pull request or a merge group was asked to
+	// skip part of the history. A push to develop is where every commit gets its whole-history
+	// scan, so it never scans less.
+	ErrWholeHistoryRequired = errors.New("only a pull request or a merge group scans after a base; everything else scans the whole history")
+	// ErrBaseRequired means a pull request or a merge group named no base commit to scan after.
+	ErrBaseRequired = errors.New("a pull request or a merge group scans the commits after its base, and needs the base's full SHA")
 )
+
+var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// ScanSince returns the commit the scan starts after, from the event that runs it (the
+// GITHUB_EVENT_NAME of the job) and the base the job names: a pull request and a merge group
+// scan the commits after their base, and every other run scans the whole history (""). The
+// commits before the base are on develop, and each got its whole-history scan on its push.
+func ScanSince(event, since string) (string, error) {
+	switch event {
+	case "pull_request", "merge_group":
+		if !fullSHA.MatchString(since) {
+			return "", fmt.Errorf("%w: event %s, base %q", ErrBaseRequired, event, since)
+		}
+		return since, nil
+	default:
+		if since != "" {
+			return "", fmt.Errorf("%w: event %q, base %q", ErrWholeHistoryRequired, event, since)
+		}
+		return "", nil
+	}
+}
 
 // defaultTimeout — the scan measures ~70s on this tree; the ceiling exists so that a
 // hung scan fails instead of locking the delivery gate forever (EC-4).
@@ -115,6 +144,8 @@ type Config struct {
 	Timeout      time.Duration
 	// Scanner defaults to the real trufflehog process.
 	Scanner Scanner
+	// SinceCommit, when set, scans only the commits after it (ScanSince decides when).
+	SinceCommit string
 }
 
 // Outcome reports what was established — never merely that nothing was seen.
@@ -155,7 +186,7 @@ func Check(ctx context.Context, cfg Config) (Outcome, error) {
 	}
 	scanner := cfg.Scanner
 	if scanner == nil {
-		scanner = execScanner{}
+		scanner = execScanner{since: cfg.SinceCommit}
 	}
 
 	// The baseline is read BEFORE the scan: without the adjudicated set no green is possible,
@@ -195,7 +226,9 @@ func Check(ctx context.Context, cfg Config) (Outcome, error) {
 	// Before any verdict about content: did the scan reach the history?
 	// If the tree really WAS cleaned, the fix is to rewrite the baseline — a human confirming
 	// "yes, everything is gone". The gate does not decide that on its own, silently.
-	if len(base.Entries) > 0 && out.Candidates == 0 {
+	// A pass after the base walks only the new commits, where finding nothing is the usual answer;
+	// that it reached them is checked before the scan (execScanner.checkRange).
+	if cfg.SinceCommit == "" && len(base.Entries) > 0 && out.Candidates == 0 {
 		return out, fmt.Errorf("%w: the baseline has %d entry(ies) and the scan returned zero candidate(s)",
 			ErrNothingScanned, len(base.Entries))
 	}
@@ -224,6 +257,11 @@ func Check(ctx context.Context, cfg Config) (Outcome, error) {
 
 	// The reason says what was ESTABLISHED. "scan clean" is the phrase that sustained five
 	// months of exposure: it does not distinguish "there is none" from "I did not verify".
+	if cfg.SinceCommit != "" {
+		out.Reason = fmt.Sprintf("%d candidate(s) in the commits after %s, all adjudicated; %d verified as live",
+			out.Candidates, cfg.SinceCommit, out.Live)
+		return out, nil
+	}
 	out.Reason = fmt.Sprintf("%d candidate(s) scanned, all adjudicated; %d verified as live; %d baseline entry(ies) with no finding in this pass",
 		out.Candidates, out.Live, len(out.StaleEntries))
 	return out, nil
@@ -234,6 +272,47 @@ type execScanner struct {
 	binary string
 	// noVerification drives baseline generation — the measured superset.
 	noVerification bool
+	// since, when set, limits the scan to the commits after it.
+	since string
+}
+
+// checkRange fails unless the history at root holds every commit after since: since must be
+// an ancestor of HEAD, and no commit between them may be cut off by a shallow fetch. A range
+// the history does not hold would scan less than it claims.
+func checkRange(ctx context.Context, root, since string) error {
+	git := func(args ...string) (string, error) {
+		// #nosec G204 -- fixed git subcommands; since is a full SHA (ScanSince) or a test's.
+		out, err := exec.CommandContext(ctx, "git", append([]string{"-C", root}, args...)...).CombinedOutput()
+		return strings.TrimSpace(string(out)), err
+	}
+	if out, err := git("merge-base", "--is-ancestor", since, "HEAD"); err != nil {
+		return fmt.Errorf("%w: %s is not an ancestor of HEAD in %s: %w %s", ErrScanFailed, since, root, err, out)
+	}
+	shallowPath, err := git("rev-parse", "--path-format=absolute", "--git-path", "shallow")
+	if err != nil {
+		return fmt.Errorf("%w: git rev-parse: %w %s", ErrScanFailed, err, shallowPath)
+	}
+	raw, err := os.ReadFile(shallowPath) //nolint:gosec // G304: the repository's own shallow file
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrScanFailed, err)
+	}
+	cut := map[string]bool{}
+	for _, sha := range strings.Fields(string(raw)) {
+		cut[sha] = true
+	}
+	commits, err := git("rev-list", since+"..HEAD")
+	if err != nil {
+		return fmt.Errorf("%w: git rev-list: %w %s", ErrScanFailed, err, commits)
+	}
+	for _, sha := range strings.Fields(commits) {
+		if cut[sha] {
+			return fmt.Errorf("%w: commit %s after %s has no parents in this shallow history", ErrScanFailed, sha, since)
+		}
+	}
+	return nil
 }
 
 func (e execScanner) Scan(ctx context.Context, root string) (string, error) {
@@ -255,6 +334,12 @@ func (e execScanner) Scan(ctx context.Context, root string) (string, error) {
 	args := []string{"git", "file://" + abs, "--branch=HEAD", "--json", "--no-update"}
 	if e.noVerification {
 		args = append(args, "--no-verification")
+	}
+	if e.since != "" {
+		if err := checkRange(ctx, abs, e.since); err != nil {
+			return "", err
+		}
+		args = append(args, "--since-commit="+e.since)
 	}
 
 	// #nosec G204 -- `path` comes from exec.LookPath over a binary name owned by the

@@ -155,9 +155,12 @@ func startValkeyWithTLS(t *testing.T, dir string) *tlsValkey {
 		caFile:    filepath.Join(dir, "ca.pem"),
 	}
 	v.client = writeServerCertificate(t, dir)
+	// The image's entrypoint drops root to its valkey user (uid 999), which cannot read a key that
+	// is 0600 and root's: a test run as root (a heavy-run job) got "Permission denied" on the
+	// certificate. valkey-server as the entrypoint runs as --user in every environment.
 	out, err := exec.Command("docker", "run", "--detach", "--name", v.container, "--network", "host",
-		"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), "--volume", dir+":/tls:ro", valkeyImage,
-		"valkey-server", "--port", "0", "--tls-port", fmt.Sprint(port), "--bind", "127.0.0.1", "--save", "",
+		"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), "--volume", dir+":/tls:ro",
+		"--entrypoint", "valkey-server", valkeyImage, "--port", "0", "--tls-port", fmt.Sprint(port), "--bind", "127.0.0.1", "--save", "",
 		"--tls-cert-file", "/tls/server.pem", "--tls-key-file", "/tls/server.key", "--tls-ca-cert-file", "/tls/ca.pem",
 		"--tls-auth-clients", "no", "--requirepass", valkeyPassword).CombinedOutput()
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "--force", v.container).Run() })

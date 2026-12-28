@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -101,6 +102,15 @@ func start() error {
 	if err != nil {
 		return err
 	}
+	// The IngressRoutes and Middlewares of a server's routes, as the cell's Traefik declares them.
+	ingressRoutes, err := filepath.Abs(filepath.Join("..", "..", "..", "infra", "helm", "traefik-crds", "files", "traefik.io_ingressroutes.yaml"))
+	if err != nil {
+		return err
+	}
+	middlewares, err := filepath.Abs(filepath.Join("..", "..", "..", "infra", "helm", "traefik-crds", "files", "traefik.io_middlewares.yaml"))
+	if err != nil {
+		return err
+	}
 	dir, err := os.MkdirTemp("", "releaseapply-audit-")
 	if err != nil {
 		return err
@@ -110,13 +120,9 @@ func start() error {
 	if err := os.WriteFile(policy, []byte("apiVersion: audit.k8s.io/v1\nkind: Policy\nrules:\n- level: Request\n"), 0o600); err != nil {
 		return err
 	}
-	// The routes the snapshot's routes units hold, for the effects that apply them.
-	routes, err := filepath.Abs(filepath.Join("..", "..", "..", "infra", "helm", "traefik-crds", "files", "traefik.io_ingressroutes.yaml"))
-	if err != nil {
-		return err
-	}
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{crd, roots, routes},
+		CRDDirectoryPaths:     []string{crd, roots, ingressRoutes, middlewares},
+		CRDs:                  []*apiextensionsv1.CustomResourceDefinition{scaledObjectCRD()},
 		ErrorIfCRDPathMissing: true,
 	}
 	env.ControlPlane.GetAPIServer().Configure().
@@ -263,7 +269,10 @@ func TestEffectsStartOnlyAfterFinalizerAndIntentArePersisted(t *testing.T) {
 		t.Fatalf("after step 3: %d effects, want 1", effects.count())
 	}
 	seen := effects.calls[0]
-	want := releaseapply.IntentOf(seen)
+	want, err := releaseapply.IntentOf(seen)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !slices.Contains(seen.Finalizers, loopruntimev1.EnvironmentReleaseFinalizer) || seen.Status.Intent == nil || *seen.Status.Intent != want {
 		t.Fatalf("effects started while the API server held finalizers %v and intent %+v; want the finalizer and intent %+v", seen.Finalizers, seen.Status.Intent, want)
 	}
@@ -525,7 +534,10 @@ func TestLargestReleaseWithinTheBoundsIsStored(t *testing.T) {
 		t.Fatalf("the largest spec and annotations were refused: %v", err)
 	}
 	held = read(t, key)
-	intent := releaseapply.IntentOf(held)
+	// The bound is the dispatcher's spec, above what a cell decodes (cellapi.MaxSnapshotBytes):
+	// the intent is written by hand, as IntentOf refuses that snapshot.
+	intent := loopruntimev1.ReleaseIntent{Epoch: held.Spec.Epoch, Revision: held.Spec.Revision, Generation: held.Generation,
+		SnapshotDigest: releaseapply.SnapshotDigest(held.Spec.Snapshot)}
 	held.Status = loopruntimev1.EnvironmentReleaseStatus{ObservedGeneration: held.Generation, ObservedRevision: 1, Intent: &intent,
 		Phase: loopruntimev1.ReleaseCompensating, SchemaVersion: math.MaxInt64}
 	for i := range loopruntimev1.MaxReleaseConditions {

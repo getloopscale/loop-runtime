@@ -1,0 +1,133 @@
+# The whole history of the commit the job checked out, and no other branch.
+#
+# actions/checkout with fetch-depth: 0 fetches every branch of the repository with its
+# history (+refs/heads/*), hundreds of them, though the suites that read history read only
+# the commit under test: the secret scan walks --branch=HEAD, and the ops suite resolves the
+# commits that workflow comments cite as ancestors of HEAD, and a diff-scoped gate compares HEAD
+# with the one branch it names (base-branch). One such fetch stalled past the
+# checkout's 5 minute limit and dropped a merge group (run 52158530853). Callers check out
+# with depth 1 and deepen here: one fetch, by SHA, of what HEAD reaches.
+#
+# Nearly all of those bytes are the files of past commits: on 2026-12-27 the history of
+# develop was 645 MB with them and 15 MB without (every branch: 647 MB). A suite that reads
+# commits and trees but no past file sets blobs to false. The ops suite is one: run on that
+# history it passed and fetched no object on demand. The secret scan reads every past file.
+#
+# The token goes in an HTTP header for this one command, as actions/checkout passes it, and is
+# never written to the repository's config (callers keep persist-credentials: false).
+name: Commit history
+description: Deepen a depth-1 checkout to the whole history of HEAD, without other branches.
+
+inputs:
+  path:
+    description: The repository's directory, as actions/checkout's path.
+    required: true
+  blobs:
+    description: >-
+      "true" fetches the files of every past commit; "false" only commits and trees, and git
+      fetches a past file on demand (anonymously, as the repository is public).
+    required: true
+  base-branch:
+    description: >-
+      A branch the job compares HEAD with, fetched as origin/<branch> with the same filter;
+      empty fetches none.
+    default: ""
+  since:
+    description: >-
+      Fetch only the commits after this one, with their files, instead of the whole history:
+      a full SHA, or "first-parent" for the first parent of HEAD (the base of a pull request's
+      merge commit). Empty fetches the whole history. The secret scan of a pull request and of
+      a merge group reads only those commits: develop's own were scanned on their push.
+    default: ""
+  token:
+    description: A token that can read the repository.
+    default: ${{ github.token }}
+
+outputs:
+  since:
+    description: The full SHA the fetched history starts after; empty for the whole history.
+    value: ${{ steps.fetch.outputs.since }}
+
+runs:
+  using: composite
+  steps:
+    - name: Fetch what HEAD reaches
+      id: fetch
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      env:
+        TOKEN: ${{ inputs.token }}
+        BLOBS: ${{ inputs.blobs }}
+        BASE_BRANCH: ${{ inputs.base-branch }}
+        SINCE: ${{ inputs.since }}
+        GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+        GIT_HTTP_LOW_SPEED_TIME: "60"
+      run: |
+        set -euo pipefail
+        if [ "$(git rev-parse --is-shallow-repository)" != true ]; then
+          echo "::error::the checkout is not shallow: check out with fetch-depth 1 and let this action deepen it"
+          exit 1
+        fi
+        case "${BLOBS}" in
+          true) filter=() ;;
+          false) filter=(--filter=blob:none) ;;
+          *) echo "::error::blobs is '${BLOBS}', want true or false"; exit 1 ;;
+        esac
+        head=$(git rev-parse HEAD)
+        refs=("${head}")
+        if [ -n "${BASE_BRANCH}" ]; then
+          # The name comes from the event: a ref name, nothing a refspec could misread.
+          if ! [[ ${BASE_BRANCH} =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || [[ ${BASE_BRANCH} == *..* ]]; then
+            echo "::error::base-branch '${BASE_BRANCH}' is not a branch name this action fetches"
+            exit 1
+          fi
+          refs+=("+refs/heads/${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}")
+        fi
+        basic=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+        echo "::add-mask::${basic}"
+        fetch() {
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}" \
+            -c protocol.version=2 fetch --no-tags --no-recurse-submodules "$@"
+        }
+
+        if [ -n "${SINCE}" ]; then
+          if [ "${BLOBS}" != true ] || [ -n "${BASE_BRANCH}" ]; then
+            echo "::error::since fetches the files of the commits after it, alone: set blobs true and no base-branch"
+            exit 1
+          fi
+          depth=1
+          if [ "${SINCE}" = first-parent ]; then
+            depth=2
+            fetch --depth="${depth}" origin "${head}"
+            since=$(git rev-parse HEAD^1)
+          elif [[ ${SINCE} =~ ^[0-9a-f]{40}$ ]]; then
+            since=${SINCE}
+          else
+            echo "::error::since is '${SINCE}', want a full SHA or first-parent"
+            exit 1
+          fi
+          shallow=$(git rev-parse --path-format=absolute --git-path shallow)
+          # Deeper until the base is there and no commit after it is cut off by the shallow
+          # history: the range is then whole, with the files of every commit in it.
+          until git cat-file -e "${since}^{commit}" 2>/dev/null &&
+            git merge-base --is-ancestor "${since}" HEAD &&
+            ! git rev-list "${since}..HEAD" | grep -qxFf "${shallow}"; do
+            depth=$((depth * 2))
+            if [ "${depth}" -gt 4096 ]; then
+              echo "::error::${since} is not within 4096 commits of ${head}"
+              exit 1
+            fi
+            fetch --depth="${depth}" origin "${head}"
+          done
+          echo "since=${since}" >>"${GITHUB_OUTPUT}"
+          echo "history of ${head}: the $(git rev-list --count "${since}..HEAD") commits after ${since}, at depth ${depth}"
+          exit 0
+        fi
+
+        fetch "${filter[@]}" --unshallow origin "${refs[@]}"
+        if [ "$(git rev-parse --is-shallow-repository)" != false ]; then
+          echo "::error::the history of ${head} is still shallow after the fetch"
+          exit 1
+        fi
+        echo "since=" >>"${GITHUB_OUTPUT}"
+        echo "history of ${head}: $(git rev-list --count HEAD) commits${BASE_BRANCH:+, and origin/${BASE_BRANCH}}"

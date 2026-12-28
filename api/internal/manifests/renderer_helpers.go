@@ -28,6 +28,21 @@ func appHostname(tenantID, projectID, appName, environment, baseDomain string) s
 	return naming.AppHostname(tenantID, projectID, appName, environment, baseDomain)
 }
 
+// appIsRouted reports whether the renderer gives an app of this type a public route: every
+// type but a worker, which runs without a Service, route or certificate.
+func appIsRouted(appType string) bool {
+	return appType != ServiceTypeWorker
+}
+
+// AppHost is the hostname the renderer routes an app at, and false for an app it gives no
+// route.
+func AppHost(tenantID, projectID, appName, appType, environment, baseDomain string) (string, bool) {
+	if !appIsRouted(appType) {
+		return "", false
+	}
+	return appHostname(tenantID, projectID, appName, environment, baseDomain), true
+}
+
 // resourceName returns the namespace-unique name to use for K8s resources
 // (Deployment, Service, IngressRoute, Certificate, HPA, ScaledObject, PDB)
 // generated for an app inside a tenant environment namespace.
@@ -47,6 +62,38 @@ func appHostname(tenantID, projectID, appName, environment, baseDomain string) s
 // K8s names are an implementation detail of the PaaS, never surfaced.
 func resourceName(projectID, appName string) string {
 	return fmt.Sprintf("%s-%s", projectID, appName)
+}
+
+// MaxAppObjectName is the longest name of the 63-character objects the renderer makes for an
+// app: the `app` label value, the Services and the certificate Secret, which
+// naming.AppCertSecretName refuses past it.
+const MaxAppObjectName = 63
+
+// longestAppObjectSuffix is the longest suffix the renderer adds to resourceName in a name of
+// at most MaxAppObjectName characters: the canary Service of a server app under progressive
+// delivery.
+const longestAppObjectSuffix = "-canary"
+
+// MaxProjectName is the longest project name that still leaves room for an app of one
+// character in every name of LongestAppObjectName: <project>-<a>-canary.
+const MaxProjectName = MaxAppObjectName - len("-") - 1 - len(longestAppObjectSuffix)
+
+// LongestAppObjectName returns the longest name of at most MaxAppObjectName characters the
+// renderer makes for an app of appType (empty means server) in a project, with or without
+// progressive delivery: <project>-<app> (the `app` label, and the Service of a server), for a
+// server also its certificate Secret tls-<project>-<app>, and under progressive delivery its
+// stable and canary Services. The API refuses an app whose name it makes longer than
+// MaxAppObjectName before anything is rendered (#1428).
+func LongestAppObjectName(project, app, appType string, progressive bool) string {
+	longest := resourceName(project, app)
+	if appType != "" && appType != ServiceTypeServer {
+		return longest
+	}
+	longest = "tls-" + longest
+	if progressive {
+		longest = resourceName(project, app) + longestAppObjectSuffix
+	}
+	return longest
 }
 
 // MaxScaledObjectName is the longest ScaledObject name KEDA 2.21.2 reconciles: it copies the

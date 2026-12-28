@@ -159,6 +159,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 		Status:    "succeeded",
 		Apps:      buildApps,
 		Manifests: renderedManifests,
+		Snapshot:  manifests.SnapshotOf{Input: renderInput},
 	}
 
 	if err := r.orch.OnBuildCompleted(ctx, build.ID, result); err != nil {
@@ -204,6 +205,9 @@ func (r *BuildReconcileLoop) ensureApplicationCRs(ctx context.Context, build *db
 		return
 	}
 	for _, app := range apps {
+		if app.IsRun() {
+			continue // a run is served by no Service and gets no hostname
+		}
 		port := int32(app.Port)
 		if port == 0 {
 			port = 80

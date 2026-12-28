@@ -1,0 +1,5 @@
+apps:
+  extract:
+    runtime: python
+    start: python extract.py
+    type: run

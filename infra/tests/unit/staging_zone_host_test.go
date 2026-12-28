@@ -22,13 +22,18 @@ const (
 )
 
 // zoneHostCommands: the host's tools, recorded in $STUB/calls. Docker has the VPC's network
-// with the MTU option in $STUB/mtu (absent: no option), and one other network.
+// with the MTU option in $STUB/mtu (absent: no option), and one other network. vx-vpc is on
+// the bridge in $STUB/vxmaster (absent: vx-vpc does not exist, and ip fails as it does).
 var zoneHostCommands = map[string]string{
 	"systemctl": `echo "systemctl $*" >>"$STUB/calls"; [[ $1 != is-active || -f $STUB/active ]]`,
 	"ufw":       `echo "ufw $*" >>"$STUB/calls"`,
 	"wg":        `case "$1" in genkey) echo PRIVATE-KEY-OF-THE-TEST ;; pubkey) echo xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg= ;; *) exit 2 ;; esac`,
 	"ip": `echo "ip $*" >>"$STUB/calls"
 [[ "$*" == "link show vx-vpc" ]] && exit 1
+if [[ "$*" == "-o link show dev vx-vpc" ]]; then
+  [[ -f $STUB/vxmaster ]] || { echo 'Device "vx-vpc" does not exist.' >&2; exit 1; }
+  echo "4: vx-vpc: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1370 qdisc noqueue master $(cat "$STUB/vxmaster") state UNKNOWN"
+fi
 exit 0`,
 	"docker": `echo "docker $*" >>"$STUB/calls"
 case "$*" in

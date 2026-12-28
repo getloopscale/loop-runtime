@@ -463,7 +463,7 @@ func descriptorAppsOf(apps map[string]ports.DescriptorApp) map[string]descriptor
 	for name, p := range apps {
 		a := descriptor.App{
 			Runtime: p.Runtime, Start: p.Start, Type: p.Type, Path: p.Path, Port: p.Port,
-			Healthcheck: p.Healthcheck, Replicas: p.Replicas, Secrets: p.Secrets,
+			Healthcheck: p.Healthcheck, Timeout: p.Timeout, Replicas: p.Replicas, Secrets: p.Secrets,
 		}
 		if p.Autoscaling != nil {
 			a.Autoscaling = &descriptor.Autoscaling{Min: p.Autoscaling.Min, Max: p.Autoscaling.Max, TargetCPU: p.Autoscaling.TargetCPU}

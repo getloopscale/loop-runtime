@@ -168,7 +168,7 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #   lens-judge: with an API key minted on the console, sends a one-span trace to
 #     /v1/lens, asks the trace copilot one question and runs one experiment over a
 #     dataset of that trace, both answered by looptrace's model provider; the dataset
-#     is deleted and the key revoked at the end. Two gpt-4o-mini calls per deploy.
+#     is deleted and the key revoked at the end. Two gpt-6-luna calls per deploy.
 #   memory-edge: with an API key minted on the console, writes two facts through
 #     /v1/memory, which loop-console serves from loopmem, recalls one by its meaning,
 #     consolidates the scope with one reflect that reads both, lists them and forgets them.

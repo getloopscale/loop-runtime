@@ -15,6 +15,7 @@ import (
 
 	"time"
 
+	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/routestest"
 
@@ -660,5 +661,42 @@ func TestProjects_Create_CellLookupFailureReturns503(t *testing.T) {
 	}
 	if crMgr.capturedSpec != (TenantCRSpec{}) {
 		t.Errorf("EnsureTenant ran with %+v on an unknown cell", crMgr.capturedSpec)
+	}
+}
+
+// #1428: a project name so long that no app name fits <project>-<app>-canary in 63 characters
+// is refused when it is given, with a message naming the limit.
+func TestProjects_Create_RefusesNameWithNoRoomForApps(t *testing.T) {
+	store := &fakeProjectStore{}
+	h := NewProjectHandler(store, &fakeTenantCRMgr{})
+
+	body := `{"name":"` + strings.Repeat("a", manifests.MaxProjectName+1) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects", bytes.NewBufferString(body))
+	req = routestest.WithAuth(req, routestest.DefaultUserContext())
+	w := httptest.NewRecorder()
+
+	h.Create(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("want 400, got %d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "at most 54") {
+		t.Errorf("body does not name the limit: %s", w.Body.String())
+	}
+}
+
+func TestProjects_Create_AcceptsNameAtLimit(t *testing.T) {
+	name := strings.Repeat("a", manifests.MaxProjectName)
+	store := &fakeProjectStore{createResult: ports.ProjectResult{ID: "p1", Name: name, TeamID: "tn-test-123"}}
+	h := NewProjectHandler(store, &fakeTenantCRMgr{})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects", bytes.NewBufferString(`{"name":"`+name+`"}`))
+	req = routestest.WithAuth(req, routestest.DefaultUserContext())
+	w := httptest.NewRecorder()
+
+	h.Create(w, req)
+
+	if w.Code != http.StatusCreated {
+		t.Fatalf("want 201, got %d body=%s", w.Code, w.Body.String())
 	}
 }

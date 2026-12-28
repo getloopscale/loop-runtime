@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/cellrouting"
 	"github.com/getloopscale/loop-runtime/operators/internal/conditions"
 	"github.com/getloopscale/loop-runtime/operators/internal/constants"
 	"github.com/getloopscale/loop-runtime/operators/internal/tenantpolicy"
@@ -61,43 +62,10 @@ func deliveryEntry(tenant *loopruntimev1.Tenant, env *loopruntimev1.Environment)
 	return nil
 }
 
-// cellDelivery is how the cell receives its releases, from the ClusterCredentials of the
-// platform namespace that name it: the record the API places tenants by. Two credentials that
-// disagree are an error.
+// cellDelivery is how the cell receives its releases (cellrouting.CellDelivery). A delivery
+// record for a cell no credential names is a mismatch until the credential says Operator.
 func (r *EnvironmentReconciler) cellDelivery(ctx context.Context, cellID string) (loopruntimev1.CellDelivery, error) {
-	// The legacy single cluster has no ClusterCredential (cellrouting.RuntimeClientFactory):
-	// it delivers through GitOps.
-	if cellID == "" {
-		return loopruntimev1.CellDeliveryGitOps, nil
-	}
-	var list loopruntimev1.ClusterCredentialList
-	if err := r.List(ctx, &list, client.InNamespace(constants.NamespacePlatformSystem)); err != nil {
-		return "", fmt.Errorf("cell %s: list ClusterCredentials: %w", cellID, err)
-	}
-	var mode loopruntimev1.CellDelivery
-	found := false
-	for i := range list.Items {
-		cc := &list.Items[i]
-		if cc.Spec.CellID != cellID {
-			continue
-		}
-		m := cc.Spec.Delivery
-		if m == "" {
-			m = loopruntimev1.CellDeliveryGitOps
-		}
-		if found && m != mode {
-			return "", fmt.Errorf("cell %s: its ClusterCredentials disagree on its delivery (%s and %s)", cellID, mode, m)
-		}
-		mode, found = m, true
-	}
-	// A cell no credential names has no record of delivering by operator, and the delivery
-	// path needs that record: the environment stays on the GitOps path, where the cell's
-	// runtime client reports the missing credential, and a delivery record for it is a
-	// mismatch until the credential says Operator.
-	if !found {
-		return loopruntimev1.CellDeliveryGitOps, nil
-	}
-	return mode, nil
+	return cellrouting.CellDelivery(ctx, r.Client, cellID)
 }
 
 // deliveryPath decides whether the environment is delivered by its cell's operator. The
@@ -277,10 +245,42 @@ func pinnedUID(ctx context.Context, w client.Client, nsName string) (string, err
 	return "", nil
 }
 
+// ensureAppServiceAccount creates the ServiceAccount the environment's pods run as, as the
+// registry writer and only by CREATE: the snapshot's pods name it, the cell operator's
+// policy admits no other, and the API server refuses a pod whose ServiceAccount does not
+// exist. It mounts no token and holds no Secret. One already under the name is accepted
+// only as the registry writer creates it (loop-runtime-registry-writer-serviceaccounts
+// refuses any other from it).
+func ensureAppServiceAccount(ctx context.Context, w client.Client, nsName, name string) error {
+	automount := false
+	sa := &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{Namespace: nsName, Name: name,
+			Labels: map[string]string{constants.LabelManagedBy: constants.ManagedByEnvironmentController}},
+		AutomountServiceAccountToken: &automount,
+	}
+	err := w.Create(ctx, sa)
+	if err == nil {
+		return nil
+	}
+	if !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("create ServiceAccount %s/%s: %w", nsName, name, err)
+	}
+	existing := &corev1.ServiceAccount{}
+	if err := w.Get(ctx, client.ObjectKeyFromObject(sa), existing); err != nil {
+		return fmt.Errorf("read ServiceAccount %s/%s: %w", nsName, name, err)
+	}
+	if existing.AutomountServiceAccountToken == nil || *existing.AutomountServiceAccountToken ||
+		len(existing.Secrets) > 0 || len(existing.ImagePullSecrets) > 0 {
+		return fmt.Errorf("ServiceAccount %s/%s mounts a token or holds a Secret: the environment's pods do not run as it", nsName, name)
+	}
+	return nil
+}
+
 // provisionDelivery provisions the environment in a cell that delivers by operator, as the
-// cell's registry writer: the App namespace, the tenant NetworkPolicies, the registration and
-// its parameter, in that order, so the cell operator's writes are admitted only once the
-// namespace is closed to the network the tenant must not reach.
+// cell's registry writer: the App namespace, the tenant NetworkPolicies, the ServiceAccount
+// the environment's pods run as, the registration and its parameter, in that order, so the
+// cell operator's writes are admitted only once the namespace is closed to the network the
+// tenant must not reach and holds the identity its pods run as.
 func (r *EnvironmentReconciler) provisionDelivery(ctx context.Context, cellID, nsName, tenantName string, block *loopruntimev1.EnvironmentDelivery) (*corev1.Namespace, error) {
 	if r.RegistryWriters == nil {
 		return nil, fmt.Errorf("cell %s delivers by operator and the tenant controller has no registry writer client", cellID)
@@ -298,6 +298,9 @@ func (r *EnvironmentReconciler) provisionDelivery(ctx context.Context, cellID, n
 		return nil, err
 	}
 	if err := tenantpolicy.ApplyTenantNetworkPolicies(ctx, w, nsName, r.ingressNS(), "networkpolicy", constants.ManagedByEnvironmentController, r.Egress); err != nil {
+		return ns, err
+	}
+	if err := ensureAppServiceAccount(ctx, w, nsName, block.ExecutionProfile.ServiceAccountName); err != nil {
 		return ns, err
 	}
 	reg, err := writeRegistration(ctx, w, nsName, desiredRegistration(block, ns))

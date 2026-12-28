@@ -23,6 +23,7 @@
 package manifests
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -85,11 +86,17 @@ type AutoscalingConfig struct {
 }
 
 // Service type values mirror services.schema.json (server | worker). An empty
-// or unknown type renders as a server.
+// or unknown type renders as a server. A run renders nothing: a workflow starts it, and a
+// render that is handed one is refused rather than rendering it as a server.
 const (
 	ServiceTypeServer = "server"
 	ServiceTypeWorker = "worker"
+	ServiceTypeRun    = "run"
 )
+
+// ErrRunRendered is returned for a render handed a run: a run is a definition a workflow
+// starts, and its presence in a release starts nothing (phase 6.1 of #1062).
+var ErrRunRendered = errors.New("manifests: a run renders no workload; leave it out of the render (deploycontracts.BuildManifestApps does)")
 
 // AppManifestInput contains everything needed to generate manifests for a single app.
 // DefaultHealthPath is the path the probes request when the app declares no
@@ -228,6 +235,9 @@ func renderAppDocs(input RenderInput, pinSecrets bool) ([][]K8sDoc, []K8sDoc, er
 		return nil, nil, fmt.Errorf("manifests.Render: Plan is required: resolve it with ResolvePlan, so every render of a release names the same PriorityClass (#682)")
 	}
 	for _, app := range input.Apps {
+		if app.Type == ServiceTypeRun {
+			return nil, nil, fmt.Errorf("%w: app %q", ErrRunRendered, app.Name)
+		}
 		if app.Type != ServiceTypeWorker && input.AppRequestBodyLimit == 0 {
 			return nil, nil, fmt.Errorf("manifests.Render: AppRequestBodyLimit is required for the route of app %q: resolve it with ResolveTenantPlan (#678)", app.Name)
 		}
@@ -244,7 +254,7 @@ func renderAppDocs(input RenderInput, pinSecrets bool) ([][]K8sDoc, []K8sDoc, er
 		// removed — the fixed stack is server|worker only (D5). Unknown/empty
 		// types default to server.
 		render := renderServerApp
-		if app.Type == ServiceTypeWorker {
+		if !appIsRouted(app.Type) {
 			render = renderWorkerApp
 		}
 		raw, err := render(scope, app)
@@ -306,6 +316,11 @@ func Render(input RenderInput) (string, error) {
 // (loopsandbox internal/runtime/container/config.go), and the 1Gi limit leaves room for
 // the container's logs beside a full /tmp. The operator's LimitRange gives the same
 // default to any container that does not declare it (TenantLimitDefaultEphemeralStorage).
+// AppServiceAccountName is the ServiceAccount every app pod runs as. A cell that delivers
+// by operator admits only pods that run as the ServiceAccount of the environment's
+// registration, which the API records from this one.
+const AppServiceAccountName = "loop-runtime-app"
+
 const (
 	AppTmpSizeLimit            = "512Mi"
 	AppEphemeralStorageRequest = "64Mi"

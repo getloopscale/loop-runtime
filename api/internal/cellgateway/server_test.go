@@ -6,10 +6,13 @@ package cellgateway_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -22,6 +25,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/cellgateway"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 	"github.com/getloopscale/loop-runtime/pkg/cellapi/cellapitest"
 )
 
@@ -48,6 +52,9 @@ type recordingOutbox struct {
 	refuse error
 	// unchanged makes every status one the outbox already held.
 	unchanged bool
+	// snapshots, when set, are the canonical snapshots of the commands a claim hands out,
+	// one command each.
+	snapshots [][]byte
 }
 
 func (o *recordingOutbox) record(call any) error {
@@ -127,6 +134,15 @@ func (o *recordingOutbox) Claim(_ context.Context, cellID string, lease time.Dur
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.cells = append(o.cells, cellID)
+	if o.snapshots != nil {
+		var out []ports.ClaimedDeliveryCommand
+		for i, s := range o.snapshots {
+			out = append(out, ports.ClaimedDeliveryCommand{DeliveryCommand: ports.DeliveryCommand{
+				ID: fmt.Sprintf("c-%d", i), CellID: cellID, SnapshotDigest: hexSHA256(s),
+			}, ClaimID: fmt.Sprintf("claim-%d", i), Snapshot: s})
+		}
+		return out, nil
+	}
 	return []ports.ClaimedDeliveryCommand{{DeliveryCommand: ports.DeliveryCommand{ID: "c-" + cellID, CellID: cellID}, ClaimID: "claim"}}, nil
 }
 
@@ -225,7 +241,20 @@ func (g *gateway) claim(t *testing.T, c *http.Client, body string) (int, []byte,
 
 func (g *gateway) post(t *testing.T, c *http.Client, path, body string) (int, []byte, error) {
 	t.Helper()
-	resp, err := c.Post(g.url+path, "application/json", strings.NewReader(body))
+	return g.postWith(t, c, path, body, nil)
+}
+
+func (g *gateway) postWith(t *testing.T, c *http.Client, path, body string, header http.Header) (int, []byte, error) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, g.url+path, strings.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range header {
+		req.Header[k] = v
+	}
+	resp, err := c.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -339,4 +368,63 @@ func TestGatewayRefusesAMalformedClaimRequest(t *testing.T) {
 	if got := g.outbox.claimed(); len(got) != 0 {
 		t.Fatalf("the outbox was asked for %v", got)
 	}
+}
+
+// A cell that names gzip in the claim's header gets every snapshot in gzip, and the digest of
+// the canonical bytes. A cell that names nothing gets the canonical bytes, as a gateway of an
+// earlier release sent them, while they fit in what travels; a larger one is failed with the
+// reason, since that cell cannot take it, and the claim hands out the others.
+func TestGatewaySendsGzipOnlyToACellThatReadsIt(t *testing.T) {
+	g := startGateway(t, registry{"cell-0": "active"})
+	small := []byte(`{"schemaVersion":1,"roots":[],"objects":[]}`)
+	large := bytes.Repeat([]byte("a"), cellapi.MaxSnapshotBytes+1)
+	g.outbox.snapshots = [][]byte{small, large}
+	cell0, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-0"))
+	claim := func(header http.Header) cellapi.ClaimResponse {
+		t.Helper()
+		status, raw, err := g.postWith(t, g.client(&cell0), "/v1/cell/commands/claim", `{"batch":2}`, header)
+		if err != nil || status != http.StatusOK {
+			t.Fatalf("claim: %d %s, %v", status, raw, err)
+		}
+		var out cellapi.ClaimResponse
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	got := claim(http.Header{cellapi.SnapshotEncodingsHeader: {"gzip"}})
+	if len(got.Commands) != 2 {
+		t.Fatalf("a cell that reads gzip got %d commands, want 2", len(got.Commands))
+	}
+	for i, c := range got.Commands {
+		canonical := g.outbox.snapshots[i]
+		if c.SnapshotEncoding != cellapi.SnapshotEncodingGzip {
+			t.Fatalf("command %s in encoding %q, want gzip", c.ID, c.SnapshotEncoding)
+		}
+		decoded, err := cellapi.DecodeSnapshot(c.SnapshotEncoding, c.Snapshot)
+		if err != nil || !bytes.Equal(decoded, canonical) || c.SnapshotDigest != hexSHA256(canonical) {
+			t.Fatalf("command %s decodes to %d bytes (%v) with digest %s, want the canonical %d bytes and their digest", c.ID, len(decoded), err, c.SnapshotDigest, len(canonical))
+		}
+	}
+	if calls := g.outbox.recorded(); len(calls) != 0 {
+		t.Fatalf("a claim of a cell that reads gzip acted on %v", calls)
+	}
+
+	got = claim(nil)
+	if len(got.Commands) != 1 || got.Commands[0].ID != "c-0" || got.Commands[0].SnapshotEncoding != cellapi.SnapshotEncodingIdentity ||
+		!bytes.Equal(got.Commands[0].Snapshot, small) {
+		t.Fatalf("a cell that names no encoding got %+v, want only the small snapshot as it is", got.Commands)
+	}
+	calls := g.outbox.recorded()
+	fail, ok := calls[len(calls)-1].(failCall)
+	if len(calls) != 1 || !ok || fail.claim != (ports.DeliveryClaim{CellID: "cell-0", CommandID: "c-1", ClaimID: "claim-1"}) ||
+		!strings.Contains(fail.reason, cellapi.SnapshotEncodingsHeader) {
+		t.Fatalf("the outbox was asked %+v, want the large command failed with a reason that names the header", calls)
+	}
+}
+
+func hexSHA256(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }

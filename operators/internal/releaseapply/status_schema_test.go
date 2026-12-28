@@ -394,7 +394,10 @@ func TestReleaseWithAStatusWrittenBeforeTheSchemaVersionKeepsWorking(t *testing.
 	key := client.ObjectKeyFromObject(r)
 	ctx := context.Background()
 	held := read(t, key)
-	intent := releaseapply.IntentOf(held)
+	intent, err := releaseapply.IntentOf(held)
+	if err != nil {
+		t.Fatal(err)
+	}
 	legacy := map[string]any{
 		"observedGeneration": held.Generation, "observedRevision": intent.Revision, "phase": string(loopruntimev1.ReleaseAccepted),
 		"intent": map[string]any{"epoch": intent.Epoch, "revision": intent.Revision, "generation": intent.Generation, "snapshotDigest": intent.SnapshotDigest},

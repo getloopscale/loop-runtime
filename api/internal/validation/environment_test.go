@@ -45,3 +45,18 @@ func TestIsRFC1123Name(t *testing.T) {
 		}
 	}
 }
+
+// #1423: a permanent environment cannot take the name of a PR preview.
+func TestValidatePermanentEnvironmentName(t *testing.T) {
+	for _, name := range []string{"preview-pr-1", "preview-pr-42"} {
+		err := ValidatePermanentEnvironmentName(name)
+		if err == nil || !strings.Contains(err.Error(), "pull request preview") {
+			t.Errorf("ValidatePermanentEnvironmentName(%q) = %v; want a pull request preview error", name, err)
+		}
+	}
+	for _, name := range []string{"production", "staging", "preview", "preview-pr-abc", "j-rollout-a"} {
+		if err := ValidatePermanentEnvironmentName(name); err != nil {
+			t.Errorf("ValidatePermanentEnvironmentName(%q) = %v; want nil", name, err)
+		}
+	}
+}

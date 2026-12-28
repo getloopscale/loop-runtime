@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 
+	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -22,6 +23,7 @@ import (
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/scalebounds"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
 
 // SnapshotSchemaVersion is the version of the snapshot format this cell reads. The API's
@@ -29,9 +31,10 @@ import (
 // api/internal/manifests/testdata/cell-snapshot are what both sides test against.
 const SnapshotSchemaVersion = 1
 
-// MaxSnapshotBytes bounds a snapshot: the release's spec, which carries it in base64, must
-// stay within the 768 KiB the dispatcher sends (operators/api/v1, the status bounds).
-const MaxSnapshotBytes = 512 << 10
+// MaxCanonicalSnapshotBytes bounds a snapshot's canonical bytes, what ParseSnapshot reads:
+// the release carries them in an encoding within cellapi.MaxSnapshotBytes, and they decode to
+// at most cellapi.MaxDecodedSnapshotBytes, which the cell operator's memory budget sets.
+const MaxCanonicalSnapshotBytes = cellapi.MaxDecodedSnapshotBytes
 
 var (
 	// ErrSnapshotVersion is a snapshot of a schema version this cell does not read. Nothing
@@ -119,13 +122,14 @@ var (
 	}
 )
 
-// ParseSnapshot reads a snapshot. The schema version is read first, and any version but
+// ParseSnapshot reads a snapshot's canonical bytes (cellapi.DecodeSnapshot decodes a
+// release's). The schema version is read first, and any version but
 // SnapshotSchemaVersion is ErrSnapshotVersion. The rest must decode with no unknown field,
 // hold valid roots and objects, and be the canonical encoding of what it holds
 // (EncodeSnapshot), byte for byte.
 func ParseSnapshot(raw []byte) (Snapshot, error) {
-	if len(raw) > MaxSnapshotBytes {
-		return Snapshot{}, fmt.Errorf("%w: %d bytes, at most %d", ErrSnapshotInvalid, len(raw), MaxSnapshotBytes)
+	if len(raw) > MaxCanonicalSnapshotBytes {
+		return Snapshot{}, fmt.Errorf("%w: %d bytes, at most %d", ErrSnapshotInvalid, len(raw), MaxCanonicalSnapshotBytes)
 	}
 	var head struct {
 		SchemaVersion *int `json:"schemaVersion"`
@@ -265,8 +269,18 @@ func manifestName(m map[string]any) string {
 // Every weighted route goes to the canary's own TraefikService, which bears the canary root's
 // name. Beside them a canary holds at most one AnalysisTemplate and nothing else.
 func (s Snapshot) validateCanaryRoutes(known map[string]SnapshotRoot) error {
-	// shape is an IngressRoute's spec without each route's backend and priority, as JSON.
-	shape := func(m map[string]any) (string, []map[string]any, error) {
+	// The revision Middlewares: those a workload holds (Rewrite). A stable route ends with its
+	// workload's; the weighted route, which splits the requests between two instances, has
+	// none, so a response never names an instance that did not serve it.
+	revision := map[string]bool{}
+	for _, o := range s.Objects {
+		if kind, _ := o.Manifest["kind"].(string); kind == "Middleware" && known[o.Root].Unit == loopruntimev1.OwnershipUnitWorkload {
+			revision[manifestName(o.Manifest)] = true
+		}
+	}
+	// shape is an IngressRoute's spec without each route's backend and priority, and, for a
+	// stable route, without its revision Middleware, as JSON.
+	shape := func(m map[string]any, stable bool) (string, []map[string]any, error) {
 		spec, _, _ := unstructured.NestedMap(m, "spec")
 		var routes []map[string]any
 		list, _ := spec["routes"].([]any)
@@ -282,6 +296,15 @@ func (s Snapshot) validateCanaryRoutes(known map[string]SnapshotRoot) error {
 			bare := maps.Clone(route)
 			delete(bare, "services")
 			delete(bare, "priority")
+			if mws, _ := bare["middlewares"].([]any); stable && len(mws) > 0 {
+				if last, _ := mws[len(mws)-1].(map[string]any); revision[fmt.Sprint(last["name"])] {
+					if mws = mws[:len(mws)-1]; len(mws) == 0 {
+						delete(bare, "middlewares")
+					} else {
+						bare["middlewares"] = mws
+					}
+				}
+			}
 			bares = append(bares, bare)
 		}
 		spec["routes"] = bares
@@ -305,7 +328,7 @@ func (s Snapshot) validateCanaryRoutes(known map[string]SnapshotRoot) error {
 			ingress := kind == "IngressRoute"
 			switch {
 			case o.Root == c.Name && ingress:
-				spec, routes, err := shape(o.Manifest)
+				spec, routes, err := shape(o.Manifest, false)
 				if err != nil {
 					return err
 				}
@@ -331,7 +354,7 @@ func (s Snapshot) validateCanaryRoutes(known map[string]SnapshotRoot) error {
 			case o.Root == c.Name:
 				return invalid("canary %s holds a %s: a canary holds weighted IngressRoutes and an AnalysisTemplate", c.Name, kind)
 			case ingress && slices.Contains(c.RefersTo, o.Root):
-				spec, routes, err := shape(o.Manifest)
+				spec, routes, err := shape(o.Manifest, true)
 				if err != nil {
 					return err
 				}
@@ -675,4 +698,64 @@ func OwnedBy(obj *unstructured.Unstructured, root *loopruntimev1.OwnershipRoot) 
 		Name: root.Name, UID: root.UID, Controller: &yes, BlockOwnerDeletion: &yes,
 	}})
 	return nil
+}
+
+// ScaledDeployments names, for each workload root that holds a ScaledObject, the Deployment
+// the ScaledObject scales. ParseSnapshot checked that a workload holds one Deployment and at
+// most one ScaledObject, which scales that Deployment.
+func (s Snapshot) ScaledDeployments() map[string]string {
+	roots := map[string]bool{}
+	for _, r := range s.Roots {
+		if r.Unit == loopruntimev1.OwnershipUnitWorkload {
+			roots[r.Name] = true
+		}
+	}
+	scaled := map[string]string{}
+	for _, o := range s.Objects {
+		if !roots[o.Root] {
+			continue
+		}
+		u, err := typed(o.Manifest)
+		if err != nil || u.GroupVersionKind() != scalebounds.ScaledObjectGVK {
+			continue
+		}
+		if target, _, _ := unstructured.NestedString(u.Object, "spec", "scaleTargetRef", "name"); target != "" {
+			scaled[o.Root] = target
+		}
+	}
+	return scaled
+}
+
+// LeaveReplicasToTheAutoscaler removes spec.replicas from obj, an object of root, when obj is
+// the Deployment a ScaledObject of root scales (ScaledDeployments) and live, the stored
+// Deployment, has replicas another writer set through an update: the HPA KEDA derives, which
+// writes /scale. An apply that declared the field would conflict with that owner, or take the
+// Deployment back to the rendered floor. Until then the apply keeps declaring the floor: a
+// Deployment it creates starts there, and a field the apply owns alone and stops declaring
+// would fall back to the API server's default of one replica.
+func LeaveReplicasToTheAutoscaler(obj *unstructured.Unstructured, root string, scaled map[string]string, live *appsv1.Deployment) {
+	if obj.GroupVersionKind() != deploymentGVK || scaled[root] != obj.GetName() || live == nil {
+		return
+	}
+	for _, e := range live.ManagedFields {
+		if e.Operation == metav1.ManagedFieldsOperationUpdate && ownsReplicas(e) {
+			unstructured.RemoveNestedField(obj.Object, "spec", "replicas")
+			return
+		}
+	}
+}
+
+// ownsReplicas tells whether a managedFields entry holds spec.replicas.
+func ownsReplicas(e metav1.ManagedFieldsEntry) bool {
+	if e.FieldsV1 == nil {
+		return false
+	}
+	// The API server writes FieldsV1; an entry it could not have written holds nothing.
+	var fields map[string]any
+	if err := json.Unmarshal(e.FieldsV1.Raw, &fields); err != nil {
+		return false
+	}
+	spec, _ := fields["f:spec"].(map[string]any)
+	_, ok := spec["f:replicas"]
+	return ok
 }

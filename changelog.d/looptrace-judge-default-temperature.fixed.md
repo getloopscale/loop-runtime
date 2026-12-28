@@ -1,0 +1,1 @@
+Staging and preprod run loop-trace `f83fa74`, whose copilot, judge and experiment replay leave `temperature` out unless `LOOPTRACE_JUDGE_TEMPERATURE` is set, so `gpt-6-luna` no longer refuses every call with 400 and the `lens-judge` journey passes again (#1611)

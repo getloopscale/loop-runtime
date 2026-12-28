@@ -44,6 +44,14 @@ const (
 	RoleServerDirect Role = "server-direct"
 	// RoleWorkerReplicas: a worker with replicas. Ready needs the replicas and their probes.
 	RoleWorkerReplicas Role = "worker-replicas"
+	// RoleServerCanary: a server promoted by a canary. Ready needs the canary's terminal step
+	// certified; Evaluate has no rule for it.
+	RoleServerCanary Role = "server-canary"
+	// RoleServerAtZero: a server that scales to zero behind the interceptor (B28). Evaluate
+	// has no rule for it.
+	RoleServerAtZero Role = "server-at-zero"
+	// RoleWorkerAtZero: a worker whose floor is zero (B28). Evaluate has no rule for it.
+	RoleWorkerAtZero Role = "worker-at-zero"
 )
 
 // Release names one release of one environment: revisions only grow within an epoch

@@ -1,0 +1,1 @@
+The cell operator stops declaring the replicas of an autoscaled Deployment once its HPA has scaled it, so a later apply of the release no longer stalls with FieldOwned or takes the Deployment back to its floor. (#1780)

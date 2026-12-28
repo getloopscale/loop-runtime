@@ -281,3 +281,22 @@ func TestResolve_DBRowCarriesTheMemoryTarget(t *testing.T) {
 		t.Errorf("autoscaling = %+v, want TargetMemory 65", out[0].Autoscaling)
 	}
 }
+
+// A run does not scale: a row an app of the same name left while it was a server is not
+// applied to the run, which would then carry replicas a run refuses.
+func TestResolve_RunIgnoresAScalingRow(t *testing.T) {
+	store := &fakeScalingStore{
+		get: func(context.Context, string, string, string, string) (*store.ScalingConfig, error) {
+			return &store.ScalingConfig{MinReplicas: 3, MaxReplicas: 3}, nil
+		},
+	}
+	r := mustResolver(t, store)
+	in := []deploycontracts.AppSpec{{Name: "extract", Type: deploycontracts.AppTypeRun, TimeoutSeconds: 900}}
+	out, err := r.Resolve(context.Background(), "tn-x", "proj-x", "production", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out[0].Replicas != 0 || out[0].Autoscaling != nil {
+		t.Errorf("run = %+v, want no replicas and no autoscaling", out[0])
+	}
+}

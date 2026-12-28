@@ -38,7 +38,7 @@ actions = "StopPreservesProof StopInUnknownPreservesProof CancelChecksName LostC
 liveness = "CancelEnds ReservationReturns IntentsResolve DeadlineEnds ResidualJobGoes".split()
 constrained = set()  # a constraint or reads at one moment remove behaviors, so they may only narrow a search for a violation
 def cfg(name, comment, pods, attempts=1, creates=1, outputs=True, dark=False, outside=True, late=False, off=(),
-        invs=invariants, props=None, constraint=None, acts=actions, split=True):
+        invs=invariants, props=None, constraint=None, acts=actions, split=True, symmetry=True):
     lines = [f"\\* {comment}", "CONSTANTS", f"  Pods = {{{', '.join(pods)}}}", f"  Attempts = {attempts}",
              f"  MaxCreates = {creates}", f"  Outputs = {'TRUE' if outputs else 'FALSE'}",
              f"  Dark = {'TRUE' if dark else 'FALSE'}", f"  Outside = {'TRUE' if outside else 'FALSE'}",
@@ -48,7 +48,7 @@ def cfg(name, comment, pods, attempts=1, creates=1, outputs=True, dark=False, ou
         lines += ["SPECIFICATION LiveSpec", "PROPERTIES " + " ".join(props)]
     else:
         lines += ["SPECIFICATION Spec"]
-        if len(pods) > 1: lines += ["SYMMETRY PodSymmetry"]
+        if len(pods) > 1 and symmetry: lines += ["SYMMETRY PodSymmetry"]
         lines += ["INVARIANTS " + " ".join(invs)]
         if acts: lines += ["PROPERTIES " + " ".join(acts)]
     if constraint:
@@ -76,6 +76,74 @@ cfg("runs-live-outside", "Liveness, every guard on: one producer with outputs an
     ["p1"], props=liveness)
 cfg("runs-live", "Liveness, every guard on: one producer with outputs, outside deletions and a node cut off (deep profile only).",
     ["p1"], dark=True, props=liveness)
+# Liveness by pairs and triples of features (#1532, part (b) of the exit criterion of phase 6.1):
+# every feature at once has too many states for TLC, so each pair and each triple of features
+# runs on its own, with every other feature off, in the deep profile. The ones runs-live-dark
+# (outputs, dark), runs-live-outside (outputs, outside), runs-live-late (creates, late) and
+# runs-live (outputs, outside, dark) already check, with every other feature off, are not
+# repeated.
+#
+# A second attempt (retry) is checked alone, in runs-live-retry, and left out of the pairs and
+# triples. It adds no liveness behavior of its own: its run starts from the values Init gives the
+# first (AbsentIsInit of WorkflowRunInduction.tla, which IndInv implies), and no step of one run
+# reads the other run's variables but Retry, which reads only that the first ended (Failed or
+# Cancelled) and gave its reservation back. With retry in a pair the state space does not fit:
+# runs-live-pods-retry ran out of a 2 GB heap during the liveness check after 95 minutes, with
+# 2.5 million distinct states found and 746 thousand left on the queue; with a 6.75 GB heap it
+# filled 8 GB of disk after 129 minutes, with 4.9 million distinct states found and 1.3 million
+# left on the queue, still growing. Neither run found a violation.
+LIVE_FEATURES = {
+    "outputs": dict(outputs=True),
+    "pods": dict(pods=["p1", "p2"]),
+    "retry": dict(attempts=2),
+    "creates": dict(creates=2),
+    "dark": dict(dark=True),
+    "outside": dict(outside=True),
+    "late": dict(late=True),
+}
+LIVE_PAIRS_ELSEWHERE = {("outputs", "dark"), ("outputs", "outside"), ("creates", "late")}
+cfg("runs-live-retry", "Liveness, every guard on: one pod with no outputs and a second attempt, nobody outside, no node cut off (deep profile only).",
+    ["p1"], attempts=2, outputs=False, outside=False, props=liveness)
+LIVE_PAIRS = []
+names = [n for n in LIVE_FEATURES if n != "retry"]
+for i, a in enumerate(names):
+    for b in names[i + 1:]:
+        if (a, b) in LIVE_PAIRS_ELSEWHERE:
+            continue
+        kw = dict(pods=["p1"], outputs=False, outside=False)
+        kw.update(LIVE_FEATURES[a])
+        kw.update(LIVE_FEATURES[b])
+        pods = kw.pop("pods")
+        name = f"runs-live-{a}-{b}"
+        cfg(name, f"Liveness, every guard on, with {a} and {b} and every other feature off (deep profile only).",
+            pods, props=liveness, **kw)
+        LIVE_PAIRS.append(name)
+# Outputs with two pods do not fit with a third feature: the pair alone took 6 hours (5.2 million
+# distinct states), and runs-live-outputs-pods-late and runs-live-outputs-pods-dark did not end in
+# 600 minutes (7.4 and 6.9 million distinct states found, 1.8 and 2.0 million left on the queue),
+# with no violation. Those four triples are left out.
+LIVE_TRIPLES = []
+for i, a in enumerate(names):
+    for j, b in enumerate(names[i + 1:], i + 1):
+        for c in names[j + 1:]:
+            if {a, b, c} == {"outputs", "dark", "outside"} or {"outputs", "pods"} <= {a, b, c}:
+                continue
+            kw = dict(pods=["p1"], outputs=False, outside=False)
+            for f in (a, b, c):
+                kw.update(LIVE_FEATURES[f])
+            pods = kw.pop("pods")
+            name = f"runs-live-{a}-{b}-{c}"
+            cfg(name, f"Liveness, every guard on, with {a}, {b} and {c} and every other feature off (deep profile only).",
+                pods, props=liveness, **kw)
+            LIVE_TRIPLES.append(name)
+# Every feature at once, in TLC's simulation mode (#1532, part (c) of the exit criterion of phase
+# 6.1): random behaviors to a large depth, checking every safety property. It proves nothing
+# (induction.sh proves the safety properties for these constants); it is one more signal, and a
+# violation it finds is a counterexample of the full model. Simulation takes no symmetry.
+cfg("runs-simulate", "Every feature at once, every guard on, in simulation mode (deep profile only).",
+    ["p1", "p2"], attempts=2, creates=2, dark=True, late=True, symmetry=False)
+cfg("runs-simulate-live", "Liveness with every feature at once, every guard on, in simulation mode (deep profile only).",
+    ["p1", "p2"], attempts=2, creates=2, dark=True, late=True, props=liveness)
 # Reports that arrive late, after newer ones and after the cell changed: what the API decides
 # on an absence (the bound Job, a Job at the run's name) rests on what the report says it was
 # made after. No order between reports is assumed.
@@ -210,6 +278,9 @@ emit("MCWorkflowRunInduction.tla",
      + "\n"
      + "\n".join(cinit(op, () if op == "Pass" else ops[op]) for op, _, _ in induction)
      + "=============================================================================\n")
+# Consequences of IndInv other checks rest on: each must hold in every state IndInv allows
+# (induction.sh, implied:<Name>). AbsentIsInit is what the liveness of a second attempt needs.
+INDUCTION_IMPLIED = ["AbsentIsInit"]
 # The CI group of each check: the protocol with one breaker per lemma, and the mutants in three
 # groups that each fit about fifteen minutes.
 INDUCTION_MUTANT_GROUPS = 3
@@ -218,7 +289,8 @@ emit("induction-checks.txt",
      + "".join(f"{'runs-induction' if e == 'pass' else f'runs-induction-mutants-{i % INDUCTION_MUTANT_GROUPS + 1}'} {op} {name} {e}\n"
                for i, (op, name, e) in enumerate(induction))
      + "".join(f"runs-induction {mutant_ops[LEMMA_BREAKERS[l]]} {LEMMA_BREAKERS[l]} lemma:{l}\n" for l in lemmas)
-     + "".join(f"runs-induction Pass needs-{l} needed:{l}\n" for l in lemmas))
+     + "".join(f"runs-induction Pass needs-{l} needed:{l}\n" for l in lemmas)
+     + "".join(f"runs-induction Pass implies-{c} implied:{c}\n" for c in INDUCTION_IMPLIED))
 
 # RunDeadline.tla.
 def dcfg(name, comment, fresh=True, gap=True, once=True, per_slot=True,
@@ -281,7 +353,9 @@ CHECKS += [
     ("quick", "runs-commands", "RunCommands", "pass", 10),
     ("deep", "runs-retry-outputs", "WorkflowRun", "pass", 120),
     ("deep", "runs-live", "WorkflowRun", "pass", 600),
-]
+    ("deep", "runs-simulate", "WorkflowRun", "simulate:100000", 150),
+    ("deep", "runs-simulate-live", "WorkflowRun", "simulate:5000", 150),
+] + [("deep", name, "WorkflowRun", "pass", 600) for name in ["runs-live-retry"] + LIVE_PAIRS + LIVE_TRIPLES]
 for scope, config, module, expected, minutes in CHECKS:
     if expected == "pass" and config in constrained:
         sys.exit(f"{config} expects a pass under a state constraint, which would hide behaviors")

@@ -59,3 +59,17 @@ func TestDeployedAppNamesFailWhenTheReleaseAppsDoNotParse(t *testing.T) {
 		t.Error("want an error when the release's apps do not parse")
 	}
 }
+
+// A run of the active release has no replicas to scale: it is not one of the deployed apps
+// a scale request can name.
+func TestDeployedAppNamesLeaveRunsOut(t *testing.T) {
+	apps, _ := json.Marshal([]db.BuildAppSpec{{Name: "web"}, {Name: "extract", Type: "run", TimeoutSeconds: 900}})
+	l := ReleaseAppLookup{Releases: fakeActiveReleaseReader{release: &db.Release{Apps: apps}}}
+	got, err := l.DeployedAppNames(context.Background(), "tn-1", "hello", "production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"web"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("DeployedAppNames = %v, want %v", got, want)
+	}
+}

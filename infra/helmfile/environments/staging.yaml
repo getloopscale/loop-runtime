@@ -120,7 +120,7 @@ platformImages:
     # image signatures with.
     loopruntime-registry-token-minter: "develop-056ad23"
     # The custom domain edge, which runs without privileges (#216).
-    loopedge: "develop-954b713"
+    loopedge: "develop-9000579"
     # getloopscale/loop-console publishes these two (private on GHCR, pulled with
     # aws.imagePullSecret). Required while profile.loopRuntimeCloud is on. Build ced2023:
     # loopconsole sha256:8e79b1f55d83b956a3601f4d34cd957f2538c7ac35fa677d90173a7106b2f19a,
@@ -185,8 +185,10 @@ platformImages:
     # The data-plane services, each published by its own repository: loop-trace public on
     # GHCR, loop-rag private there (pulled with aws.imagePullSecret).
     # loop-trace develop 9f9cc5e adds the observability:mint-write scope, which loopprompt's
-    # span export key holds (getloopscale/loop-prompt#67).
-    looptrace: "develop-7495ac7"
+    # span export key holds (getloopscale/loop-prompt#67). f83fa74 sends the judge temperature
+    # only when LOOPTRACE_JUDGE_TEMPERATURE is set: gpt-6-luna refuses temperature 0 with 400
+    # (getloopscale/loop-trace#68).
+    looptrace: "develop-f83fa74"
     # loop-mem develop 657089b on GHCR: reflect sends a user message (getloopscale/loop-mem#368),
     # a provider-rejected key answers 503 (#367) and the base image clears CVE-2026-136270 (#370).
     loopmem: "develop-657089b"

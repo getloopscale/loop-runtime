@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
+	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
 )
@@ -35,6 +36,9 @@ var _ buildshttp.CapacityChecker = (*DeployCapacityCheck)(nil)
 func (c *DeployCapacityCheck) CheckDeploy(ctx context.Context, tenantID, projectID, environment string, apps []buildshttp.AppInput) (time.Duration, error) {
 	inputs := make([]manifests.AppManifestInput, 0, len(apps))
 	for _, a := range apps {
+		if a.Type == deploycontracts.AppTypeRun {
+			continue // a run holds capacity only while a workflow runs it, reserved at its start
+		}
 		in := manifests.AppManifestInput{Name: a.Name, Type: a.Type, Port: a.Port, Replicas: a.Replicas, ImageRef: "registry.invalid/" + a.Name + ":check"}
 		if in.Type != manifests.ServiceTypeWorker && in.Port == 0 {
 			in.Port = 8080

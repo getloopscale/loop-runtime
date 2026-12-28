@@ -1039,6 +1039,17 @@ releases:
           giteaUrl: {{ $giteaURL | quote }}
         networkPolicy:
           giteaNamespace: {{ $giteaNamespace | quote }}
+        # The cells that deliver by operator (the environment's `cells`), whose registry
+        # writer token the operator renews.
+        # A cell with no `delivery` delivers through GitOps.
+{{- $writerCells := list }}
+{{- range (.Values | get "cells" list) }}
+{{- if eq (. | get "delivery" "GitOps") "Operator" }}
+{{- $writerCells = append $writerCells .id }}
+{{- end }}
+{{- end }}
+        registryWriter:
+          cells: {{ $writerCells | toJson }}
 {{- if eq (.Values | get "clusterRole" "dev") "standalone" }}
       - ../../charts/loop-runtime-tenant-operator/values-standalone-multi.yaml
 {{- end }}

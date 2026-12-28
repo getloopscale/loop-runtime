@@ -1,21 +1,19 @@
 # Build, vet and test of the Go modules, in two tiers.
 #
-# PULL REQUEST TIER (pull_request into develop). What a merge cannot skip: every module
-# compiles and vets, the unit tests of pkg, api, cmd/loop-runtime-ops and infra/tests
-# pass, the secret scan adjudicates the tree, and the diff-scoped quality gates pass.
-# The work is split in parallel shards so the slowest one, not their sum, sets the wall
-# clock. Measured before the split (2026-12-11): one 355 s job held the gate for about
-# six minutes.
+# PULL REQUEST TIER (a ready pull request into develop). What a pull request has to show
+# before the merge queue: every module compiles and vets (with each build tag), the secret
+# scan adjudicates the tree, the diff-scoped quality gates and the changelog fragments pass,
+# and the tests of the packages the change can break pass: what changed, what imports it in
+# any module, and the tests that read files outside their own package
+# (.github/scripts/affected_packages.py). A change it cannot place tests every package.
 #
-# FULL TIER (push to develop or main, a pull request into main, merge_group,
-# workflow_dispatch). Everything above, plus:
-#   - the race detector over pkg and api (`race`);
-#   - the integration suite against a real PostgreSQL (`tenant-isolation`), which the
-#     pull request tier runs only when api/, pkg/, go.work or this file changed;
-#   - the GOWORK=off build, vet and test run of the independent modules in
-#     public-checks, which on a same-repository pull request repeats what the `build`
-#     and `ops` shards already did.
-# Nothing left the pull request tier without landing here.
+# FULL TIER (merge_group, push to develop or main, a pull request into main,
+# workflow_dispatch). Everything, whatever changed: the whole suite of every module, the
+# race detector, the PostgreSQL integration suite, the operator envtest shards with their
+# mutation suites, the kind cell, the TLA+ models, the clone-runner and source images, and
+# the failure matrix's issues. The merge queue is where a change is proven; the pull request
+# tier exists so the queue rarely fails. A job of this tier whose inputs a green full-tier run
+# already verified is not run again (see prior-verdict); nothing else skips here.
 #
 # NOT COVERED, on purpose: `task quality:gates` (needs helmfile, kubeconform, actionlint,
 # trivy and golangci-lint, and fails loudly without them) and the operators suite
@@ -38,8 +36,14 @@ on:
   # No path filter here. Branch protection requires `CI gate`, and a workflow skipped by
   # a path filter reports no status at all, so a documentation-only pull request waited
   # on a check that could never arrive (#183).
+  #
+  # A draft pull request runs no job: every job but CI gate is skipped on it, and CI gate
+  # fails with the reason, so a draft never shows a green it did not earn. Marking it ready
+  # for review starts the run. Measured on 2026-12-27: 4 draft runs in 24 hours, 72 jobs and
+  # 208 job minutes, while the queue waited for runners.
   pull_request:
     branches: [develop, main]
+    types: [opened, synchronize, reopened, ready_for_review]
   # A merge queue waits forever for a check that never reports on its temporary branch.
   merge_group:
 
@@ -53,57 +57,29 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Which areas a pull request touched. The integration suite and the preprod pin check read it.
+  # Which areas a pull request touched: the TLA+ models, the operator guards in kind and
+  # preprod's image pins. Those jobs run on a pull request only when their area changed, and
+  # always on the full tier.
   changes:
-    if: github.event_name == 'pull_request'
+    if: >-
+      github.event.pull_request.draft != true && (github.event_name == 'pull_request')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
     outputs:
-      integration: ${{ steps.filter.outputs.integration }}
       preprod_pins: ${{ steps.filter.outputs.preprod_pins }}
       formal: ${{ steps.filter.outputs.formal }}
-      clone_runner: ${{ steps.filter.outputs.clone_runner }}
-      source_images: ${{ steps.filter.outputs.source_images }}
       operator_kind: ${{ steps.filter.outputs.operator_kind }}
     steps:
       - id: filter
         uses: dorny/paths-filter@d1c1ffe0248fe513906c8e24db8ea791d46f8590 # v3 (SHA-pin; issue #233)
         with:
           filters: |
-            integration:
-              - 'api/**'
-              - 'pkg/**'
-              - 'cmd/loop-runtime-ops/internal/quality/renderschemagensql/**'
-              - 'go.work'
-              - 'go.work.sum'
-              - '.github/workflows/ci.yml'
-              - '.github/actions/**'
-            preprod_pins:
-              - 'infra/helmfile/environments/preprod.yaml'
-              - 'infra/preprod/images.sh'
-              - '.github/workflows/preprod-images.yml'
             formal:
               - 'formal/**'
               - '.github/workflows/formal.yml'
-            clone_runner:
-              - 'infra/images/clone-runner/**'
-              - 'api/cmd/source-unpack/**'
-              - 'api/internal/sourcearchive/**'
-              - 'api/internal/archive/**'
-              - 'api/go.mod'
-              - 'api/go.sum'
-              - 'pkg/go.mod'
-              - 'operators/api/go.mod'
-              - '.github/workflows/ci.yml'
-            source_images:
-              - 'api/**'
-              - 'pkg/**'
-              - 'operators/**'
-              - 'THIRD_PARTY_NOTICES'
-              - '.github/workflows/ci.yml'
             operator_kind:
               - 'operators/**'
               - 'infra/tests/kind/operator-apply/**'
@@ -124,6 +100,56 @@ jobs:
               - '.github/actions/setup-go-cached/**'
               - '.github/workflows/operator-apply-kind.yml'
               - '.github/workflows/ci.yml'
+            preprod_pins:
+              - 'infra/helmfile/environments/preprod.yaml'
+              - 'infra/preprod/images.sh'
+              - '.github/workflows/preprod-images.yml'
+
+  # Which results of this run are already known (.github/scripts/ci_prior_verdict.py). A job
+  # is not run again when a commit whose full-tier `CI gate` passed had the same inputs, compared
+  # by git object id:
+  #   tree    the whole tree. The merge queue lands on develop the very commit its merge group
+  #           verified, so the push run that follows has nothing left to prove; measured on
+  #           2026-12-27, 24 of 26 develop pushes in 24 hours were merge-group commits. The jobs
+  #           that save develop's caches (go, race, public-checks, envtest-cache) still run:
+  #           pull requests restore what develop saves.
+  #   formal  formal/, formal.yml and this file. A merge group that does not touch them proves
+  #           what develop's head proved: 44 of 45 merge groups that day, about 22 of the
+  #           run's 52 jobs and half its runner minutes.
+  # Every doubt (an API error, no green full-tier gate on the candidate, one differing object)
+  # answers "run". Not on a pull request, whose tier is narrower and whose head moves.
+  prior-verdict:
+    name: prior verdict
+    if: github.event_name == 'push' || github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tree: ${{ steps.verdict.outputs.tree }}
+      formal: ${{ steps.verdict.outputs.formal }}
+      reference: ${{ steps.verdict.outputs.reference }}
+      reference_run: ${{ steps.verdict.outputs.reference_run }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        # A stalled clone fails here, not at the job timeout (#1603).
+        timeout-minutes: 5
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      # A push compares with its own commit, a merge group with its parent and with the head
+      # of the branch it merges into, in that order.
+      - id: verdict
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.sha }}
+          CANDIDATES: ${{ github.event_name == 'merge_group' && format('{0} {1}', github.event.merge_group.base_sha, github.event.merge_group.base_ref) || github.sha }}
+        run: python3 .github/scripts/ci_prior_verdict.py >> "$GITHUB_OUTPUT"
 
   # A pull request that changes preprod's image pins: each public image exists and this
   # repository's are the newest builds. Only there: a build published after the pins must not
@@ -147,8 +173,7 @@ jobs:
     # The api shard runs the API RBAC envtest on the archive envtest-cache saved.
     needs: [envtest-cache]
     if: >-
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event.pull_request.draft != true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -167,22 +192,31 @@ jobs:
             fetch-depth: 1
             cache-scope: build
             cache-save: true
+          # Two commits: a pull request's merge and the base it is tested against, for the
+          # packages the change can break.
           - shard: api
-            fetch-depth: 1
+            fetch-depth: 2
             cache-scope: build
             cache-save: false
           # The cmd/loop-runtime-ops suite resolves commit SHAs cited in workflow comments
           # (git merge-base --is-ancestor, git show <sha>~1:<path>) and refuses to measure on
-          # a shallow clone, so it takes full history: it reads commits, not tags, so a
-          # shallow fetch with tags would not do (#1603).
+          # a shallow clone, so it takes the whole history of HEAD (#1603), and only that:
+          # history fetches it after a depth-1 checkout (.github/actions/commit-history).
           - shard: ops
-            fetch-depth: 0
+            fetch-depth: 1
+            history: true
+            blobs: false
             cache-scope: ops
             cache-save: true
           # The secret scan of the real tree and its history, the slowest package of the
           # ops suite (81 s measured), alone.
+          # On a pull request and a merge group, only the commits after the base (since):
+          # develop's own were scanned with the whole history on their push, which keeps it.
           - shard: secrets
-            fetch-depth: 0
+            fetch-depth: 1
+            history: true
+            blobs: true
+            since: true
             cache-scope: build
             cache-save: false
           - shard: infra
@@ -200,6 +234,19 @@ jobs:
           fetch-depth: ${{ matrix.fetch-depth }}
           persist-credentials: false
           path: loop-runtime
+
+      # The history of the commit under test, without the other branches fetch-depth: 0
+      # brings: one such fetch stalled past this checkout's limit (run 52158530853).
+      - if: matrix.history
+        id: history
+        uses: ./loop-runtime/.github/actions/commit-history
+        timeout-minutes: 5
+        with:
+          path: loop-runtime
+          blobs: ${{ matrix.blobs }}
+          since: >-
+            ${{ matrix.since && (github.event_name == 'merge_group' && github.event.merge_group.base_sha ||
+            github.event_name == 'pull_request' && 'first-parent') || '' }}
 
       - id: workspace
         uses: ./loop-runtime/.github/actions/private-go-workspace
@@ -248,12 +295,40 @@ jobs:
           set -euo pipefail
           go vet ./pkg/... ./api/... ./operators/... ./cmd/loop-runtime-ops/... ./infra/scripts/... ./infra/tests/...
 
+      # Each build tag the repository uses, one at a time: a file behind a tag compiles only
+      # when that tag is set, and the tags are not meant to be combined.
+      - name: Vet every module with each build tag
+        if: matrix.shard == 'build'
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          for tag in live helm_render kind envtest awsemulator matrixissues; do
+            echo "::group::go vet -tags ${tag}"
+            go vet -tags "${tag}" ./pkg/... ./api/... ./operators/... ./cmd/loop-runtime-ops/... ./infra/scripts/... ./infra/tests/...
+            echo "::endgroup::"
+          done
+
+      # On a pull request into develop, only the packages the change can break; every package
+      # everywhere else (.github/scripts/affected_packages.py).
+      - name: Packages the pull request can break
+        if: matrix.shard == 'api' && github.event_name == 'pull_request' && github.base_ref == 'develop'
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/affected_packages.py compute "$(git rev-parse HEAD^1)" >"${RUNNER_TEMP}/affected.json"
+          echo "AFFECTED=${RUNNER_TEMP}/affected.json" >>"${GITHUB_ENV}"
+
       - name: Test pkg and api
         if: matrix.shard == 'api'
         working-directory: loop-runtime
         run: |
           set -euo pipefail
-          go test -count=1 ./pkg/... ./api/...
+          mapfile -t pkgs < <(python3 .github/scripts/affected_packages.py select "${AFFECTED:-}" ./pkg/... ./api/...)
+          if [ "${#pkgs[@]}" -eq 0 ]; then
+            echo "::notice::the change can break no package of pkg or api"
+            exit 0
+          fi
+          go test -count=1 "${pkgs[@]}"
 
       # The API's RBAC on the core cluster (#1374): charts/loop-runtime-api rendered with the
       # bootstrap values and applied to an envtest API server, and the API's own Kubernetes
@@ -294,6 +369,10 @@ jobs:
         run: |
           set -euo pipefail
           go vet -tags envtest ./api/internal/k8s/apirbac/
+          if [ -z "$(python3 .github/scripts/affected_packages.py select "${AFFECTED:-}" ./api/internal/k8s/apirbac/)" ]; then
+            echo "::notice::the change can break nothing in ./api/internal/k8s/apirbac/"
+            exit 0
+          fi
           go test -tags envtest -count=1 -v ./api/internal/k8s/apirbac/
 
       # The submitter against the full Workflow CRD the build cluster runs (#1368).
@@ -303,6 +382,10 @@ jobs:
         run: |
           set -euo pipefail
           go vet -tags envtest ./api/internal/builds/argo/
+          if [ -z "$(python3 .github/scripts/affected_packages.py select "${AFFECTED:-}" ./api/internal/builds/argo/)" ]; then
+            echo "::notice::the change can break nothing in ./api/internal/builds/argo/"
+            exit 0
+          fi
           go test -tags envtest -count=1 -run '^TestWorkflowSubmitter_' ./api/internal/builds/argo/
 
       # The Tenant CR's cell through signup, an admin pin and a project create, on the
@@ -314,6 +397,10 @@ jobs:
         run: |
           set -euo pipefail
           go vet -tags envtest ./api/internal/k8s/tenancy/
+          if [ -z "$(python3 .github/scripts/affected_packages.py select "${AFFECTED:-}" ./api/internal/k8s/tenancy/)" ]; then
+            echo "::notice::the change can break nothing in ./api/internal/k8s/tenancy/"
+            exit 0
+          fi
           go test -tags envtest -count=1 -run '^TestTenantCellOnAnAPIServer$' -v ./api/internal/k8s/tenancy/
 
       - name: Test cmd/loop-runtime-ops except the secret scan
@@ -328,9 +415,13 @@ jobs:
           fi
           go test -count=1 "${pkgs[@]}"
 
+      # SECRET_SCAN_SINCE: the base whose later commits a pull request or a merge group scans;
+      # empty on a push, where TestRealTreeIsAdjudicated requires the whole history.
       - name: Secret scan of the real tree
         if: matrix.shard == 'secrets'
         working-directory: loop-runtime/cmd/loop-runtime-ops
+        env:
+          SECRET_SCAN_SINCE: ${{ steps.history.outputs.since }}
         run: |
           set -euo pipefail
           go test -count=1 ./internal/quality/trufflehogscan/
@@ -476,9 +567,7 @@ jobs:
   # than the whole pull request budget.
   race:
     if: >-
-      (github.event_name != 'pull_request' || github.base_ref == 'main') &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+      github.event.pull_request.draft != true && ((github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -528,16 +617,12 @@ jobs:
   # tenant's rows). Here the whole migration chain is applied to a real database and
   # LOOP_RUNTIME_RLS_AUDIT_REQUIRE=1 turns "cannot connect" into a failure.
   #
-  # Full tier always. Pull request tier only when the code it exercises changed.
+  # Full tier only.
   # ---------------------------------------------------------------------------
   tenant-isolation:
-    needs: [changes]
+    needs: prior-verdict
     if: >-
-      !cancelled() &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository) &&
-      (github.event_name != 'pull_request' || github.base_ref == 'main' ||
-       needs.changes.outputs.integration == 'true')
+      github.event.pull_request.draft != true && (!cancelled() && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.base_ref == 'main'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -721,6 +806,7 @@ jobs:
   # ---------------------------------------------------------------------------
   public-checks:
     name: Public checks (no secrets — runs on a fork)
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -734,10 +820,19 @@ jobs:
           GIT_HTTP_LOW_SPEED_LIMIT: "1000"
           GIT_HTTP_LOW_SPEED_TIME: "60"
         with:
-          # `quality:diff` compares against a base; with no history there is no diff.
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
           path: loop-runtime
+
+      # The ops suite reads the history of HEAD (cited commits, a refusal on a shallow
+      # clone), and the diff-scoped gates the base branch; nothing of the other branches
+      # (.github/actions/commit-history).
+      - uses: ./loop-runtime/.github/actions/commit-history
+        timeout-minutes: 5
+        with:
+          path: loop-runtime
+          blobs: false
+          base-branch: ${{ github.base_ref || 'develop' }}
 
       # A scope of its own: no other job builds and vets these modules with GOWORK=off.
       - id: go
@@ -832,8 +927,8 @@ jobs:
           BASE_REF: origin/${{ github.base_ref || 'develop' }}
         run: |
           set -euo pipefail
-          # The checkout took full history, so the base is already here. A second fetch
-          # would need credentials this job does not keep.
+          # commit-history fetched the base, after the checkout. A second fetch here would
+          # need credentials this job does not keep.
           if ! git rev-parse --verify --quiet "${BASE_REF}^{commit}" >/dev/null; then
             echo "::error::base ${BASE_REF} (branch ${BASE_BRANCH}) is not in the checkout; the diff-scoped gates need it"
             exit 1
@@ -894,6 +989,7 @@ jobs:
   # same, and heavy-job-image.yml fails when they drift apart. No secret: it runs on a fork.
   envtest-cache:
     name: envtest archive
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -958,7 +1054,9 @@ jobs:
 
   operator-admission:
     name: Operator admission (envtest, ${{ matrix.shard }})
-    needs: [envtest-cache]
+    needs: [envtest-cache, prior-verdict]
+    if: >-
+      github.event.pull_request.draft != true && (!cancelled() && needs.envtest-cache.result == 'success' && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || github.base_ref == 'main'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1117,6 +1215,86 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: echo "${SHARD}=passed" >>"${GITHUB_OUTPUT}"
 
+  # The operators module's tests of the packages a pull request into develop can break
+  # (.github/scripts/affected_packages.py), with envtest. The mutation suites
+  # (TestMutationsAreCaught) and the whole module run in operator-admission, on the full tier.
+  # Needs the module workspace for the dependency graph, so a fork skips it like go.
+  operators:
+    name: operators (affected packages)
+    needs: [envtest-cache]
+    if: >-
+      github.event.pull_request.draft != true && (github.event_name == 'pull_request' && github.base_ref == 'develop' && github.event.pull_request.head.repo.full_name == github.repository && needs.envtest-cache.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      GOPRIVATE: github.com/getloopscale/contracts
+      ENVTEST_K8S_VERSION: ${{ needs.envtest-cache.outputs.version }}
+      ENVTEST_ARCHIVE_SHA512: ${{ needs.envtest-cache.outputs.sha512 }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        # A stalled clone fails here, not at the job timeout (#1603).
+        timeout-minutes: 5
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
+        with:
+          # The merge and the base it is tested against.
+          fetch-depth: 2
+          persist-credentials: false
+          path: loop-runtime
+
+      # Restore only: the build shard owns this scope.
+      - uses: ./loop-runtime/.github/actions/private-go-workspace
+        with:
+          ssh-key: ${{ secrets.GOMOD_SSH_KEY }}
+          cache-scope: build
+
+      - name: helm (from infra/tools/tools.lock, SHA-256 verified)
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          lock="${RUNNER_TEMP}/helm.lock"
+          grep -P '^helm\t' infra/tools/tools.lock >"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+          "${RUNNER_TEMP}/tools/helm" version --short
+
+      - name: envtest archive (from the envtest-cache job)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (SHA-pin)
+        with:
+          name: envtest-archive
+          path: ${{ runner.temp }}/envtest-archive
+
+      - name: envtest binaries
+        env:
+          ENVTEST_DOWNLOAD: never
+        run: |
+          set -euo pipefail
+          bash loop-runtime/infra/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" "${RUNNER_TEMP}/envtest-archive/envtest.tar.gz" "${RUNNER_TEMP}/envtest"
+          echo "KUBEBUILDER_ASSETS=${RUNNER_TEMP}/envtest" >>"${GITHUB_ENV}"
+
+      - name: Packages the pull request can break
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/affected_packages.py compute "$(git rev-parse HEAD^1)" >"${RUNNER_TEMP}/affected.json"
+          python3 .github/scripts/affected_packages.py select "${RUNNER_TEMP}/affected.json" ./operators/... >"${RUNNER_TEMP}/operators.txt"
+
+      - name: Test the affected packages of operators
+        working-directory: loop-runtime/operators
+        env:
+          GOWORK: "off"
+        run: |
+          set -euo pipefail
+          mapfile -t pkgs <"${RUNNER_TEMP}/operators.txt"
+          if [ "${#pkgs[@]}" -eq 0 ]; then
+            echo "::notice::the change can break no package of operators"
+            exit 0
+          fi
+          go test -count=1 -skip '^TestMutationsAreCaught$' "${pkgs[@]}"
+
   # The k6 load test scripts: a type check against the k6 0.52 API (@types/k6) and a lint,
   # so a script that calls a function the library no longer exports, or reads a field
   # that is not there, fails here instead of in a run against staging (#527). No load
@@ -1128,7 +1306,8 @@ jobs:
   # The change checked is the merge commit against its first parent, the base it was merged on.
   changelog-fragments:
     name: Changelog fragments
-    if: github.event_name == 'pull_request' && github.base_ref == 'develop'
+    if: >-
+      github.event.pull_request.draft != true && (github.event_name == 'pull_request' && github.base_ref == 'develop')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1148,6 +1327,9 @@ jobs:
 
   k6-scripts:
     name: k6 scripts (type check and lint)
+    needs: prior-verdict
+    if: >-
+      github.event.pull_request.draft != true && (!cancelled() && needs.prior-verdict.outputs.tree != 'reused')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -1172,8 +1354,9 @@ jobs:
   # Go tests compile source-unpack with the whole module at hand; only this
   # build proves the image's offline stage still has every package it needs.
   clone-runner-image:
-    needs: changes
-    if: always() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.clone_runner == 'true'))
+    needs: prior-verdict
+    if: >-
+      github.event.pull_request.draft != true && (always() && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || github.base_ref == 'main'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1202,11 +1385,9 @@ jobs:
   # operator starts and answers --help. A fork pull request receives no secret
   # for the private module and skips it.
   source-images:
-    needs: changes
+    needs: prior-verdict
     if: >-
-      always() && (github.event_name != 'pull_request' ||
-      (github.event.pull_request.head.repo.full_name == github.repository &&
-      needs.changes.result == 'success' && needs.changes.outputs.source_images == 'true'))
+      github.event.pull_request.draft != true && (always() && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.base_ref == 'main'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1327,8 +1508,9 @@ jobs:
   # needs more memory and time than a hosted runner has; it runs by hand on a
   # dedicated host, never here.
   formal-models:
-    needs: changes
-    if: always() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.formal == 'true'))
+    needs: [changes, prior-verdict]
+    if: >-
+      github.event.pull_request.draft != true && (always() && ((github.event_name != 'pull_request' && needs.prior-verdict.outputs.formal != 'reused') || (github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.formal == 'true')))
     permissions:
       contents: read
     uses: ./.github/workflows/formal.yml
@@ -1338,8 +1520,9 @@ jobs:
   # request that changes the operator or the cell it is tested in, and on every push. They
   # need no secret.
   operator-kind:
-    needs: changes
-    if: always() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.operator_kind == 'true'))
+    needs: [changes, prior-verdict]
+    if: >-
+      github.event.pull_request.draft != true && (always() && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.operator_kind == 'true')))
     permissions:
       contents: read
     uses: ./.github/workflows/operator-apply-kind.yml
@@ -1350,9 +1533,9 @@ jobs:
   # on a fork pull request for the reason go is: the module workspace needs the deploy key.
   matrix-issues:
     name: failure matrix issues are open
+    needs: prior-verdict
     if: >-
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event.pull_request.draft != true && (!cancelled() && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.base_ref == 'main'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1392,7 +1575,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, changelog-fragments, envtest-cache, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission, operator-kind, clone-runner-image, source-images, matrix-issues]
+    needs: [changes, prior-verdict, changelog-fragments, envtest-cache, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission, operators, operator-kind, clone-runner-image, source-images, matrix-issues]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1402,10 +1585,16 @@ jobs:
           FULL_TIER: ${{ github.event_name != 'pull_request' || github.base_ref == 'main' }}
           IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           IS_PR: ${{ github.event_name == 'pull_request' }}
+          IS_DRAFT: ${{ github.event.pull_request.draft == true }}
+          EVENT: ${{ github.event_name }}
           CHANGES: ${{ needs.changes.result }}
+          PRIOR_VERDICT: ${{ needs.prior-verdict.result }}
+          TREE_REUSED: ${{ needs.prior-verdict.outputs.tree }}
+          FORMAL_REUSED: ${{ needs.prior-verdict.outputs.formal }}
+          PRIOR_REFERENCE: ${{ needs.prior-verdict.outputs.reference }}
+          PRIOR_REFERENCE_RUN: ${{ needs.prior-verdict.outputs.reference_run }}
           CHANGELOG_FRAGMENTS: ${{ needs.changelog-fragments.result }}
           CHANGELOG_FRAGMENTS_REQUIRED: ${{ github.event_name == 'pull_request' && github.base_ref == 'develop' }}
-          INTEGRATION_CHANGED: ${{ needs.changes.outputs.integration }}
           GO: ${{ needs.go.result }}
           MATRIX_ISSUES: ${{ needs.matrix-issues.result }}
           RACE: ${{ needs.race.result }}
@@ -1413,11 +1602,8 @@ jobs:
           PUBLIC: ${{ needs.public-checks.result }}
           K6_SCRIPTS: ${{ needs.k6-scripts.result }}
           FORMAL: ${{ needs.formal-models.result }}
-          FORMAL_CHANGED: ${{ needs.changes.outputs.formal }}
           CLONE_RUNNER: ${{ needs.clone-runner-image.result }}
-          CLONE_RUNNER_CHANGED: ${{ needs.changes.outputs.clone_runner }}
           SOURCE_IMAGES: ${{ needs.source-images.result }}
-          SOURCE_IMAGES_CHANGED: ${{ needs.changes.outputs.source_images }}
           ENVTEST_CACHE: ${{ needs.envtest-cache.result }}
           OPERATOR_ADMISSION: ${{ needs.operator-admission.result }}
           OPERATOR_ADMISSION_ADMISSION: ${{ needs.operator-admission.outputs.admission }}
@@ -1438,6 +1624,8 @@ jobs:
           OPERATOR_ADMISSION_CONTROLLERS_TENANT: ${{ needs.operator-admission.outputs.controllers-tenant }}
           OPERATOR_ADMISSION_CONTROLLERS_ROUTES: ${{ needs.operator-admission.outputs.controllers-routes }}
           OPERATOR_KIND: ${{ needs.operator-kind.result }}
+          OPERATORS: ${{ needs.operators.result }}
+          FORMAL_CHANGED: ${{ needs.changes.outputs.formal }}
           OPERATOR_KIND_CHANGED: ${{ needs.changes.outputs.operator_kind }}
           PINS_CHANGED: ${{ needs.changes.outputs.preprod_pins }}
           PREPROD_PINS: ${{ needs.preprod-pins.result }}
@@ -1446,73 +1634,118 @@ jobs:
           fail=0
           bad() { echo "::error::$*"; fail=1; }
 
+          # A draft runs nothing, so nothing here is verified.
+          if [ "$IS_DRAFT" = true ]; then
+            echo "::error::a draft pull request is not checked: mark it ready for review to run CI"
+            exit 1
+          fi
+
+          # prior-verdict runs on every full-tier event but a dispatch, and never on a pull
+          # request. A group it reports "reused" was verified on $PRIOR_REFERENCE, and each job of
+          # that group must then be skipped; any other answer must be "run".
+          if [ "$IS_PR" = true ] || [ "$EVENT" = workflow_dispatch ]; then
+            [ "$PRIOR_VERDICT" = skipped ] || bad "prior-verdict is $PRIOR_VERDICT where it must not run"
+            [ -z "$TREE_REUSED$FORMAL_REUSED" ] || bad "prior-verdict reported a reuse where it must not run"
+            TREE_REUSED=run FORMAL_REUSED=run
+          else
+            [ "$PRIOR_VERDICT" = success ] || bad "prior-verdict is $PRIOR_VERDICT"
+          fi
+          for answer in "tree=$TREE_REUSED" "formal=$FORMAL_REUSED"; do
+            case "${answer#*=}" in
+              reused|run) ;;
+              *) bad "prior-verdict answered '${answer#*=}' for ${answer%%=*}, want reused or run"; TREE_REUSED=run FORMAL_REUSED=run ;;
+            esac
+          done
+          if [ "$TREE_REUSED" = reused ] && [ "$FORMAL_REUSED" != reused ]; then
+            bad "prior-verdict reuses the tree but not the formal models, which it contains"
+          fi
+          if [ "$TREE_REUSED" = reused ] || [ "$FORMAL_REUSED" = reused ]; then
+            [ -n "$PRIOR_REFERENCE" ] && [ -n "$PRIOR_REFERENCE_RUN" ] || bad "prior-verdict reuses a result without naming the commit and the run that verified it"
+            echo "::notice::reused from $PRIOR_REFERENCE_RUN (commit $PRIOR_REFERENCE): tree $TREE_REUSED, formal models $FORMAL_REUSED"
+          fi
+          # A job of a reused group: skipped, or the result is not the one that was verified.
+          reused_skip() { [ "$2" = skipped ] || bad "$1 is $2 where prior-verdict reused its result"; }
+
           # envtest-cache needs no secret either. When it fails, every envtest shard is skipped:
           # name the cause first.
           [ "$ENVTEST_CACHE" = success ] || bad "envtest-cache is $ENVTEST_CACHE: the envtest archive could not be downloaded or checked, see its log"
           # public-checks depends on no secret, so it may never skip.
           [ "$PUBLIC" = success ] || bad "public-checks is $PUBLIC"
           # k6-scripts depends on no secret either.
-          [ "$K6_SCRIPTS" = success ] || bad "k6-scripts is $K6_SCRIPTS"
+          if [ "$TREE_REUSED" = reused ]; then
+            reused_skip k6-scripts "$K6_SCRIPTS"
+          else
+            [ "$K6_SCRIPTS" = success ] || bad "k6-scripts is $K6_SCRIPTS"
+          fi
+          # The jobs of the full tier only. On a pull request into develop they are skipped: the
+          # merge queue runs them on the commit that lands. On the full tier each passes, unless
+          # prior-verdict reused its result, or a fork pull request into main gave it no secret
+          # ("fork-ok").
+          full_tier_job() {
+            local name=$1 result=$2 reused=$3 fork_ok=${4:-}
+            if [ "$FULL_TIER" != true ]; then
+              [ "$result" = skipped ] || bad "$name is $result on a pull request into develop, where only the merge queue runs it"
+            elif [ "$reused" = reused ]; then
+              reused_skip "$name" "$result"
+            elif [ "$result" = skipped ] && [ "$fork_ok" = fork-ok ] && [ "$IS_FORK" = true ]; then
+              echo "::notice::$name skipped: a fork pull request receives no secret for the private module"
+            else
+              [ "$result" = success ] || bad "$name is $result"
+            fi
+          }
+          full_tier_job clone-runner-image "$CLONE_RUNNER" "$TREE_REUSED"
+          full_tier_job source-images "$SOURCE_IMAGES" "$TREE_REUSED" fork-ok
+          full_tier_job tenant-isolation "$TENANT" "$TREE_REUSED" fork-ok
+          full_tier_job matrix-issues "$MATRIX_ISSUES" "$TREE_REUSED" fork-ok
+          full_tier_job race "$RACE" run fork-ok
+          full_tier_job operator-admission "$OPERATOR_ADMISSION" "$TREE_REUSED"
+          # Each shard reports itself: the result of a matrix job aggregates its shards, and a shard
+          # that never ran must not pass for one that did.
+          if [ "$FULL_TIER" = true ] && [ "$TREE_REUSED" != reused ]; then
+            for shard in "admission=$OPERATOR_ADMISSION_ADMISSION" "deliveryadmission-0=$OPERATOR_ADMISSION_DELIVERYADMISSION_0" \
+              "deliveryadmission-1=$OPERATOR_ADMISSION_DELIVERYADMISSION_1" "deliveryadmission-2=$OPERATOR_ADMISSION_DELIVERYADMISSION_2" \
+              "barrier-0=$OPERATOR_ADMISSION_BARRIER_0" \
+              "barrier-1=$OPERATOR_ADMISSION_BARRIER_1" "barrier-2=$OPERATOR_ADMISSION_BARRIER_2" \
+              "barrier-3=$OPERATOR_ADMISSION_BARRIER_3" "workloads=$OPERATOR_ADMISSION_WORKLOADS" \
+              "workloads-apply=$OPERATOR_ADMISSION_WORKLOADS_APPLY" "releaseapply-0=$OPERATOR_ADMISSION_RELEASEAPPLY_0" \
+              "releaseapply-1=$OPERATOR_ADMISSION_RELEASEAPPLY_1" "releaseapply-2=$OPERATOR_ADMISSION_RELEASEAPPLY_2" \
+              "releaseapply-3=$OPERATOR_ADMISSION_RELEASEAPPLY_3" "controllers-units=$OPERATOR_ADMISSION_CONTROLLERS_UNITS" \
+              "controllers-tenant=$OPERATOR_ADMISSION_CONTROLLERS_TENANT" "controllers-routes=$OPERATOR_ADMISSION_CONTROLLERS_ROUTES"; do
+              [ "${shard#*=}" = passed ] || bad "the ${shard%%=*} shard of operator-admission did not report a pass"
+            done
+          fi
           # The delivery protocol models: required where a pull request changes them,
           # skipped where it does not, required on a push. They need no secret.
           if [ "$IS_PR" = true ] && [ "$FORMAL_CHANGED" = true ]; then
             [ "$FORMAL" = success ] || bad "formal-models is $FORMAL on a pull request that changes the models"
           elif [ "$IS_PR" = true ]; then
             [ "$FORMAL" = skipped ] || bad "formal-models is $FORMAL where the models did not change"
+          elif [ "$FORMAL_REUSED" = reused ]; then
+            reused_skip formal-models "$FORMAL"
           else
             [ "$FORMAL" = success ] || bad "formal-models is $FORMAL"
           fi
-          # The clone-runner image: required where a pull request changes what it is
-          # built from, skipped where it does not, required on a push.
-          if [ "$IS_PR" = true ] && [ "$CLONE_RUNNER_CHANGED" = true ]; then
-            [ "$CLONE_RUNNER" = success ] || bad "clone-runner-image is $CLONE_RUNNER on a pull request that changes the image"
-          elif [ "$IS_PR" = true ]; then
-            [ "$CLONE_RUNNER" = skipped ] || bad "clone-runner-image is $CLONE_RUNNER where the image did not change"
-          else
-            [ "$CLONE_RUNNER" = success ] || bad "clone-runner-image is $CLONE_RUNNER"
-          fi
-          # The final images of the API, the controller and the tenant operator:
-          # required where a pull request changes their code, skipped where it does
-          # not or on a fork (no secret for the private module), required on a push.
-          if [ "$IS_PR" = true ] && [ "$SOURCE_IMAGES_CHANGED" = true ]; then
-            if [ "$SOURCE_IMAGES" = skipped ] && [ "$IS_FORK" = true ]; then
-              echo "::notice::source-images skipped: a fork pull request receives no secret for the private module"
-            else
-              [ "$SOURCE_IMAGES" = success ] || bad "source-images is $SOURCE_IMAGES on a pull request that changes the images"
-            fi
-          elif [ "$IS_PR" = true ]; then
-            [ "$SOURCE_IMAGES" = skipped ] || bad "source-images is $SOURCE_IMAGES where the images did not change"
-          else
-            [ "$SOURCE_IMAGES" = success ] || bad "source-images is $SOURCE_IMAGES"
-          fi
-          # Nor does operator-admission.
-          [ "$OPERATOR_ADMISSION" = success ] || bad "operator-admission is $OPERATOR_ADMISSION"
-          [ "$OPERATOR_ADMISSION_ADMISSION" = passed ] || bad "the admission shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_DELIVERYADMISSION_0" = passed ] || bad "the deliveryadmission-0 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_DELIVERYADMISSION_1" = passed ] || bad "the deliveryadmission-1 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_DELIVERYADMISSION_2" = passed ] || bad "the deliveryadmission-2 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_BARRIER_0" = passed ] || bad "the barrier-0 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_BARRIER_1" = passed ] || bad "the barrier-1 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_BARRIER_2" = passed ] || bad "the barrier-2 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_BARRIER_3" = passed ] || bad "the barrier-3 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_WORKLOADS" = passed ] || bad "the workloads shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_WORKLOADS_APPLY" = passed ] || bad "the workloads-apply shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_RELEASEAPPLY_0" = passed ] || bad "the releaseapply-0 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_RELEASEAPPLY_1" = passed ] || bad "the releaseapply-1 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_RELEASEAPPLY_2" = passed ] || bad "the releaseapply-2 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_RELEASEAPPLY_3" = passed ] || bad "the releaseapply-3 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_CONTROLLERS_UNITS" = passed ] || bad "the controllers-units shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_CONTROLLERS_TENANT" = passed ] || bad "the controllers-tenant shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_CONTROLLERS_ROUTES" = passed ] || bad "the controllers-routes shard of operator-admission did not report a pass"
           # The operator guards in kind: required where a pull request changes what they
           # cover, skipped where it does not, required on a push. They need no secret.
           # Only an explicit "false" from the classification lets it skip.
-          if [ "$IS_PR" = true ] && [ "$OPERATOR_KIND_CHANGED" != false ]; then
+          if [ "$TREE_REUSED" = reused ]; then
+            reused_skip operator-kind "$OPERATOR_KIND"
+          elif [ "$IS_PR" = true ] && [ "$OPERATOR_KIND_CHANGED" != false ]; then
             [ "$OPERATOR_KIND" = success ] || bad "operator-kind is $OPERATOR_KIND on a pull request that changes what it covers, or was not classified"
           elif [ "$IS_PR" = true ]; then
             [ "$OPERATOR_KIND" = skipped ] || bad "operator-kind is $OPERATOR_KIND where nothing it covers changed"
           else
             [ "$OPERATOR_KIND" = success ] || bad "operator-kind is $OPERATOR_KIND"
+          fi
+
+          # The affected operators packages: on a pull request into develop only, where
+          # operator-admission does not run. A fork has no workspace for the dependency graph.
+          if [ "$FULL_TIER" = true ]; then
+            [ "$OPERATORS" = skipped ] || bad "operators is $OPERATORS on the full tier, where operator-admission runs the module"
+          elif [ "$OPERATORS" = skipped ] && [ "$IS_FORK" = true ]; then
+            echo "::notice::operators skipped: a fork pull request receives no secret for the private module"
+          else
+            [ "$OPERATORS" = success ] || bad "operators is $OPERATORS"
           fi
 
           if [ "$IS_PR" = true ]; then
@@ -1538,36 +1771,6 @@ jobs:
               echo "::notice::go skipped: a fork pull request receives no secret for the private module"
             else
               bad "go is $GO"
-            fi
-          fi
-
-          if [ "$MATRIX_ISSUES" != success ]; then
-            if [ "$MATRIX_ISSUES" = skipped ] && [ "$IS_FORK" = true ]; then
-              echo "::notice::matrix-issues skipped: a fork pull request receives no secret for the private module"
-            else
-              bad "matrix-issues is $MATRIX_ISSUES"
-            fi
-          fi
-
-          if [ "$FULL_TIER" = true ]; then
-            if [ "$RACE" != success ]; then
-              if [ "$RACE" = skipped ] && [ "$IS_FORK" = true ]; then
-                echo "::notice::race skipped: a fork pull request receives no secret for the private module"
-              else
-                bad "race is $RACE"
-              fi
-            fi
-          elif [ "$RACE" != skipped ]; then
-            bad "race is $RACE on the pull request tier, where it must not run"
-          fi
-
-          if [ "$TENANT" != success ]; then
-            if [ "$TENANT" = skipped ] && [ "$IS_FORK" = true ]; then
-              echo "::notice::tenant-isolation skipped: a fork pull request receives no secret for the private module"
-            elif [ "$TENANT" = skipped ] && [ "$FULL_TIER" = false ] && [ "$CHANGES" = success ] && [ "$INTEGRATION_CHANGED" != true ]; then
-              echo "::notice::tenant-isolation skipped: this pull request changes nothing it exercises; develop runs it after the merge"
-            else
-              bad "tenant-isolation is $TENANT"
             fi
           fi
 

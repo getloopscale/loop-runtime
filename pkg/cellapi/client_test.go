@@ -47,6 +47,8 @@ func newPKI(t *testing.T, cellID string) *pki {
 
 // recorded is one request the gateway double received.
 type recorded struct {
+	// encodings are the values of the request's SnapshotEncodingsHeader.
+	encodings                  []string
 	path, contentType, cellURI string
 	body                       []byte
 }
@@ -66,7 +68,7 @@ func (p *pki) startGateway(t *testing.T, mutate func(*tls.Config)) *gateway {
 	g := &gateway{answers: map[string]func(http.ResponseWriter){}, serverCA: p.serverCA}
 	g.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		rec := recorded{path: r.URL.Path, contentType: r.Header.Get("Content-Type"), body: body}
+		rec := recorded{path: r.URL.Path, contentType: r.Header.Get("Content-Type"), encodings: r.Header.Values(cellapi.SnapshotEncodingsHeader), body: body}
 		if len(r.TLS.PeerCertificates) > 0 && len(r.TLS.PeerCertificates[0].URIs) > 0 {
 			rec.cellURI = r.TLS.PeerCertificates[0].URIs[0].String()
 		}
@@ -346,15 +348,17 @@ func TestNewClientRefusesAConfigurationItCannotUse(t *testing.T) {
 		t.Fatalf("NewClient(%+v) = %v", ok, err)
 	}
 	for name, mutate := range map[string]func(*cellapi.ClientConfig){
-		"plain http":       func(c *cellapi.ClientConfig) { c.BaseURL = "http://gateway.test" },
-		"no host":          func(c *cellapi.ClientConfig) { c.BaseURL = "https://" },
-		"a path":           func(c *cellapi.ClientConfig) { c.BaseURL = "https://gateway.test/prefix" },
-		"a query":          func(c *cellapi.ClientConfig) { c.BaseURL = "https://gateway.test?x=1" },
-		"a user":           func(c *cellapi.ClientConfig) { c.BaseURL = "https://u@gateway.test" },
-		"no transport":     func(c *cellapi.ClientConfig) { c.Transport = nil },
-		"no timeout":       func(c *cellapi.ClientConfig) { c.Timeout = 0 },
-		"a small claim":    func(c *cellapi.ClientConfig) { c.MaxClaimBytes = 1 },
-		"not a URL at all": func(c *cellapi.ClientConfig) { c.BaseURL = "https://gateway.test:port" },
+		"plain http":                   func(c *cellapi.ClientConfig) { c.BaseURL = "http://gateway.test" },
+		"no host":                      func(c *cellapi.ClientConfig) { c.BaseURL = "https://" },
+		"a path":                       func(c *cellapi.ClientConfig) { c.BaseURL = "https://gateway.test/prefix" },
+		"a query":                      func(c *cellapi.ClientConfig) { c.BaseURL = "https://gateway.test?x=1" },
+		"a user":                       func(c *cellapi.ClientConfig) { c.BaseURL = "https://u@gateway.test" },
+		"no transport":                 func(c *cellapi.ClientConfig) { c.Transport = nil },
+		"no timeout":                   func(c *cellapi.ClientConfig) { c.Timeout = 0 },
+		"a small claim":                func(c *cellapi.ClientConfig) { c.MaxClaimBytes = 1 },
+		"not a URL at all":             func(c *cellapi.ClientConfig) { c.BaseURL = "https://gateway.test:port" },
+		"an encoding it does not know": func(c *cellapi.ClientConfig) { c.SnapshotEncodings = []string{"br"} },
+		"the identity as an encoding":  func(c *cellapi.ClientConfig) { c.SnapshotEncodings = []string{cellapi.SnapshotEncodingIdentity} },
 	} {
 		cfg := ok
 		mutate(&cfg)
@@ -471,5 +475,28 @@ func TestMaxStatusBytesHoldTheLargestStatus(t *testing.T) {
 	}
 	if len(g.requests()) != before {
 		t.Fatal("an oversized status was sent")
+	}
+}
+
+// A claim names the encodings the client reads besides the identity in its header, and a
+// client that reads none sends no header, as one of an earlier release.
+func TestClientNamesTheSnapshotEncodingsItReads(t *testing.T) {
+	p := newPKI(t, "cell-0")
+	g := p.startGateway(t, nil)
+	g.answer("/v1/cell/commands/claim", http.StatusOK, `{"commands":[]}`)
+	plain := p.client(t, g, 1<<20)
+	gz, err := cellapi.NewClient(cellapi.ClientConfig{BaseURL: g.srv.URL, Transport: p.creds, Timeout: 10 * time.Second,
+		MaxClaimBytes: 1 << 20, SnapshotEncodings: []string{cellapi.SnapshotEncodingGzip}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []*cellapi.Client{plain, gz} {
+		if _, err := c.Claim(context.Background(), 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := g.requests()
+	if len(got) != 2 || len(got[0].encodings) != 0 || len(got[1].encodings) != 1 || got[1].encodings[0] != cellapi.SnapshotEncodingGzip {
+		t.Fatalf("claims sent encodings %v and %v, want none and gzip", got[0].encodings, got[1].encodings)
 	}
 }

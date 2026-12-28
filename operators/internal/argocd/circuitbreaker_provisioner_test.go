@@ -22,6 +22,7 @@ func (f failingProvisioner) EnsureApplication(context.Context, ApplicationSpec) 
 func (f failingProvisioner) DeleteApplications(context.Context, string) error         { return f.err }
 func (f failingProvisioner) DeleteAppProject(context.Context, string) error           { return f.err }
 func (f failingProvisioner) DeleteApplication(context.Context, string) error          { return f.err }
+func (f failingProvisioner) OrphanApplication(context.Context, string) error          { return f.err }
 func (f failingProvisioner) ListApplicationNames(context.Context, string) ([]string, error) {
 	return nil, f.err
 }

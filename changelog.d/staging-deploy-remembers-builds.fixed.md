@@ -1,0 +1,1 @@
+The staging deploy remembers the image builds it found even when the deploy fails, and takes a git pin newer than the running build, so loop-edge runs `develop-9000579` with the edge resolver instead of a build from before it (#1823)

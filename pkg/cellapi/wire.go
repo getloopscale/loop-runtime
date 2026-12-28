@@ -124,9 +124,12 @@ type Command struct {
 	Kind           string    `json:"kind"`
 	OperationID    string    `json:"operation_id"`
 	OperationKind  string    `json:"operation_kind"`
-	// SnapshotDigest is the hex SHA-256 of Snapshot.
+	// SnapshotDigest is the hex SHA-256 of the snapshot's canonical bytes, Snapshot decoded.
 	SnapshotDigest string `json:"snapshot_digest"`
 	Snapshot       []byte `json:"snapshot"`
+	// SnapshotEncoding is Snapshot's encoding: the identity, which an agent of an earlier
+	// release reads as the only one, or one the claim's SnapshotEncodingsHeader named.
+	SnapshotEncoding string `json:"snapshot_encoding,omitempty"`
 }
 
 // ClaimResponse is the commands one claim hands the cell.

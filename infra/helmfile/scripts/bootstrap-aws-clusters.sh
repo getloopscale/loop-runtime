@@ -184,6 +184,17 @@ scoped_kubeconfig() {
   printf '%s' "$WORK/$cluster.scoped.yaml"
 }
 
+# A kubeconfig of the registry writer of <cell>, a cell that delivers by operator: a bound
+# token of 24 hours (lib/registry-writer-kubeconfig.sh), which the tenant operator renews,
+# at the server and CA of the cell's scoped kubeconfig <scoped>. Every run issues a new
+# token, so each deploy and rebuild starts its life again.
+registry_writer_kubeconfig() {
+  local cell="$1" scoped="$2" admin
+  admin="$(context_kubeconfig "$cell")"
+  "$SCRIPT_DIR/lib/registry-writer-kubeconfig.sh" "$cell" "$admin" "$scoped" "$WORK/$cell.registry-writer.yaml" >/dev/null
+  printf '%s' "$WORK/$cell.registry-writer.yaml"
+}
+
 loop_runtime_ops() {
   local bin="$WORK/loop-runtime-ops"
   if [[ ! -x "$bin" ]]; then
@@ -215,15 +226,21 @@ post_core() {
     --dry-run=client -o yaml | core apply -f - >/dev/null
   KUBECTL_CONTEXT="$CORE_CONTEXT" ARGOCD_SHARD=0 "$SCRIPT_DIR/lib/argocd-register.sh" build "$build_kc"
 
-  local cell cell_kc
+  local cell cell_kc delivery writer_kc
   for cell in $CELL_CONTEXTS; do
     cell_kc="$(scoped_kubeconfig "$cell" "$cell")"
     log "scoped kubeconfig for $cell"
+    delivery="$(cell_delivery "$cell")"
+    writer_kc=""
+    if [[ "$delivery" == Operator ]]; then
+      writer_kc="$(registry_writer_kubeconfig "$cell" "$cell_kc")"
+      log "registry writer kubeconfig for $cell"
+    fi
     # The CR loop-runtime-api's DynamicRouter discovers the cell from; the platform operator
     # probes it and sets status.connected. The scoped kubeconfig carries the cluster CA.
     KUBECTL_CONTEXT="$CORE_CONTEXT" LOOP_RUNTIME_NS="$NS" INGRESS_DOMAIN="${LOOP_RUNTIME_INGRESS_DOMAIN:-}" \
-      MANAGED_BY=bootstrap-aws-clusters TLS_INSECURE=false ARGOCD_SHARD=$((index % replicas)) DELIVERY="$(cell_delivery "$cell")" \
-      bash "$SCRIPT_DIR/lib/clustercredential-create.sh" "$cell" "$cell" "$cell_kc"
+      MANAGED_BY=bootstrap-aws-clusters TLS_INSECURE=false ARGOCD_SHARD=$((index % replicas)) DELIVERY="$delivery" \
+      REGISTRY_WRITER_KUBECONFIG="$writer_kc" bash "$SCRIPT_DIR/lib/clustercredential-create.sh" "$cell" "$cell" "$cell_kc"
     index=$((index + 1))
     # The clustercredential controller registers the cell in Argo CD from that CR (Secret
     # cluster-<cell>) and keeps it current on rotation. argocd-register.sh would add a second

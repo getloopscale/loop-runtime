@@ -214,7 +214,13 @@ func setupControllers(mgr ctrl.Manager, cfg config) error {
 	}); err != nil {
 		return fmt.Errorf("TenantController: %w", err)
 	}
-	if err := environment.SetupEnvironmentControllerWithFactory(mgr, runtimeFactory); err != nil {
+	// Each cell that delivers by operator is reached as its registry writer, whose token the
+	// factory renews at half its lifetime, on reconcile and on its own schedule.
+	registryWriters := cellrouting.NewCellAwareRegistryWriterFactory(mgr.GetClient(), constants.NamespacePlatformSystem)
+	if err := mgr.Add(registryWriters); err != nil {
+		return fmt.Errorf("registry writer renewal: %w", err)
+	}
+	if err := environment.SetupEnvironmentControllerWithFactory(mgr, runtimeFactory, registryWriters); err != nil {
 		return fmt.Errorf("EnvironmentController: %w", err)
 	}
 	// ADR-0018 C2/C5: the cache cannot see a Tenant outside loop-runtime-system, so an

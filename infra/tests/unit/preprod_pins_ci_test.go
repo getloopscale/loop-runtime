@@ -62,7 +62,7 @@ func runCIGate(t *testing.T, env map[string]string) (string, error) {
 	}
 	step := gate.Steps[0]
 	vars := map[string]string{"FULL_TIER": "false", "IS_FORK": "false", "IS_PR": "true", "CHANGES": "success",
-		"INTEGRATION_CHANGED": "true", "ENVTEST_CACHE": "success", "GO": "success", "RACE": "skipped", "TENANT": "success", "PUBLIC": "success",
+		"ENVTEST_CACHE": "success", "GO": "success", "RACE": "skipped", "TENANT": "success", "PUBLIC": "success",
 		"K6_SCRIPTS": "success", "FORMAL": "skipped", "FORMAL_CHANGED": "false",
 		"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_ADMISSION": "passed", "OPERATOR_ADMISSION_DELIVERYADMISSION_0": "passed",
 		"OPERATOR_ADMISSION_DELIVERYADMISSION_1": "passed", "OPERATOR_ADMISSION_DELIVERYADMISSION_2": "passed", "OPERATOR_ADMISSION_BARRIER_0": "passed",
@@ -70,18 +70,29 @@ func runCIGate(t *testing.T, env map[string]string) (string, error) {
 		"OPERATOR_ADMISSION_WORKLOADS_APPLY": "passed", "OPERATOR_ADMISSION_RELEASEAPPLY_0": "passed",
 		"OPERATOR_ADMISSION_RELEASEAPPLY_1": "passed", "OPERATOR_ADMISSION_RELEASEAPPLY_2": "passed", "OPERATOR_ADMISSION_RELEASEAPPLY_3": "passed", "OPERATOR_ADMISSION_CONTROLLERS_UNITS": "passed",
 		"OPERATOR_ADMISSION_CONTROLLERS_TENANT": "passed", "OPERATOR_ADMISSION_CONTROLLERS_ROUTES": "passed", "MATRIX_ISSUES": "success"}
-	// The clone runner image job is skipped on a pull request that does not change the
-	// image and runs on every push.
-	vars["CLONE_RUNNER_CHANGED"], vars["CLONE_RUNNER"] = "false", "skipped"
-	vars["SOURCE_IMAGES_CHANGED"], vars["SOURCE_IMAGES"] = "false", "skipped"
+	vars["CLONE_RUNNER"], vars["SOURCE_IMAGES"] = "skipped", "skipped"
 	vars["OPERATOR_KIND_CHANGED"], vars["OPERATOR_KIND"] = "false", "skipped"
 	// The changelog check runs on a pull request into develop and nowhere else.
 	vars["CHANGELOG_FRAGMENTS_REQUIRED"], vars["CHANGELOG_FRAGMENTS"] = "true", "success"
+	// prior-verdict runs on a push and a merge group only; on a pull request it is skipped and
+	// reports nothing.
+	vars["PRIOR_VERDICT"] = "skipped"
 	if env["IS_PR"] == "false" {
+		vars["EVENT"], vars["PRIOR_VERDICT"] = "push", "success"
+		vars["TREE_REUSED"], vars["FORMAL_REUSED"] = "run", "run"
 		vars["CHANGELOG_FRAGMENTS_REQUIRED"], vars["CHANGELOG_FRAGMENTS"] = "false", "skipped"
 		vars["CLONE_RUNNER"] = "success"
 		vars["SOURCE_IMAGES"] = "success"
 		vars["OPERATOR_KIND"] = "success"
+	}
+	// The jobs of the full tier only are skipped on a pull request into develop, where the
+	// operators job tests the affected packages instead of operator-admission.
+	if env["FULL_TIER"] == "true" {
+		vars["RACE"], vars["OPERATORS"] = "success", "skipped"
+		vars["CLONE_RUNNER"], vars["SOURCE_IMAGES"] = "success", "success"
+	} else {
+		vars["TENANT"], vars["OPERATOR_ADMISSION"], vars["MATRIX_ISSUES"] = "skipped", "skipped", "skipped"
+		vars["CLONE_RUNNER"], vars["SOURCE_IMAGES"], vars["OPERATORS"] = "skipped", "skipped", "success"
 	}
 	for k, v := range env {
 		vars[k] = v
@@ -215,21 +226,19 @@ func toStrings(v any) []string {
 }
 
 // The clone runner image is built and run in CI (source-unpack --self-check as UID 1000)
-// on a pull request that changes it and on every push; the gate refuses a result that is
-// not that.
+// on the full tier (the merge queue, a push, a pull request into main) and never on a pull
+// request into develop; the gate refuses a result that is not that.
 func TestCIGateRequiresTheCloneRunnerImageJobWhereTheImageChanged(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		env     map[string]string
 		failure bool
 	}{
-		{"changed, green", map[string]string{"CLONE_RUNNER_CHANGED": "true", "CLONE_RUNNER": "success"}, false},
-		{"changed, red", map[string]string{"CLONE_RUNNER_CHANGED": "true", "CLONE_RUNNER": "failure"}, true},
-		{"changed, skipped", map[string]string{"CLONE_RUNNER_CHANGED": "true", "CLONE_RUNNER": "skipped"}, true},
-		{"unchanged, skipped", map[string]string{"CLONE_RUNNER_CHANGED": "false", "CLONE_RUNNER": "skipped"}, false},
-		{"unchanged, ran anyway", map[string]string{"CLONE_RUNNER_CHANGED": "false", "CLONE_RUNNER": "success"}, true},
-		{"push, skipped", map[string]string{"IS_PR": "false", "FULL_TIER": "true", "RACE": "success", "CHANGES": "skipped", "FORMAL": "success", "CLONE_RUNNER": "skipped"}, true},
-		{"push, green", map[string]string{"IS_PR": "false", "FULL_TIER": "true", "RACE": "success", "CHANGES": "skipped", "FORMAL": "success", "CLONE_RUNNER": "success"}, false},
+		{"pull request into develop, skipped", map[string]string{"CLONE_RUNNER": "skipped"}, false},
+		{"pull request into develop, ran anyway", map[string]string{"CLONE_RUNNER": "success"}, true},
+		{"merge group, skipped", map[string]string{"IS_PR": "false", "FULL_TIER": "true", "EVENT": "merge_group", "CHANGES": "skipped", "FORMAL": "success", "TREE_REUSED": "run", "FORMAL_REUSED": "run", "PRIOR_VERDICT": "success", "CLONE_RUNNER": "skipped"}, true},
+		{"merge group, red", map[string]string{"IS_PR": "false", "FULL_TIER": "true", "EVENT": "merge_group", "CHANGES": "skipped", "FORMAL": "success", "TREE_REUSED": "run", "FORMAL_REUSED": "run", "PRIOR_VERDICT": "success", "CLONE_RUNNER": "failure"}, true},
+		{"merge group, green", map[string]string{"IS_PR": "false", "FULL_TIER": "true", "EVENT": "merge_group", "CHANGES": "skipped", "FORMAL": "success", "TREE_REUSED": "run", "FORMAL_REUSED": "run", "PRIOR_VERDICT": "success", "CLONE_RUNNER": "success"}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			env := map[string]string{"PINS_CHANGED": "false", "PREPROD_PINS": "skipped"}
@@ -245,22 +254,18 @@ func TestCIGateRequiresTheCloneRunnerImageJobWhereTheImageChanged(t *testing.T) 
 }
 
 // The final images of the API, the controller and the tenant operator are built and
-// run in CI on a pull request that changes their code and on every push; a fork pull
-// request, which receives no secret for the private module, may skip them.
+// run in CI on the full tier and never on a pull request into develop; a fork pull
+// request into main, which receives no secret for the private module, may skip them.
 func TestCIGateRequiresTheSourceImagesJobWhereTheirCodeChanged(t *testing.T) {
-	push := map[string]string{"IS_PR": "false", "FULL_TIER": "true", "RACE": "success", "CHANGES": "skipped", "FORMAL": "success"}
+	push := map[string]string{"IS_PR": "false", "FULL_TIER": "true", "EVENT": "merge_group", "CHANGES": "skipped", "FORMAL": "success", "TREE_REUSED": "run", "FORMAL_REUSED": "run", "PRIOR_VERDICT": "success"}
 	for _, c := range []struct {
 		name    string
 		base    map[string]string
 		env     map[string]string
 		failure bool
 	}{
-		{"changed, green", nil, map[string]string{"SOURCE_IMAGES_CHANGED": "true", "SOURCE_IMAGES": "success"}, false},
-		{"changed, red", nil, map[string]string{"SOURCE_IMAGES_CHANGED": "true", "SOURCE_IMAGES": "failure"}, true},
-		{"changed, skipped", nil, map[string]string{"SOURCE_IMAGES_CHANGED": "true", "SOURCE_IMAGES": "skipped"}, true},
-		{"changed, skipped on a fork", nil, map[string]string{"SOURCE_IMAGES_CHANGED": "true", "SOURCE_IMAGES": "skipped", "IS_FORK": "true", "GO": "skipped", "TENANT": "skipped"}, false},
-		{"unchanged, skipped", nil, map[string]string{"SOURCE_IMAGES_CHANGED": "false", "SOURCE_IMAGES": "skipped"}, false},
-		{"unchanged, ran anyway", nil, map[string]string{"SOURCE_IMAGES_CHANGED": "false", "SOURCE_IMAGES": "success"}, true},
+		{"pull request into develop, skipped", nil, map[string]string{"SOURCE_IMAGES": "skipped"}, false},
+		{"pull request into develop, ran anyway", nil, map[string]string{"SOURCE_IMAGES": "success"}, true},
 		{"push, skipped", push, map[string]string{"SOURCE_IMAGES": "skipped"}, true},
 		{"push, red", push, map[string]string{"SOURCE_IMAGES": "failure"}, true},
 		{"push, green", push, map[string]string{"SOURCE_IMAGES": "success"}, false},

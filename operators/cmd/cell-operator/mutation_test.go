@@ -19,6 +19,12 @@ const (
 // to the server, broken, makes its own test fail (#1296).
 func TestMutationsAreCaught(t *testing.T) {
 	mutationtest.Run(t, []mutationtest.Mutant{
+		{Name: "the route probe's requests are unbounded", Edits: []mutationtest.Edit{{File: "release_operator.go",
+			From: "probeCfg.Timeout = cfg.requestTimeout", To: "probeCfg.Timeout = 0"}},
+			CaughtBy: []string{"TestEachLeaderOfTheReleaseOperatorRaisesTheGeneration"}, Cause: "the route probe's requests are not bounded"},
+		{Name: "the release operator proves no route", Edits: []mutationtest.Edit{{File: "release_operator.go",
+			From: "Generation: generation, Routes: l.routes,", To: "Generation: generation,"}},
+			CaughtBy: []string{"TestEachLeaderOfTheReleaseOperatorRaisesTheGeneration"}, Cause: "the release operator proves no route"},
 		{Name: "a leader keeps the generation of the one before it", Edits: []mutationtest.Edit{{File: "release_operator.go",
 			From: "\tgeneration, err := barrier.Generations{Client: l.client, Namespace: l.namespace}.Next(ctx)\n",
 			To:   "\tgeneration, err := int64(1), error(nil)\n\t_ = barrier.Generations{}\n"}},
@@ -32,6 +38,9 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "the release operator runs as another identity", Edits: []mutationtest.Edit{{File: releaseOperatorChart,
 			From: "{{- $sa := .Values.cellDelivery.operatorServiceAccount }}", To: "{{- $sa := .Values.cellDelivery.agentServiceAccount }}"}},
 			CaughtBy: []string{"TestChartRunsTheReleaseOperatorBehindTheBarrier"}, Cause: "want loop-runtime-delivery-operator"},
+		{Name: "the agent's claims name no encoding", Edits: []mutationtest.Edit{{File: "main.go",
+			From: "\t\tSnapshotEncodings: []string{cellapi.SnapshotEncodingGzip},\n", To: "\n"}},
+			CaughtBy: []string{"TestTheAgentsClaimsNameGzip"}, Cause: "want gzip"},
 		{Name: "the server closes the requests in flight when it stops", Edits: []mutationtest.Edit{{File: "barrier_server.go",
 			From: "if err := s.Shutdown(shutdown); err != nil && stop == nil {", To: "if err := s.Close(); err != nil && stop == nil && shutdown != nil {"}},
 			CaughtBy: []string{"TestBarrierServerAnswersTheReviewInFlightWhenItStops"}},

@@ -299,7 +299,7 @@ func previewApps(apps map[string]descriptor.App) map[string]ports.DescriptorApp 
 	for name, a := range apps {
 		p := ports.DescriptorApp{
 			Runtime: a.Runtime, Start: a.Start, Type: a.Type, Path: a.Path, Port: a.Port,
-			Healthcheck: a.Healthcheck, Replicas: a.Replicas, Secrets: a.Secrets,
+			Healthcheck: a.Healthcheck, Timeout: a.Timeout, Replicas: a.Replicas, Secrets: a.Secrets,
 		}
 		if a.Autoscaling != nil {
 			p.Autoscaling = &ports.DescriptorAutoscaling{Min: a.Autoscaling.Min, Max: a.Autoscaling.Max, TargetCPU: a.Autoscaling.TargetCPU}

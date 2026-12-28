@@ -23,12 +23,15 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
+	"github.com/getloopscale/loop-runtime/api/internal/ports"
 
 	"github.com/getloopscale/loop-runtime/api/internal/builds"
+	"github.com/getloopscale/loop-runtime/api/internal/events"
 
 	"github.com/go-chi/chi/v5"
 
@@ -67,7 +70,7 @@ func (a *AppAutoscalingInput) MinReplicas() int {
 // AppInput describes a single app from the CLI request.
 type AppInput struct {
 	Name    string `json:"name"`
-	Type    string `json:"type,omitempty"` // "server", "worker", "frontend"
+	Type    string `json:"type,omitempty"` // "server", "worker", "run"
 	Port    int    `json:"port,omitempty"`
 	Path    string `json:"path,omitempty"`
 	Runtime string `json:"runtime,omitempty"` // services.json runtime: "python" | "node" — the build-strategy key (T1, F-dom-2)
@@ -82,6 +85,8 @@ type AppInput struct {
 	// Orchestrator enforces plan caps and mutual exclusion.
 	Replicas    int                  `json:"replicas,omitempty"`
 	Autoscaling *AppAutoscalingInput `json:"autoscaling,omitempty"`
+	// TimeoutSeconds is the loopscale.yaml `timeout` of a run: the most seconds it may take.
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
 }
 
 // SubmitBuildInput contains the inputs for submitting a new build via the route handler.
@@ -168,9 +173,12 @@ type BuildStatusResponse struct {
 	// DeployStatus is how the deploy of this build did (see DeployStatusOf).
 	// Absent for a build that has no release in its environment.
 	DeployStatus string `json:"deploy_status,omitempty"`
-	// DeployError says why the deploy failed, as the deploy.sync_failed event
-	// does. Present only when DeployStatus is "failed" and a reason was recorded.
+	// DeployError says why the deploy failed, as its failure event does. Present
+	// only when DeployStatus is "failed" and a reason was recorded.
 	DeployError string `json:"deploy_error,omitempty"`
+	// DeployErrorCode is the typed code of that failure, a value of events.FailureReason
+	// as the failure events carry it. Absent when the failure recorded none.
+	DeployErrorCode string `json:"deploy_error_code,omitempty"`
 }
 
 // AdmissionChecker is the minimal contract the build handler needs from
@@ -215,6 +223,24 @@ type BuildHandler struct {
 	releases ReleaseStatusLookup
 	// failures is optional: nil leaves deploy_error out.
 	failures DeployFailureLookup
+	// deliveryHosts authorizes the hosts of a deploy's apps for an environment a cell
+	// delivers by operator. Nil skips it, which a cell that delivers by operator refuses
+	// the routes of.
+	deliveryHosts DeliveryHostAuthorizer
+}
+
+// DeliveryHostAuthorizer adds the hosts the deploy's apps are routed at to the delivery
+// record of the environment (environments.DeliveryRegistration). An environment without a
+// delivery record is left as it is.
+type DeliveryHostAuthorizer interface {
+	AuthorizeAppHosts(ctx context.Context, tenantID, project, envName string, apps []ports.DeployedApp) error
+}
+
+// WithDeliveryHosts authorizes, before each build, the hosts of its apps for the environment
+// a cell delivers by operator.
+func (h *BuildHandler) WithDeliveryHosts(a DeliveryHostAuthorizer) *BuildHandler {
+	h.deliveryHosts = a
+	return h
 }
 
 // EnvironmentEnsurer ensures the requested environment exists (auto-create
@@ -458,6 +484,12 @@ func validateBuildRequest(req createBuildRequest) *loopruntimeerrors.LoopRuntime
 	if err := validation.ValidateEnvironmentName(req.Environment); err != nil {
 		return loopruntimeerrors.NewLoopRuntimeError("INVALID_ENVIRONMENT", err.Error())
 	}
+	// #1423: previews submit their builds directly to the orchestrator; a
+	// preview-pr-<n> environment here would create a permanent environment
+	// with a preview's identity (also for a redeploy of a preview build).
+	if err := validation.ValidatePermanentEnvironmentName(req.Environment); err != nil {
+		return loopruntimeerrors.NewLoopRuntimeError("INVALID_ENVIRONMENT", err.Error())
+	}
 	for _, app := range req.Apps {
 		if err := validation.ValidateAppName(app.Name); err != nil {
 			return loopruntimeerrors.NewLoopRuntimeError("INVALID_APP_NAME", fmt.Sprintf("Invalid name for app: %s", err.Error()))
@@ -487,6 +519,20 @@ func (h *BuildHandler) prepareEnvironment(ctx context.Context, tenantID string, 
 			return loopruntimeerrors.NewLoopRuntimeError("ENV_PROVISION_FAILED",
 				fmt.Sprintf("Failed to provision environment %q: %s", req.Environment, err.Error()))
 
+		}
+	}
+	// The route and certificate of an app are admitted by a cell that delivers by operator
+	// only for a host of the environment's registration, which the tenant controller projects
+	// from this record. Every deploy adds its apps' hosts, before the build, so a new app is
+	// covered as well as the first.
+	if h.deliveryHosts != nil {
+		apps := make([]ports.DeployedApp, 0, len(req.Apps))
+		for _, app := range req.Apps {
+			apps = append(apps, ports.DeployedApp{Name: app.Name, Type: app.Type})
+		}
+		if err := h.deliveryHosts.AuthorizeAppHosts(ctx, tenantID, req.ProjectID, req.Environment, apps); err != nil {
+			return loopruntimeerrors.NewLoopRuntimeError("ENV_PROVISION_FAILED",
+				fmt.Sprintf("Failed to authorize the hosts of environment %q: %s", req.Environment, err.Error()))
 		}
 	}
 	if h.secretResync != nil {
@@ -576,14 +622,23 @@ func (h *BuildHandler) Get(w http.ResponseWriter, r *http.Request) {
 		}
 		resp.DeployStatus = DeployStatusOf(statuses[buildID])
 	}
-	if h.failures != nil && resp != nil && resp.DeployStatus == "failed" {
-		reason, err := h.failures.DeployFailureReason(ctx, buildID)
+	// A failed release has a failed deploy. So has a FAILED build with no release whose
+	// deploy the delivery outbox refused (a code of events.DeployRefusalReasons): the
+	// refusal recorded nothing but its failure.
+	refusable := resp != nil && resp.DeployStatus == "" && resp.Status == "FAILED"
+	if h.failures != nil && resp != nil && (resp.DeployStatus == "failed" || refusable) {
+		failure, err := h.failures.DeployFailure(ctx, buildID)
 		if err != nil {
 			h.logger.Error("deploy failure lookup failed", "build_id", buildID, "tenant_id", uc.TenantID, "error", err)
 			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 			return
 		}
-		resp.DeployError = reason
+		if refusable && slices.Contains(events.DeployRefusalReasons, events.FailureReason(failure.Code)) {
+			resp.DeployStatus = "failed"
+		}
+		if resp.DeployStatus == "failed" {
+			resp.DeployError, resp.DeployErrorCode = failure.Reason, failure.Code
+		}
 	}
 
 	httpio.WriteJSON(w, http.StatusOK, resp)

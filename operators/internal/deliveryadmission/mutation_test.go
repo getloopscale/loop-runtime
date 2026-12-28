@@ -276,7 +276,7 @@ func TestMutationsAreCaught(t *testing.T) {
 			CaughtBy: []string{"TestADeliveryNamespaceIsCreatedWithTheEnvironmentUIDTheTenantAndTheSignatureOptIn"},
 			Cause:    "no image signature opt-in"},
 		{Name: "the registry writer writes NetworkPolicies in any namespace", Edits: []mutationtest.Edit{
-			{File: registryTemplate, From: "\"namespaceObject.metadata.?labels.orValue({})[?'{{ $label }}'].orValue('') == 'true'\"", To: "\"true\""}},
+			{File: registryTemplate, From: "\"namespaceObject.metadata.?labels.orValue({})[?'{{ $label }}'].orValue('') == 'true'\"\n      message: \"The registry writer writes NetworkPolicies", To: "\"true\"\n      message: \"The registry writer writes NetworkPolicies"}},
 			CaughtBy: []string{"TestTheRegistryWriterWritesOnlyTheTenantNetworkPolicies"},
 			Cause:    "outside a delivery namespace"},
 		{Name: "the registry writer writes any NetworkPolicy", Edits: []mutationtest.Edit{
@@ -287,5 +287,33 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: deliveryRBACTemplate, From: "resources: [\"networkpolicies\"]\n    verbs: [\"get\", \"list\", \"watch\", \"create\", \"update\", \"patch\"]", To: "resources: [\"networkpolicies\"]\n    verbs: [\"get\", \"list\", \"watch\"]"}},
 			CaughtBy: []string{"TestTheRegistryWriterWritesOnlyTheTenantNetworkPolicies", "TestTenantControllerCreatesTheDeliveryNamespaceAndRegistersIt"},
 			Cause:    "cannot create resource \"networkpolicies\""},
+		{Name: "the delivery namespace is registered without the ServiceAccount its pods run as", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "if err := ensureAppServiceAccount(ctx, w, nsName, block.ExecutionProfile.ServiceAccountName); err != nil {", To: "if err := error(nil); err != nil {"}},
+			CaughtBy: []string{"TestTheTenantControllerCreatesTheServiceAccountThePodsRunAs"},
+			Cause:    "serviceaccounts \"loop-runtime-app\" not found"},
+		{Name: "the tenant controller accepts any ServiceAccount under the profile's name", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "if existing.AutomountServiceAccountToken == nil || *existing.AutomountServiceAccountToken ||", To: "if existing.AutomountServiceAccountToken != nil && false ||"}},
+			CaughtBy: []string{"TestTheTenantControllerRegistersNoEnvironmentOverAServiceAccountThatMountsAToken"},
+			Cause:    "want it refused"},
+		{Name: "the registry writer writes ServiceAccounts in any namespace", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "\"namespaceObject.metadata.?labels.orValue({})[?'{{ $label }}'].orValue('') == 'true'\"\n      message: \"The registry writer writes ServiceAccounts", To: "\"true\"\n      message: \"The registry writer writes ServiceAccounts"}},
+			CaughtBy: []string{"TestTheRegistryWriterWritesOnlyTheAppServiceAccount"},
+			Cause:    "creates outside a delivery namespace"},
+		{Name: "the registry writer writes any ServiceAccount", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "\"object.metadata.name == '{{ $appSA }}'\"", To: "\"true\""}},
+			CaughtBy: []string{"TestTheRegistryWriterWritesOnlyTheAppServiceAccount"},
+			Cause:    "creates another ServiceAccount"},
+		{Name: "the app ServiceAccount may mount a token", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "\"has(object.automountServiceAccountToken) && object.automountServiceAccountToken == false\"", To: "\"true\""}},
+			CaughtBy: []string{"TestTheRegistryWriterWritesOnlyTheAppServiceAccount"},
+			Cause:    "creates a ServiceAccount that mounts a token"},
+		{Name: "the app ServiceAccount may hold Secrets", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "\"size(object.?secrets.orValue([])) == 0 && size(object.?imagePullSecrets.orValue([])) == 0\"", To: "\"true\""}},
+			CaughtBy: []string{"TestTheRegistryWriterWritesOnlyTheAppServiceAccount"},
+			Cause:    "creates a ServiceAccount that holds a Secret"},
+		{Name: "the registry writer cannot create the app ServiceAccount", Edits: []mutationtest.Edit{
+			{File: deliveryRBACTemplate, From: "resources: [\"serviceaccounts\"]\n    verbs: [\"get\", \"create\"]", To: "resources: [\"serviceaccounts\"]\n    verbs: [\"get\"]"}},
+			CaughtBy: []string{"TestTheRegistryWriterWritesOnlyTheAppServiceAccount", "TestTheTenantControllerCreatesTheServiceAccountThePodsRunAs"},
+			Cause:    "cannot create resource \"serviceaccounts\""},
 	})
 }

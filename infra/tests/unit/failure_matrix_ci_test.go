@@ -158,19 +158,24 @@ func TestMatrixIssuesJobProblemsRefuseEveryBrokenRule(t *testing.T) {
 
 // CI gate fails unless the issue check passed, and lets it skip only where go does, on a fork.
 func TestCIGateRequiresTheFailureMatrixIssueCheck(t *testing.T) {
-	fork := map[string]string{"IS_FORK": "true", "GO": "skipped", "TENANT": "skipped"}
+	// The full tier requires it; a pull request into develop leaves it to the merge queue.
+	full := map[string]string{"IS_PR": "false", "FULL_TIER": "true", "EVENT": "merge_group", "CHANGES": "skipped", "FORMAL": "success", "TREE_REUSED": "run", "FORMAL_REUSED": "run", "PRIOR_VERDICT": "success"}
+	// A fork's pull request into main is on the full tier and receives no secret.
+	fork := map[string]string{"FULL_TIER": "true", "IS_FORK": "true", "GO": "skipped", "TENANT": "skipped", "SOURCE_IMAGES": "skipped", "RACE": "skipped", "CHANGELOG_FRAGMENTS_REQUIRED": "false", "CHANGELOG_FRAGMENTS": "skipped"}
 	for _, c := range []struct {
 		name    string
 		base    map[string]string
 		result  string
 		failure bool
 	}{
-		{"green", nil, "success", false},
-		{"red", nil, "failure", true},
-		{"cancelled", nil, "cancelled", true},
-		{"skipped", nil, "skipped", true},
+		{"green", full, "success", false},
+		{"red", full, "failure", true},
+		{"cancelled", full, "cancelled", true},
+		{"skipped", full, "skipped", true},
 		{"skipped on a fork", fork, "skipped", false},
 		{"red on a fork", fork, "failure", true},
+		{"skipped on a pull request into develop", nil, "skipped", false},
+		{"ran on a pull request into develop", nil, "success", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			env := map[string]string{"PINS_CHANGED": "false", "PREPROD_PINS": "skipped", "MATRIX_ISSUES": c.result}

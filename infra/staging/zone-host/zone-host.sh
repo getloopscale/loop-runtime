@@ -32,6 +32,11 @@
 #       so loop-runtime-zone-link.service runs `watch`, which attaches on every new network.
 #   zone-host.sh watch
 #       attach, then again on every Docker network that is created.
+#   zone-host.sh verify <vpc-cidr> <vpc-network-mtu>
+#       On the staging host, after the rebuild's infrastructure: the zone host was installed,
+#       the Docker network whose subnet is the VPC's CIDR has the MTU, and vx-vpc is on its
+#       bridge. Fails otherwise, so a rebuild never installs the platform on a cell whose
+#       remote zone cannot reach it. Waits ZONE_VERIFY_SECONDS (60) for the keeper's attach.
 #   zone-host.sh engine <docker-ce-version> <containerd-version>
 #       On the zone host: Docker Engine from Docker's apt repository at the versions the
 #       staging host runs, held there, and the kernel limits the staging host has.
@@ -205,6 +210,33 @@ watch() {
     while read -r _; do attach_reported; done
 }
 
+verify() {
+  [[ $# -eq 2 ]] || fail "usage: zone-host.sh verify <vpc-cidr> <vpc-network-mtu>"
+  VPC_CIDR="$1"
+  local want_mtu="$2" deadline found name bridge mtu master
+  [[ -s $ZONE_FILE ]] ||
+    fail "$ZONE_FILE is missing: the provisioner has no zone host; run task staging:zone-host"
+  deadline=$((SECONDS + ${ZONE_VERIFY_SECONDS:-60}))
+  while :; do
+    found="$(vpc_bridge)"
+    master=""
+    if [[ -n $found ]]; then
+      read -r name bridge mtu <<<"$found"
+      # ip fails while vx-vpc does not exist, which is "on no bridge", not an error of verify.
+      master="$(ip -o link show dev "$VXLAN" 2>/dev/null | sed -nE 's/.* master ([^ ]+) .*/\1/p' || true)"
+      [[ $mtu == "$want_mtu" && $master == "$bridge" ]] && break
+    fi
+    ((SECONDS < deadline)) || break
+    sleep 2
+  done
+  [[ -n $found ]] || fail "no Docker network has the VPC's CIDR $VPC_CIDR"
+  [[ $mtu == "$want_mtu" ]] ||
+    fail "network $name (bridge $bridge) has MTU '$mtu', not $want_mtu: the provisioner did not create it with --vpc-network-mtu"
+  [[ $master == "$bridge" ]] ||
+    fail "$VXLAN is on '${master:-no bridge}', not $bridge of network $name: see journalctl -u loop-runtime-zone-link"
+  echo "zone-host.sh: network $name has MTU $mtu and $VXLAN is on $bridge"
+}
+
 engine() {
   [[ $# -eq 2 ]] || fail "usage: zone-host.sh engine <docker-ce-version> <containerd-version>"
   local docker_version="$1" containerd_version="$2" codename fingerprint held pkg
@@ -297,6 +329,7 @@ case "$cmd" in
   pubkey) ensure_wireguard; ensure_key; wg pubkey <"$KEY" ;;
   link) link "$@" ;;
   attach) attach ;;
+  verify) verify "$@" ;;
   watch) watch ;;
   engine) engine "$@" ;;
   client-key) client_key ;;

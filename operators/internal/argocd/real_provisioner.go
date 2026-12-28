@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -435,6 +436,43 @@ func (p *RealProvisioner) DeleteApplication(ctx context.Context, appName string)
 		if errors.IsNotFound(err) {
 			return nil
 		}
+		return fmt.Errorf("argocd: delete application %s: %w", appName, err)
+	}
+	return nil
+}
+
+// OrphanApplication is Argo CD's non-cascading deletion of one Application: drop every
+// resources finalizer (resources-finalizer.argocd.argoproj.io and its /background and
+// /foreground forms), then delete the Application, with its UID as a precondition so a
+// recreated Application of the same name is never the one deleted. Without the finalizer
+// the Argo CD controller deletes nothing the Application synced.
+func (p *RealProvisioner) OrphanApplication(ctx context.Context, appName string) error {
+	apps := p.client.Resource(applicationGVR).Namespace(p.namespace)
+	app, err := apps.Get(ctx, appName, metav1.GetOptions{})
+	if errors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("argocd: get application %s: %w", appName, err)
+	}
+	finalizers := app.GetFinalizers()
+	kept := make([]string, 0, len(finalizers))
+	for _, f := range finalizers {
+		if f != constants.ArgoCDResourcesFinalizer && !strings.HasPrefix(f, constants.ArgoCDResourcesFinalizer+"/") {
+			kept = append(kept, f)
+		}
+	}
+	if len(kept) != len(finalizers) {
+		app.SetFinalizers(kept)
+		// The update carries the resourceVersion read above: a concurrent write fails it
+		// and the next reconcile starts over.
+		if app, err = apps.Update(ctx, app, metav1.UpdateOptions{}); err != nil {
+			return fmt.Errorf("argocd: drop the resources finalizer of application %s: %w", appName, err)
+		}
+	}
+	uid := app.GetUID()
+	err = apps.Delete(ctx, appName, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
+	if err != nil && !errors.IsNotFound(err) {
 		return fmt.Errorf("argocd: delete application %s: %w", appName, err)
 	}
 	return nil

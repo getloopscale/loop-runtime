@@ -37,9 +37,9 @@ vars:
   # EMULATOR_SHA256, KIND_VERSION and KIND_SHA256 from here, so CI runs the release staging
   # runs (#957).
   EMULATOR_REPOSITORY: paulohenriquevn/aws-emulator
-  EMULATOR_VERSION: v0.5.5
-  EMULATOR_SHA256: 08588a3a4ee3463c1025750721c74e896dd15991c4bac54fab0ce5714dd47f75
-  PROVISIONER_SHA256: 3eba328d1ff9887b126af3231fc51f45afbd0cc6ae4184add9f81d353be7645e
+  EMULATOR_VERSION: v0.5.7
+  EMULATOR_SHA256: c822944d60e688d5cc4eb6fc2642bfd13883c5a13533077db4aab81a6bebd35e
+  PROVISIONER_SHA256: 66344865a350ffcf8757817b4681b28b53ae74179470b6a98a1eec1753a562ec
   EMULATOR_DIR: /opt/aws-emulator/{{.EMULATOR_VERSION}}
   # Tool versions of the host alone. kubectl, helm, helmfile, cosign, yq, jq and the AWS CLI
   # come from infra/tools/tools.lock, the preprod runner's as well (#647). kind is the release
@@ -294,8 +294,14 @@ tasks:
       - task: down
       - task: emulator
       - task: infrastructure
+      - task: vpc-network-check
       - task: platform
       - task: edge
+
+  vpc-network-check:
+    desc: Fail when the VPC network lacks VPC_NETWORK_MTU or the VXLAN to the zone host
+    cmds:
+      - bash {{.ROOT_DIR}}/infra/staging/zone-host/zone-host.sh verify {{.VPC_CIDR}} {{.VPC_NETWORK_MTU}}
 
   emulator:
     desc: Start the emulator and its EKS provisioner, empty

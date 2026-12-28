@@ -8,7 +8,7 @@ metadata:
   annotations:
     "helm.sh/resource-policy": keep
     controller-gen.kubebuilder.io/version: {{ .Values.controllerGenVersion | default "v0.17.2" }}
-    runtime.getloopscale.com/schema-generation: "3"
+    runtime.getloopscale.com/schema-generation: "4"
 spec:
   group: runtime.getloopscale.com
   names:
@@ -95,10 +95,11 @@ spec:
                 type: integer
               snapshot:
                 description: |-
-                  Snapshot is the revision's content as the API's delivery outbox holds it.
-                  Its hex SHA-256 is the digest the agent reads back and acknowledges. A
-                  release keeps one snapshot per revision: the admission policy refuses a
-                  changed spec without a higher revision.
+                  Snapshot is the revision's content as the cell gateway sent it: the canonical bytes
+                  the API's delivery outbox holds, or their gzip, which the bytes name themselves
+                  (cellapi.StoredSnapshotEncoding). The hex SHA-256 of the canonical bytes is the digest
+                  the agent reads back and acknowledges. A release keeps one snapshot per revision: the
+                  admission policy refuses a changed spec without a higher revision.
                 format: byte
                 minLength: 1
                 type: string
@@ -304,7 +305,8 @@ spec:
                     minimum: 1
                     type: integer
                   snapshotDigest:
-                    description: SnapshotDigest is the hex SHA-256 of the spec's snapshot.
+                    description: SnapshotDigest is the hex SHA-256 of the canonical
+                      bytes of the spec's snapshot.
                     pattern: ^[0-9a-f]{64}$
                     type: string
                 required:

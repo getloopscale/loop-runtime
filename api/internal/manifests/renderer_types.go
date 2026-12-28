@@ -330,7 +330,7 @@ type k8sMetricTargetSpec struct {
 	AverageUtilization int    `json:"averageUtilization"`
 }
 
-// traefikMiddleware is a traefik.io Middleware; only the buffering kind is rendered.
+// traefikMiddleware is a traefik.io Middleware: the buffering kind, and the headers kind.
 type traefikMiddleware struct {
 	APIVersion string                `json:"apiVersion"`
 	Kind       string                `json:"kind"`
@@ -344,9 +344,11 @@ type traefikMiddlewareSpec struct {
 }
 
 // traefikHeaders is the headers Middleware: customRequestHeaders sets each request header,
-// replacing whatever value the client sent.
+// replacing whatever value the client sent, and customResponseHeaders each response header,
+// replacing whatever value the app sent (an empty value removes the header).
 type traefikHeaders struct {
-	CustomRequestHeaders map[string]string `json:"customRequestHeaders,omitempty"`
+	CustomRequestHeaders  map[string]string `json:"customRequestHeaders,omitempty"`
+	CustomResponseHeaders map[string]string `json:"customResponseHeaders,omitempty"`
 }
 
 type traefikBuffering struct {

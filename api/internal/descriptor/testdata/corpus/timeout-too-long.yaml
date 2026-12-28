@@ -1,0 +1,6 @@
+apps:
+  extract:
+    runtime: python
+    start: python extract.py
+    type: run
+    timeout: 86401

@@ -24,6 +24,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
+	"github.com/getloopscale/loop-runtime/api/internal/validation"
 
 	"github.com/go-chi/chi/v5"
 
@@ -155,6 +156,12 @@ func (h *PromoteHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.To == "" {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrMissingField.Wrap("'to' environment is required"))
+		return
+	}
+	// #1423: the target is created on first use; a preview-pr-<n> target
+	// would be a permanent environment with a PR preview's identity.
+	if err := validation.ValidatePermanentEnvironmentName(req.To); err != nil {
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInvalidName.Wrap(err.Error()))
 		return
 	}
 

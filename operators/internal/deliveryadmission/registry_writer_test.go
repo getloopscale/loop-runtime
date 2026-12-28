@@ -27,6 +27,9 @@ const (
 	// registryNetworkPoliciesPolicy holds the registry writer's NetworkPolicy writes to the
 	// tenant policies of a delivery namespace.
 	registryNetworkPoliciesPolicy = "loop-runtime-registry-writer-networkpolicies"
+	// registryServiceAccountsPolicy holds the registry writer's ServiceAccount writes to the
+	// one the pods of a delivery namespace run as.
+	registryServiceAccountsPolicy = "loop-runtime-registry-writer-serviceaccounts"
 	environmentLabel              = "runtime.getloopscale.com/environment"
 	// ctrlRuntimeSA writes the namespaces of a cell that does not deliver by operator:
 	// infra/helmfile/scripts/lib/scoped-kubeconfig.sh gives it to the tenant controller and

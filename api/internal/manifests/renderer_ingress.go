@@ -52,9 +52,11 @@ func buildService(ri renderScope, app AppManifestInput, port int) k8sService {
 // disables a route whose middleware does not exist. The entry point's rate limit runs before
 // it, so a flood is refused before a body is buffered.
 //
-// No other middleware: one that sets headers would replace the per-request CSP nonce apps
-// send (#59), and the cells' body-limit buffers the whole response, which would hold a
-// streamed answer until it ends.
+// No other middleware here: one that sets security headers would replace the per-request CSP
+// nonce apps send (#59), and the cells' body-limit buffers the whole response, which would
+// hold a streamed answer until it ends. The cell snapshot adds one more at the end of each
+// stable route, its workload's revision Middleware (snapshot.go), which writes only the
+// X-LoopScale-Revision response header.
 
 // The route of an app that scales to zero leads to InterceptorService, an ExternalName Service
 // of the environment's namespace whose external name is the KEDA HTTP interceptor
@@ -353,29 +355,40 @@ func buildIngressResources(ri renderScope, app AppManifestInput, port int) ([]st
 	return docs.result()
 }
 
+// maxDomainRouteName is the longest name of a custom domain's IngressRoute. The cell names
+// a routed object per root with a 9-character suffix, which leaves 54 of a DNS label's 63,
+// and a canary copies the domain route as <route>-canary, 7 more (#1709).
+const maxDomainRouteName = 63 - 9 - len("-canary")
+
+// maxDomainCertBase is the budget the Certificate's name has always been derived from:
+// "tls-" + at most 59 characters. The cell does not name the Certificate per root, so it
+// keeps this name and a longer domain's Certificate and Secret are not reissued.
+const maxDomainCertBase = 63 - len("tls-")
+
 // domainResourceNames returns stable K8s resource names for a custom domain's
-// IngressRoute and Certificate. Both names are guaranteed ≤ 63 characters.
+// IngressRoute and Certificate. The IngressRoute name has at most maxDomainRouteName
+// characters, the Certificate name at most 63.
 // MEET-2026-04-05-033: Domain-derived naming prevents resource churn.
 // CODE-005 fix: tls- prefix is accounted for in the length budget.
 func domainResourceNames(domain string) (ingressName, certName string) {
 	s := strings.ToLower(domain)
 	s = strings.ReplaceAll(s, ".", "-")
 	base := "cd-" + s
-
-	// Budget: certName = "tls-" + ingressName, so ingressName max = 59 chars
-	const maxIngressLen = 59
-
-	if len(base) <= maxIngressLen {
-		ingressName = base
-	} else {
-		// Truncate + append 8-char hash of full domain to prevent collisions
-		h := fmt.Sprintf("%x", hashDomain(domain))[:8]
-		ingressName = base[:maxIngressLen-9] + "-" + h // 50 + 1 + 8 = 59
-	}
-	ingressName = strings.TrimRight(ingressName, "-")
-
-	certName = "tls-" + ingressName
+	ingressName = boundedDomainName(base, domain, maxDomainRouteName)
+	certName = "tls-" + boundedDomainName(base, domain, maxDomainCertBase)
 	return ingressName, certName
+}
+
+// boundedDomainName is base when it fits in limit, otherwise base cut to leave room for
+// "-" and an 8-character hash of the full domain, so two domains with a common prefix
+// keep different names.
+func boundedDomainName(base, domain string, limit int) string {
+	name := base
+	if len(base) > limit {
+		h := fmt.Sprintf("%x", hashDomain(domain))[:8]
+		name = base[:limit-9] + "-" + h
+	}
+	return strings.TrimRight(name, "-")
 }
 
 // hashDomain returns a deterministic hash of a domain string for collision avoidance.

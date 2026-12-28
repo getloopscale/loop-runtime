@@ -4,6 +4,9 @@
 package releaseapply
 
 import (
+	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
+	"github.com/getloopscale/loop-runtime/operators/internal/health"
+	"github.com/getloopscale/loop-runtime/operators/internal/roots"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 )
@@ -27,3 +30,18 @@ func (r *Reconciler) SetupWithOptions(mgr ctrl.Manager, opts controller.Options)
 
 // NextStep is the requeue of a step after its own status write.
 const NextStep = nextStep
+
+// RuleOf is the rule the applier certifies a component of role with, or nil.
+func (a *Applier) RuleOf(role health.Role) ComponentRule { return a.rule(role) }
+
+// HealthRetry and HealthRecheck are how soon the effects read the health again.
+const (
+	HealthRetry   = healthRetry
+	HealthRecheck = healthRecheck
+)
+
+// Serve sets what the routers must serve for c's routes to be proven (Component.serve).
+func (c *Component) Serve(namespace string, snap celldelivery.Snapshot, objects []celldelivery.SnapshotObject, p celldelivery.Placement,
+	rec roots.Record, routeRoots []string) error {
+	return c.serve(namespace, snap, objects, p, rec, routeRoots)
+}

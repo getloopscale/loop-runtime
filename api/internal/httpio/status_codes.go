@@ -49,6 +49,7 @@ var apiStatusByCode = map[string]int{
 	"LOGS_UNAVAILABLE": http.StatusServiceUnavailable, // logs/logshttp
 	// Autoscaling of an app whose ScaledObject name KEDA cannot reconcile (#1214).
 	"SCALED_OBJECT_NAME_TOO_LONG": http.StatusBadRequest, // scaling — deploy and scale request
+	"APP_NAME_TOO_LONG":           http.StatusBadRequest, // builds — project and app names past a rendered name's 63 characters
 	// POST /builds: a services.json healthcheck that is not an HTTP path (#404).
 	"INVALID_HEALTHCHECK": http.StatusBadRequest, // builds/buildshttp
 }

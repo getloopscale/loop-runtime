@@ -12,9 +12,7 @@ package deliveryagent
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -223,8 +221,17 @@ func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
 	if cmd.Kind != cellapi.CommandApply {
 		return giveBack(RetryUnsupported, "this agent carries apply commands only, not %q", cmd.Kind)
 	}
-	if digestOf(cmd.Snapshot) != cmd.SnapshotDigest {
+	// The digest is the canonical bytes', in any encoding: hashed as they decode.
+	switch got, err := cellapi.SnapshotDigest(cmd.SnapshotEncoding, cmd.Snapshot); {
+	case err != nil:
+		return failWith("the snapshot does not decode: %v", err)
+	case got != cmd.SnapshotDigest:
 		return failWith("the snapshot does not match its digest %s", cmd.SnapshotDigest)
+	case cellapi.StoredSnapshotEncoding(cmd.Snapshot) != cmd.SnapshotEncoding:
+		// The release holds the bytes with no field for their encoding, and its readers
+		// take it from the bytes: bytes that would read in another encoding are refused.
+		return failWith("the snapshot's bytes read as encoding %q, the command names %q",
+			cellapi.StoredSnapshotEncoding(cmd.Snapshot), cmd.SnapshotEncoding)
 	}
 	target, why := a.target(ctx, cmd)
 	if why != nil {
@@ -404,9 +411,11 @@ func (a *Agent) readBack(ctx context.Context, t target, want key) outcome {
 	case want.newerThan(keyOf(r)):
 		return giveBack(RetryWrite, "the cell holds %s after the write, below the command's %s", keyOf(r), want)
 	}
-	return outcome{ack: &cellapi.Acknowledgement{
-		ResourceUID: string(r.UID), Generation: r.Generation, SnapshotDigest: digestOf(r.Spec.Snapshot),
-	}}
+	held, err := releaseDigest(r)
+	if err != nil {
+		return failWith("the release the cell holds does not decode: %v", err)
+	}
+	return outcome{ack: &cellapi.Acknowledgement{ResourceUID: string(r.UID), Generation: r.Generation, SnapshotDigest: held}}
 }
 
 // foreignRelease gives the command back when the release read back names another
@@ -417,9 +426,10 @@ func foreignRelease(r *loopruntimev1.EnvironmentRelease, t target) outcome {
 		t.namespace, r.Spec.Identity.EnvironmentUID, t.identity.EnvironmentUID)
 }
 
-func digestOf(snapshot []byte) string {
-	sum := sha256.Sum256(snapshot)
-	return hex.EncodeToString(sum[:])
+// releaseDigest is the digest of the release's snapshot: the hex SHA-256 of its canonical
+// bytes, in the encoding its bytes name.
+func releaseDigest(r *loopruntimev1.EnvironmentRelease) (string, error) {
+	return cellapi.StoredSnapshotDigest(r.Spec.Snapshot)
 }
 
 // reply sends the outcome under the command's claim, again while its outcome is unknown,

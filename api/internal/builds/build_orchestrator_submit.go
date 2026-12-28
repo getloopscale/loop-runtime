@@ -133,7 +133,15 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		// it via the *LoopRuntimeError ladder branch with its own code, not as
 		// SubmitBuildError. The wrap helper EC-3 guard also short-circuits
 		// any *LoopRuntimeError that reaches it (defense-in-depth).
+		if err := checkRunApps(req.Apps); err != nil {
+			return err
+		}
 		if err := enforceScaling(ctx, req.ProjectID, req.Apps, o.planCap, req.TenantID, o.kedaEnabled, o.progressiveDelivery); err != nil {
+			return err
+		}
+		// #1428: refuse a project and app whose names together make a rendered name
+		// Kubernetes cannot hold, before anything is stored, not at render time.
+		if err := checkAppObjectNames(req.ProjectID, req.Apps, o.progressiveDelivery); err != nil {
 			return err
 		}
 
@@ -178,8 +186,9 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 				Runtime:   a.Runtime, // T0.1 (F-dom-2 wiring): persist services.json runtime
 				// #404: the probe path every render of this build's release uses.
 				HealthPath: a.HealthPath,
-				Secrets:    a.Secrets,
-				Replicas:   a.Replicas,
+				Secrets:        a.Secrets,
+				Replicas:       a.Replicas,
+				TimeoutSeconds: a.TimeoutSeconds,
 			}
 			if img, ok := reusedImages[a.Name]; ok {
 				spec.ReusedImage = &img
@@ -436,6 +445,26 @@ func (o *BuildOrchestrator) findSignedImages(ctx context.Context, tx db.DBTX, re
 // B15 (CHG-2026-04-23-B15 / MEET-2026-04-23-059) Constraint 6: the check MUST
 // live in SubmitBuild so both CLI and GitHub App auto-deploy paths are covered.
 // A nil checker disables enforcement (dev / legacy callsites).
+// checkRunApps refuses, before any build exists, a run whose fields do not fit a run, and a
+// request whose apps are all runs: such a release would render nothing, and no delivery
+// path has the DefinitionReady state it needs yet (#1767).
+func checkRunApps(apps []deploycontracts.AppSpec) error {
+	runs := 0
+	for _, a := range apps {
+		if err := deploycontracts.CheckRunShape(a.Name, a); err != nil {
+			return loopruntimeerrors.NewLoopRuntimeError("VALIDATION_FAILED", err.Error())
+		}
+		if a.Type == deploycontracts.AppTypeRun {
+			runs++
+		}
+	}
+	if runs > 0 && runs == len(apps) {
+		return loopruntimeerrors.NewLoopRuntimeError("VALIDATION_FAILED",
+			"every app of the request is a run, and a release of runs alone cannot be delivered yet (getloopscale/loop-runtime#1767); deploy them beside a server or a worker")
+	}
+	return nil
+}
+
 func enforceScaling(ctx context.Context, projectID string, apps []deploycontracts.AppSpec, checker PlanCapChecker, tenantID string, kedaEnabled, progressive bool) error {
 	for _, a := range apps {
 		hasReplicas := a.Replicas > 0

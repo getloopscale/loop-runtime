@@ -281,6 +281,20 @@
         "object",
         "array"
       ]
+    },
+    "registryWriter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cells": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^cell-[a-z0-9-]+$"
+          },
+          "uniqueItems": true
+        }
+      }
     }
   }
 }

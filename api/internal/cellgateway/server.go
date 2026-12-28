@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -211,16 +212,52 @@ func (cfg Config) claim(w http.ResponseWriter, r *http.Request) {
 		cfg.writeError(w, http.StatusServiceUnavailable, cellapi.CodeUnavailable, "the outbox is unavailable")
 		return
 	}
+	gzipped := readsGzip(r.Header.Values(cellapi.SnapshotEncodingsHeader))
 	out := cellapi.ClaimResponse{Commands: make([]cellapi.Command, 0, len(got))}
 	for _, c := range got {
+		snapshot, encoding := c.Snapshot, cellapi.SnapshotEncodingIdentity
+		switch {
+		case gzipped:
+			encoded, err := cellapi.EncodeSnapshotGzip(c.Snapshot)
+			if err != nil {
+				cfg.Logger.Error("cell gateway: encode a snapshot", "cell_id", id.CellID, "command_id", c.ID, "error", err)
+				cfg.writeError(w, http.StatusServiceUnavailable, cellapi.CodeUnavailable, "a snapshot does not encode")
+				return
+			}
+			snapshot, encoding = encoded, cellapi.SnapshotEncodingGzip
+		case len(c.Snapshot) > cellapi.MaxSnapshotBytes:
+			// A cell of an earlier release reads the identity only, and its release would
+			// not take these bytes: no retry changes that, so the command fails, with why.
+			reason := fmt.Sprintf("the snapshot is %d bytes, above the %d a cell that reads it only as it is takes; "+
+				"the cell's delivery agent must name %q in the %s header of its claims", len(c.Snapshot),
+				cellapi.MaxSnapshotBytes, cellapi.SnapshotEncodingGzip, cellapi.SnapshotEncodingsHeader)
+			claim := ports.DeliveryClaim{CellID: id.CellID, CommandID: c.ID, ClaimID: c.ClaimID}
+			if err := cfg.Outbox.Fail(r.Context(), claim, reason); err != nil {
+				cfg.Logger.Error("cell gateway: fail a command the cell cannot take", "cell_id", id.CellID, "command_id", c.ID, "error", err)
+			}
+			continue
+		}
 		out.Commands = append(out.Commands, cellapi.Command{
 			ID: c.ID, ClaimID: c.ClaimID, ClaimExpiresAt: c.ClaimExpiresAt, TenantID: c.TenantID,
 			EnvironmentUID: c.EnvironmentUID, PlacementEpoch: c.PlacementEpoch, Revision: c.Revision,
 			Kind: string(c.Kind), OperationID: c.OperationID, OperationKind: string(c.OperationKind),
-			SnapshotDigest: c.SnapshotDigest, Snapshot: c.Snapshot,
+			SnapshotDigest: c.SnapshotDigest, Snapshot: snapshot, SnapshotEncoding: encoding,
 		})
 	}
 	cfg.writeJSON(w, http.StatusOK, out)
+}
+
+// readsGzip is true when the claim's SnapshotEncodingsHeader names gzip. An encoding the
+// gateway does not know is passed over: a later agent may name one this gateway never sends.
+func readsGzip(values []string) bool {
+	for _, v := range values {
+		for _, e := range strings.Split(v, ",") {
+			if strings.TrimSpace(e) == cellapi.SnapshotEncodingGzip {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // decode reads the body as exactly one JSON object of v's fields, at most

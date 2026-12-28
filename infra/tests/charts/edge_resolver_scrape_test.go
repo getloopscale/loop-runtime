@@ -88,8 +88,8 @@ func TestCorePrometheusScrapesTheResolverOfEveryEdgePod(t *testing.T) {
 			if keeps["__meta_kubernetes_pod_label_app_kubernetes_io_name"] != "loop-edge" {
 				t.Errorf("the job keeps pods by %v, want app.kubernetes.io/name=loop-edge", keeps)
 			}
-			if keeps["__meta_kubernetes_pod_container_port_name"] != "resolver-metrics" {
-				t.Errorf("the job keeps ports by %v, want the chart's resolver-metrics port", keeps)
+			if keeps["__meta_kubernetes_pod_container_port_name"] != "resolver-metric" {
+				t.Errorf("the job keeps ports by %v, want the chart's resolver-metric port", keeps)
 			}
 		})
 	}

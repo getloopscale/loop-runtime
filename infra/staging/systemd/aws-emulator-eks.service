@@ -1,5 +1,8 @@
 # Runs the Kubernetes control plane and the nodes of every EKS cluster the emulator holds,
-# in kind, and answers their API servers' token reviews.
+# in kind, and answers their API servers' token reviews. The nodes of a zone in
+# /etc/loop-runtime-staging/zone-docker-hosts.json (task staging:zone-host) run on that zone
+# host's engine, and every VPC network is created with VPC_NETWORK_MTU of taskfiles/staging.yml,
+# which the WireGuard tunnel and the VXLAN over it carry.
 [Unit]
 Description=EKS provisioner for the AWS emulator
 BindsTo=aws-emulator.service
@@ -14,7 +17,7 @@ Environment=AWS_CONFIG_FILE=/var/lib/aws-emulator/.aws/emulator/9597/config
 Environment=AWS_REGION=us-east-1
 Environment=AWS_EC2_METADATA_DISABLED=true
 ExecStartPre=/bin/sh -c 'for i in $(seq 60); do curl -sf --cacert "$AWS_CA_BUNDLE" "$AWS_ENDPOINT_URL/__admin/health" >/dev/null && exit 0; sleep 1; done; echo "the emulator did not answer at $AWS_ENDPOINT_URL" >&2; exit 1'
-ExecStart=/opt/aws-emulator/current/eks-provisioner-linux-x64 --regions us-east-1 --state-dir /var/lib/aws-emulator-eks --listen :9598 --sts-aliases localhost:9597
+ExecStart=/opt/aws-emulator/current/eks-provisioner-linux-x64 --regions us-east-1 --state-dir /var/lib/aws-emulator-eks --listen :9598 --sts-aliases localhost:9597 --zone-docker-hosts /etc/loop-runtime-staging/zone-docker-hosts.json --vpc-network-mtu 1370
 Restart=on-failure
 RestartSec=5
 

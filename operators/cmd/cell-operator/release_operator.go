@@ -10,6 +10,7 @@ import (
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -20,6 +21,7 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 	"github.com/getloopscale/loop-runtime/operators/internal/releaseapply"
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
+	"github.com/getloopscale/loop-runtime/operators/internal/routes"
 )
 
 // ControllerReleaseOperator applies each EnvironmentRelease of the cell through the barrier
@@ -91,8 +93,20 @@ func addReleaseOperator(mgr ctrl.Manager, cfg config, restCfg *rest.Config, log 
 	if err != nil {
 		return fmt.Errorf("create the release operator's dynamic client: %w", err)
 	}
+	// The route probe reads and forwards outside the barrier: it writes nothing an
+	// environment holds.
+	// Each request of its client is bounded like the writes; the port forwards are bounded by
+	// the probe itself, and a client timeout would cut their streams.
+	probeCfg := rest.CopyConfig(restCfg)
+	probeCfg.Timeout = cfg.requestTimeout
+	kube, err := kubernetes.NewForConfig(probeCfg)
+	if err != nil {
+		return fmt.Errorf("create the route probe's client: %w", err)
+	}
+	prober := releaseapply.RouterProver{Routers: routes.Prober{Kube: kube, Namespace: cfg.routerNamespace, Selector: cfg.routerSelector,
+		Config: restCfg, Port: cfg.routerPort, Consecutive: cfg.routeProbeAnswers}}
 	return mgr.Add(&releaseLeader{mgr: mgr, client: c, dynamic: dyn, namespace: cfg.platformNamespace,
-		exempt: barrier.ExemptNamespaces(cfg.platformNamespace, cfg.startupNS...), log: log, started: started})
+		exempt: barrier.ExemptNamespaces(cfg.platformNamespace, cfg.startupNS...), log: log, started: started, routes: prober})
 }
 
 // releaseLeader runs on the replica that holds the Lease. It raises the leader generation
@@ -111,6 +125,8 @@ type releaseLeader struct {
 	log    logr.Logger
 	// started, when set, is called with the applier once the reconciler is registered.
 	started func(*releaseapply.Applier)
+	// routes proves the route of a server (B27).
+	routes releaseapply.RouteProver
 }
 
 var _ manager.LeaderElectionRunnable = (*releaseLeader)(nil)
@@ -126,7 +142,7 @@ func (l *releaseLeader) Start(ctx context.Context) error {
 	writes := &barrier.Store{Client: l.client, Namespace: l.namespace, Exempt: l.exempt}
 	applier := &releaseapply.Applier{
 		Client: l.client, Dynamic: l.dynamic, Reader: l.mgr.GetAPIReader(),
-		Writes: writes, Roots: &roots.Store{Writes: writes}, Generation: generation,
+		Writes: writes, Roots: &roots.Store{Writes: writes}, Generation: generation, Routes: l.routes,
 	}
 	r, err := releaseapply.New(releaseapply.Reconciler{
 		Client: l.client, Reader: l.mgr.GetAPIReader(), Effects: applier, Events: l.mgr.GetEventRecorder(releaseOperatorEvents),
