@@ -1,9 +1,13 @@
 # Version updates for every dependency manifest the repository keeps, so updates arrive as
-# small weekly pull requests instead of piling up as security alerts on main.
+# weekly pull requests instead of piling up as security alerts on main.
 #
 # Pull requests target develop, where all work lands; main only receives releases.
-# Minor and patch updates of each directory come grouped in one pull request; a major
-# update gets its own.
+# Dependabot reads this file from the default branch, main, so a change here takes effect
+# with the release that carries it.
+# Every update of an ecosystem, major and digest ones included, comes in one pull request a
+# week that spans all of its directories. One pull request per update left 26 of them open on
+# 2026-12-28, each with its own CI run. A major update that breaks the group is held back with
+# `@dependabot ignore <dependency> major` on that pull request, which then rebuilds without it.
 #
 # Directories left out on purpose:
 #   - infra/tests/e2e/fixtures/broken-build, malicious-dockerfile and the livetest
@@ -35,10 +39,9 @@ updates:
       prefix: build
       include: scope
     groups:
-      go-minor-and-patch:
-        update-types:
-          - minor
-          - patch
+      go:
+        patterns:
+          - "*"
 
   - package-ecosystem: npm
     directories:
@@ -56,10 +59,9 @@ updates:
       prefix: build
       include: scope
     groups:
-      npm-minor-and-patch:
-        update-types:
-          - minor
-          - patch
+      npm:
+        patterns:
+          - "*"
 
   - package-ecosystem: docker
     directories:
@@ -89,10 +91,9 @@ updates:
       prefix: build
       include: scope
     groups:
-      docker-minor-and-patch:
-        update-types:
-          - minor
-          - patch
+      docker:
+        patterns:
+          - "*"
 
   - package-ecosystem: github-actions
     directories:
