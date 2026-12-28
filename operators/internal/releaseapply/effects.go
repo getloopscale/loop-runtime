@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -21,6 +23,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
@@ -174,7 +177,9 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if len(open) > 0 {
 		// An attempt with no evidence of its end may still be stored: a pass that wrote again
 		// now could store a second object under its name, and the first attempt's would then
-		// never end. Nothing goes until the evidence arrives.
+		// never end. Nothing goes until the evidence arrives, and every pass says what it waits
+		// for: a wait no one sees is a release that stops for good without a word (#1246).
+		a.reportPending(ctx, release, env, open)
 		return reconcile.Result{RequeueAfter: pendingRetry}, nil
 	}
 	// The hold is what the absence proof stands on: every namespace has it before the first
@@ -475,6 +480,19 @@ func stalledByEffects(release *loopruntimev1.EnvironmentRelease) bool {
 // ReasonAttemptPending is the reason of the Event that names the barrier attempts a release
 // waits on.
 const ReasonAttemptPending = "AttemptPending"
+
+// reportPending logs and reports on release the attempts of its environment that have no
+// evidence of their end, with what each lacks.
+func (a *Applier) reportPending(ctx context.Context, release *loopruntimev1.EnvironmentRelease, env string, open []barrier.OpenAttempt) {
+	waits := make([]string, 0, len(open))
+	for _, o := range open {
+		waits = append(waits, fmt.Sprintf("%s (%s %s/%s %s/%s: %s)", o.ID, o.Verb, o.Group, o.Resource, o.Namespace, o.Name, o.Missing))
+	}
+	note := fmt.Sprintf("%d barrier attempt(s) of environment %s have no evidence of their end; nothing is written until they end: %s",
+		len(open), env, strings.Join(waits, "; "))
+	log.FromContext(ctx).Info("waiting for barrier attempts to end", "environment", env, "attempts", waits)
+	a.Events.Eventf(release, nil, corev1.EventTypeWarning, ReasonAttemptPending, "Apply", "%s", note)
+}
 
 func (a *Applier) stall(ctx context.Context, release *loopruntimev1.EnvironmentRelease, reason string, cause error) (reconcile.Result, error) {
 	st := *release.Status.DeepCopy()

@@ -391,6 +391,20 @@ var mutants = []mutant{
 		[]string{"TestExtraNeverWritesTheBarrierState"}},
 	{"the extra keys are committed with the caller's record", []edit{{"record.go", "r.Extra = maps.Clone(extra)\n\treturn s.write(ctx, environment, r)", "read.Extra = maps.Clone(extra)\n\treturn s.write(ctx, environment, read)"}},
 		[]string{"TestExtraNeverWritesTheBarrierState"}},
+	{"the admission chain's refusal is not an answer", []edit{{"evidence.go", "\tif !definite(code) && !admission {\n\t\treturn Evidence{}, false\n\t}\n\treturn Evidence{Attempt: attempt, Kind: EvidenceAnswer", "\tif !definite(code) {\n\t\treturn Evidence{}, false\n\t}\n\treturn Evidence{Attempt: attempt, Kind: EvidenceAnswer"}},
+		[]string{"TestAnAdmissionRefusalIsAnAnswer", "TestAnAdmissionRefusalAfterTheBarrierEndsTheAttempt"}},
+	{"a 500 is an admission refusal by its code alone", []edit{{"evidence.go", "code == http.StatusInternalServerError && reason == metav1.StatusReasonInternalError &&\n\t\tlen(causes) == 1 && strings.HasPrefix(causes[0], webhookCallFailed)", "code == http.StatusInternalServerError || strings.HasPrefix(\"\", webhookCallFailed)"}},
+		[]string{"TestNoOther5xxIsAnAnswer"}},
+	{"any 5xx with the dispatcher's cause is an admission refusal", []edit{{"evidence.go", "return code == http.StatusInternalServerError && reason", "return code >= 500 && reason"}},
+		[]string{"TestNoOther5xxIsAnAnswer"}},
+	{"the reason of the status is not checked", []edit{{"evidence.go", "reason == metav1.StatusReasonInternalError &&\n", "true &&\n"}},
+		[]string{"TestNoOther5xxIsAnAnswer"}},
+	{"a refusal with more causes than the dispatcher's is taken", []edit{{"evidence.go", "len(causes) == 1 && strings.HasPrefix(causes[0], webhookCallFailed)", "len(causes) >= 1 && strings.HasPrefix(causes[0], webhookCallFailed)"}},
+		[]string{"TestNoOther5xxIsAnAnswer"}},
+	{"the audit log's admission refusal ends nothing", []edit{{"evidence.go", "\tadmission := end != nil && admissionRefusal(end.Code, end.Reason, end.Causes)\n", "\tadmission := false\n"}},
+		[]string{"TestAnAdmissionRefusalInTheAuditLogEndsTheAttempt"}},
+	{"the record refuses the admission refusal's evidence", []edit{{"evidence.go", "if !definite(e.Code) && !(e.Admission && e.Code == http.StatusInternalServerError) {", "if !definite(e.Code) {"}},
+		[]string{"TestAnAdmissionRefusalIsAnAnswer", "TestAnAdmissionRefusalAfterTheBarrierEndsTheAttempt"}},
 }
 
 // causes are the failures that show a mutant caught for its guard, not for a problem of the
@@ -424,6 +438,13 @@ var causes = map[string]string{
 	"a moved object is a field another manager owns":               "between the rename and the apply",
 	"an apply writes over an object its check refuses":             "want no attempt and the check's error",
 	"a lost create race drops its answer":                          "want ErrApplyConflict with the 409 and the record's failure",
+	"the admission chain's refusal is not an answer":               "the admission chain's refusal is not evidence",
+	"a 500 is an admission refusal by its code alone":              "taken as evidence",
+	"any 5xx with the dispatcher's cause is an admission refusal":  "taken as evidence",
+	"the reason of the status is not checked":                      "another reason: taken as evidence",
+	"a refusal with more causes than the dispatcher's is taken":    "two causes: taken as evidence",
+	"the audit log's admission refusal ends nothing":               "the audit log's admission refusal ends nothing",
+	"the record refuses the admission refusal's evidence":          "the evidence does not end the attempt",
 }
 
 // mutantRound numbers the runs of TestMutationsAreCaught in one process (-count): each run's

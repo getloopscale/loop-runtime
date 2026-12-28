@@ -12,6 +12,10 @@ import (
 // The negative controls: each mutant breaks one guard of the production code and names the
 // tests that must fail with it, and what they must say (see package mutationtest).
 var mutants = []mutationtest.Mutant{
+	{Name: "a pass that waits for attempts says nothing", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\ta.reportPending(ctx, release, env, open)\n", To: ""}},
+		CaughtBy: []string{"TestAnUnansweredRootCreateIsNotSentAgain"},
+		Cause:    "reported nothing on the release"},
 	{Name: "a candidate is proven through the routes of the confirmed instance", Edits: []mutationtest.Edit{
 		{File: "componenthealth.go", From: "\tif p.Serving[c.Root.Name] != p.Roots[c.Root.Name] {\n", To: "\tif false {\n"}},
 		CaughtBy: []string{"TestARouteThatLeadsToTheConfirmedInstanceProvesNothingOfTheCandidate"},
