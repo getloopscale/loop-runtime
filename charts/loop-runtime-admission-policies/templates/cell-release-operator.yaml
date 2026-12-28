@@ -64,6 +64,9 @@ spec:
           args:
             - --controller=release-operator
             - --platform-namespace=loop-runtime-system
+            # The identity the operator runs as, which the hold of each namespace of an
+            # environment binds (vap-cell-delivery.yaml, loop-runtime-cell-operator-holds).
+            - --operator=system:serviceaccount:loop-runtime-system:{{ $sa }}
             # The barrier server's list (cell-barrier.yaml): no record opens for a namespace
             # the cleanup admission is not sent CREATEs in.
             - --startup-namespaces=cert-manager,cosign-system

@@ -56,6 +56,18 @@ func main() {
 		w.Header().Set("X-Router", r.Header.Get("X-Forwarded-Server"))
 		_, _ = io.WriteString(w, "ok\n")
 	})
+	// The bytes of the request body that reached the app, so a test tells a body the router
+	// delivered whole from one it delivered short or empty.
+	mux.HandleFunc("/length", func(w http.ResponseWriter, r *http.Request) {
+		n, err := io.Copy(io.Discard, r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("X-Pod", pod)
+		w.Header().Set("X-Router", r.Header.Get("X-Forwarded-Server"))
+		_, _ = fmt.Fprintf(w, "%d\n", n)
+	})
 	mux.HandleFunc("/echo", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{

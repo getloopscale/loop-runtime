@@ -214,6 +214,7 @@ func run(m *testing.M) (int, error) {
 const (
 	operatorRole        = "loop-runtime-delivery-operator"
 	operatorRecordRole  = "loop-runtime-delivery-operator-record"
+	operatorRegsRole    = "loop-runtime-delivery-operator-registrations"
 	operatorRoutersRole = "loop-runtime-delivery-operator-routers"
 	operatorListingRole = "loop-runtime-delivery-operator-inventory"
 	routersNamespace    = "traefik"
@@ -232,6 +233,7 @@ func bindOperator(ctx context.Context) (func(), error) {
 		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: operatorRole}},
 		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: operatorListingRole}},
 		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: platformNamespace, Name: operatorRecordRole}},
+		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: platformNamespace, Name: operatorRegsRole}},
 		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: routersNamespace, Name: operatorRoutersRole}},
 	} {
 		if err := admin.Get(ctx, client.ObjectKeyFromObject(role), role); err != nil {
@@ -244,6 +246,8 @@ func bindOperator(ctx context.Context) (func(), error) {
 			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: operatorRole}, Subjects: operatorSubject()},
 		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: platformNamespace, Name: name},
 			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: operatorRecordRole}, Subjects: operatorSubject()},
+		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: platformNamespace, Name: name + "-registrations"},
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: operatorRegsRole}, Subjects: operatorSubject()},
 		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: routersNamespace, Name: name},
 			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: operatorRoutersRole}, Subjects: operatorSubject()},
 	}

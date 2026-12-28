@@ -52,6 +52,9 @@ func buildService(ri renderScope, app AppManifestInput, port int) k8sService {
 // disables a route whose middleware does not exist. The entry point's rate limit runs before
 // it, so a flood is refused before a body is buffered.
 //
+// After the body cap, each route references its app's retry (buildRetry, #1838), which sends a
+// request Traefik could not deliver to one pod to another pod of the app.
+//
 // No other middleware here: one that sets security headers would replace the per-request CSP
 // nonce apps send (#59), and the cells' body-limit buffers the whole response, which would
 // hold a streamed answer until it ends. The cell snapshot adds one more at the end of each
@@ -107,6 +110,42 @@ func buildEnvironmentRouting(ri renderScope) ([]string, error) {
 // bodyLimitName is the name of an app's body-limit middleware, in the app's namespace.
 func bodyLimitName(resName string) string { return resName + "-body-limit" }
 
+// retryName is the name of an app's retry middleware, in the app's namespace.
+func retryName(resName string) string { return resName + "-retry" }
+
+// routeRetryAttempts is how many times a route tries a request in all: two pods of three dead
+// at once still leave it one more. routeRetryInitialInterval is the wait before the second.
+const (
+	routeRetryAttempts        = 3
+	routeRetryInitialInterval = "100ms"
+)
+
+// buildRetry is the app's retry (#1838). A pod that dies at once (an eviction for its disk, an
+// OOM kill, a lost node) stays among the servers of the cell's Traefik until the EndpointSlice
+// update reaches it, and the request Traefik balances to it there fails. The retry sends that
+// request to the app again, so the load balancer picks another pod. Traefik arms it only
+// around its proxy and disarms it once the request headers are written upstream, so a request
+// the app received is never sent twice, whatever its method; an answer of the app, or of a
+// Middleware before the proxy (the body cap's 413), goes to the client as it is. It follows the
+// body cap: the buffering Middleware reads the client's body once, and a retry in front of it
+// would buffer the already read body again and send the app an empty one. The dial to a dead
+// pod is bounded by the cell's dialTimeout (infra/helm/traefik/values.yaml).
+func buildRetry(ri renderScope, app AppManifestInput, resName string) traefikMiddleware {
+	return traefikMiddleware{
+		APIVersion: "traefik.io/v1alpha1",
+		Kind:       "Middleware",
+		Metadata: k8sMetadata{
+			Name:      retryName(resName),
+			Namespace: ri.ns,
+			Labels:    commonLabels(ri, app),
+		},
+		Spec: traefikMiddlewareSpec{Retry: &traefikRetry{
+			Attempts:        routeRetryAttempts,
+			InitialInterval: routeRetryInitialInterval,
+		}},
+	}
+}
+
 // RouteHeader is the request header the interceptor picks an app's InterceptorRoute by. The
 // app's route Middleware writes it at the edge, over any value the client sent, after Traefik
 // matched the host; its value is RouteHeaderValue of the route.
@@ -115,13 +154,14 @@ const RouteHeader = "X-LoopScale-Route"
 // routeHeaderMiddlewareName names the Middleware that writes an app's route header.
 func routeHeaderMiddlewareName(resName string) string { return resName + "-route" }
 
-// appRouteMiddlewares is what every route of an app references. A route to the interceptor
-// ends with the app's route header Middleware.
+// appRouteMiddlewares is what every route of an app references: its body cap, then its retry.
+// A route to the interceptor ends with the app's route header Middleware.
 func appRouteMiddlewares(ri renderScope, app AppManifestInput, resName string) []traefikRouteMiddleware {
 	var mws []traefikRouteMiddleware
 	if ri.AppRequestBodyLimit != NoRequestBodyLimit {
 		mws = append(mws, traefikRouteMiddleware{Name: bodyLimitName(resName), Namespace: ri.ns})
 	}
+	mws = append(mws, traefikRouteMiddleware{Name: retryName(resName), Namespace: ri.ns})
 	if isScaleToZero(app.Autoscaling) {
 		mws = append(mws, traefikRouteMiddleware{Name: routeHeaderMiddlewareName(resName), Namespace: ri.ns})
 	}
@@ -259,6 +299,7 @@ func buildIngressResources(ri renderScope, app AppManifestInput, port int) ([]st
 	if mw := buildBodyLimit(ri, app, resName); mw != nil {
 		docs.add(mw)
 	}
+	docs.add(buildRetry(ri, app, resName))
 	if mw := buildRouteHeader(ri, app, resName); mw != nil {
 		docs.add(mw)
 	}

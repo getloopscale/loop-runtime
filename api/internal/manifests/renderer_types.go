@@ -341,6 +341,14 @@ type traefikMiddleware struct {
 type traefikMiddlewareSpec struct {
 	Buffering *traefikBuffering `json:"buffering,omitempty"`
 	Headers   *traefikHeaders   `json:"headers,omitempty"`
+	Retry     *traefikRetry     `json:"retry,omitempty"`
+}
+
+// traefikRetry is the retry Middleware: attempts in all, the first one included, and the wait
+// before the second, which grows to at most twice that by the last.
+type traefikRetry struct {
+	Attempts        int    `json:"attempts"`
+	InitialInterval string `json:"initialInterval"`
 }
 
 // traefikHeaders is the headers Middleware: customRequestHeaders sets each request header,

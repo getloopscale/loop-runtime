@@ -205,6 +205,38 @@ type Unseen struct {
 	// component that exports it. Such an entry must go once the component runs, and Find
 	// reports it then.
 	Disabled Disabled
+	// Scope is set when the selector's series are one per value of a label the environment
+	// knows, such as each cell that has a registry writer. The selector is then judged once
+	// per value, and each must match; with no value the environment has nothing the alert
+	// covers, and nothing is required. Evidence and Disabled stay empty.
+	Scope *Scope
+}
+
+// Scope is a label and the values the environment runs, each of which must have a series.
+type Scope struct {
+	Label  string
+	Values []string
+}
+
+func (s *Scope) set() bool { return s != nil }
+
+// scoped is selector with label equal to value, for each selector it holds.
+func scoped(selector, label, value string) (string, error) {
+	tree, err := metricsql.Parse(selector)
+	if err != nil {
+		return "", fmt.Errorf("parse %q: %w", selector, err)
+	}
+	me, ok := tree.(*metricsql.MetricExpr)
+	if !ok || len(me.LabelFilterss) == 0 {
+		return "", fmt.Errorf("%s is not a selector", selector)
+	}
+	for i := range me.LabelFilterss {
+		if slices.ContainsFunc(me.LabelFilterss[i], func(f metricsql.LabelFilter) bool { return f.Label == label }) {
+			return "", fmt.Errorf("%s already filters on %s", selector, label)
+		}
+		me.LabelFilterss[i] = append(me.LabelFilterss[i], metricsql.LabelFilter{Label: label, Value: value})
+	}
+	return string(me.AppendString(nil)), nil
 }
 
 // Disabled is a component the environment does not run yet.
@@ -253,6 +285,12 @@ func FirstEvent(selector, reason string) (Unseen, error) {
 // judged by its evidence.
 func Find(ctx context.Context, rules []Rule, query Query, unseen map[string]Unseen) (absent []Absent, stale, running []string, err error) {
 	for s, u := range unseen {
+		if u.Scope.set() {
+			if u.Scope.Label == "" || u.Evidence != "" || u.Disabled != (Disabled{}) {
+				return nil, nil, nil, fmt.Errorf("%s: a scoped entry names its label and has no evidence and no disabled component", s)
+			}
+			continue
+		}
 		if u.Disabled == (Disabled{}) {
 			continue
 		}
@@ -275,6 +313,25 @@ func Find(ctx context.Context, rules []Rule, query Query, unseen map[string]Unse
 	for alert, selectors := range byAlert {
 		for _, s := range selectors {
 			read[s] = true
+			if u, ok := unseen[s]; ok && u.Scope.set() {
+				for _, v := range u.Scope.Values {
+					one, err := scoped(s, u.Scope.Label, v)
+					if err != nil {
+						return nil, nil, nil, fmt.Errorf("alert %s: %w", alert, err)
+					}
+					n, asked := count[one]
+					if !asked {
+						if n, err = query(ctx, "last_over_time("+one+"["+Lookback+"])"); err != nil {
+							return nil, nil, nil, fmt.Errorf("alert %s, %s: %w", alert, one, err)
+						}
+						count[one] = n
+					}
+					if n == 0 {
+						absent = append(absent, Absent{Alert: alert, Selector: one})
+					}
+				}
+				continue
+			}
 			if u, ok := unseen[s]; ok {
 				s = u.Evidence
 			}
@@ -295,7 +352,7 @@ func Find(ctx context.Context, rules []Rule, query Query, unseen map[string]Unse
 			stale = append(stale, s)
 			continue
 		}
-		if u.Disabled == (Disabled{}) {
+		if u.Disabled == (Disabled{}) || u.Scope.set() {
 			continue
 		}
 		n, err := query(ctx, "last_over_time("+u.Disabled.Running+"["+Lookback+"])")

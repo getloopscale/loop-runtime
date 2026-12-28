@@ -6,6 +6,8 @@ package routes_test
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -205,4 +207,50 @@ func TestARouterThePortForwardCannotReachHoldsTheRoute(t *testing.T) {
 		return reach(ctx, pod)
 	}
 	notConverged(t, p.Serves(context.Background(), route), "traefik-1 cannot be reached")
+}
+
+// dyingForward is a port forward to target that carries one connection and then dies, as
+// client-go's forward does when one of its connections fails: the local port is closed and
+// every later dial to it is refused.
+func dyingForward(t *testing.T, target string) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		in, err := l.Accept()
+		_ = l.Close()
+		if err != nil {
+			return
+		}
+		defer in.Close()
+		out, err := net.Dial("tcp", target)
+		if err != nil {
+			return
+		}
+		defer out.Close()
+		go func() { _, _ = io.Copy(out, in) }()
+		_, _ = io.Copy(in, out)
+	}()
+	return l.Addr().String()
+}
+
+// A port forward that dies while a router is asked does not hold the route: the probe opens
+// it again and keeps asking, within the same attempts (#1841).
+func TestAPortForwardThatDiesIsOpenedAgain(t *testing.T) {
+	r := newRouter(t, served(2))
+	p := probeOf(t, 3, r)
+	opened := 0
+	p.Forward = func(_ context.Context, _ corev1.Pod) (string, func(), error) {
+		opened++
+		return dyingForward(t, r.srv.Listener.Addr().String()), func() {}, nil
+	}
+	if err := p.Serves(context.Background(), route); err != nil {
+		t.Fatalf("the probe through a forward that dies after each connection: %v, want converged", err)
+	}
+	if opened < 2 {
+		t.Fatalf("the forward was opened %d times, want it opened again once it died", opened)
+	}
 }

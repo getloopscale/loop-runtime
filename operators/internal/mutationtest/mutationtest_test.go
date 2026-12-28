@@ -40,6 +40,29 @@ func TestOnlyTheNamedFailureCatchesAMutant(t *testing.T) {
 	}
 }
 
+// A test binary that exits before its first test, as when TestMain cannot get the webhook it
+// serves to answer, ran none of the tests that name the mutant. The run says nothing about the
+// mutant: the problem names that, and none of the words of a mutant that survived.
+func TestARunThatEndsBeforeItsTestsGivesNoVerdict(t *testing.T) {
+	m := mutationtest.Mutant{Name: "a guard removed", CaughtBy: []string{"TestGuard", "TestOther"}, Cause: "want refused"}
+	failed := errors.New("exit status 2")
+	for _, out := range []string{
+		"Internal error occurred: failed calling webhook \"guard.example\": failed to call webhook: Post \"https://127.0.0.1:46791/guard?timeout=10s\": context deadline exceeded\nFAIL\tpkg\t18.352s\n",
+		"start envtest: default namespace didn't register within deadline: context deadline exceeded\nFAIL\tpkg\t34.794s\n",
+	} {
+		problems := mutationtest.Judge(m, []byte(out), failed)
+		if len(problems) != 1 || !strings.HasPrefix(problems[0], "no verdict: the test binary exited before its tests ran") {
+			t.Fatalf("a run that ended before its tests: want one problem that says it gives no verdict, got %q", problems)
+		}
+		if strings.Contains(problems[0], "did not fail") || strings.Contains(problems[0], "but not with") {
+			t.Fatalf("a run that ended before its tests is reported in the words of a surviving mutant: %q", problems[0])
+		}
+		if !strings.Contains(problems[0], "context deadline exceeded") {
+			t.Fatalf("the problem leaves out the run's output: %q", problems[0])
+		}
+	}
+}
+
 // A mutant whose tests run past its timeout is a hung mutant: it counts as killed only when its
 // tests failed for its cause before it hung, and otherwise the problem says it hung, so one
 // mutant stuck waiting neither passes for caught nor holds up the others' verdict.

@@ -57,7 +57,7 @@ func newSequenceOperator(cfg *rest.Config, env, ns string) (*sequenceOperator, e
 	}
 	writes := &barrier.Store{Client: c, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces(platformNamespace)}
 	rs := &roots.Store{Writes: writes}
-	applier := &releaseapply.Applier{Client: c, Dynamic: d, Reader: c, Writes: writes, Roots: rs, Generation: 1}
+	applier := &releaseapply.Applier{Client: c, Dynamic: d, Reader: c, Writes: writes, Roots: rs, Generation: 1, Operator: operatorSubject()[0]}
 	rec, err := releaseapply.New(releaseapply.Reconciler{Client: c, Reader: c, Effects: applier, Events: events.NewFakeRecorder(100)})
 	if err != nil {
 		return nil, err

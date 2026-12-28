@@ -38,6 +38,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -316,6 +317,20 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		_ = admin.Delete(context.Background(), restoring)
 		_ = srv.Close()
 	}
+	// The API server serves the ScaledObject listing the guard makes before any review reaches
+	// the guard. Until the watch cache of the CRD envtest just installed is up, the API server
+	// answers that listing with 429 "storage is (re)initializing" and Retry-After: 1, and
+	// client-go waits and asks again inside the review: every first review took about 1 s on
+	// the ops runner, against 1 ms for later ones, and on a loaded runner the wait ran past the
+	// registration's 10 s, which ended TestMain (#1831).
+	var unserved error
+	if err := wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 2*time.Minute, true, func(ctx context.Context) (bool, error) {
+		_, unserved = scalebounds.ScaledObjectOf(ctx, reader, platformNamespace, "probe")
+		return unserved == nil, nil
+	}); err != nil {
+		stop()
+		return nil, fmt.Errorf("the API server did not serve the guard's listing of ScaledObjects within two minutes: %w (last answer: %v)", err, unserved)
+	}
 	for _, obj := range []client.Object{cfg, hold, restoring} {
 		if err := admin.Create(ctx, obj); err != nil {
 			stop()
@@ -329,28 +344,49 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		stop()
 		return nil, err
 	}
-	dep := deployment(ns, "probe", 1)
-	if err := admin.Create(ctx, dep); err != nil {
+	if err := awaitGuard(time.Now().Add(2*time.Minute), 200*time.Millisecond, sawGuard.Load, func(i int32) error { return probeGuard(ctx, ns, i) }); err != nil {
 		stop()
 		return nil, err
 	}
-	deadline := time.Now().Add(2 * time.Minute)
-	for i := int32(2); !sawGuard.Load(); i++ {
-		if time.Now().After(deadline) {
-			stop()
-			return nil, errors.New("the API server did not call the guard within two minutes")
-		}
-		_ = admin.Get(ctx, client.ObjectKeyFromObject(dep), dep)
-		dep.Spec.Replicas = &i
-		_ = admin.Update(ctx, dep)
-		scale := &autoscalingv1.Scale{}
-		if admin.SubResource("scale").Get(ctx, dep, scale) == nil {
-			scale.Spec.Replicas = i + 100
-			_ = admin.SubResource("scale").Update(ctx, dep, client.WithSubResourceBody(scale))
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
 	return stop, nil
+}
+
+// awaitGuard runs step, with 1, 2, 3 and so on, every interval until seen reports that the API
+// server called the guard, and fails once deadline passes, with the last error of a step. An
+// error of a step is the guard not being ready yet, not a failure of the probe: the first review
+// goes to a guard whose server and client have not served one, and on a loaded runner it can
+// run out of the registration's 10 s (#1831).
+func awaitGuard(deadline time.Time, interval time.Duration, seen func() bool, step func(i int32) error) error {
+	var last error
+	for i := int32(1); !seen(); i++ {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the API server did not call the guard within two minutes (last write of the probe: %v)", last)
+		}
+		last = step(i)
+		time.Sleep(interval)
+	}
+	return nil
+}
+
+// probeGuard creates the probe Deployment in ns while it is not there, and otherwise changes
+// its replicas to i, through the Deployment and through its scale subresource.
+func probeGuard(ctx context.Context, ns string, i int32) error {
+	dep := deployment(ns, "probe", i)
+	if err := admin.Get(ctx, client.ObjectKeyFromObject(dep), dep); apierrors.IsNotFound(err) {
+		return admin.Create(ctx, dep)
+	} else if err != nil {
+		return err
+	}
+	dep.Spec.Replicas = &i
+	if err := admin.Update(ctx, dep); err != nil {
+		return err
+	}
+	scale := &autoscalingv1.Scale{}
+	if err := admin.SubResource("scale").Get(ctx, dep, scale); err != nil {
+		return err
+	}
+	scale.Spec.Replicas = i + 100
+	return admin.SubResource("scale").Update(ctx, dep, client.WithSubResourceBody(scale))
 }
 
 // newEnvironment creates the namespace of an environment, labelled as the operator labels it,

@@ -66,6 +66,7 @@ func (s clusterStub) calls() string {
 // revision, sealed when $STUB/stays-sealed exists.
 var rollCommands = map[string]string{
 	"helmfile": `echo "helmfile $*" >>"$STUB/calls"
+if [[ "$*" == *"name=openbao-init template"* ]]; then cat "$STUB/init-render" 2>/dev/null || echo "kind: Job"; exit 0; fi
 if [[ "$*" == *"name=openbao sync"* ]]; then
   if [[ -s "$STUB/claims" && "$(<"$STUB/claims")" != *audit* ]]; then
     echo "StatefulSet.apps \"openbao\" is invalid: spec: Forbidden" >&2; exit 1
@@ -75,6 +76,10 @@ fi
 `,
 	"kubectl": `[[ "$*" == *" get "* ]] || echo "kubectl $*" >>"$STUB/calls"
 case "$*" in
+  *"get configmap openbao-init-input"*) [[ ! -e "$STUB/init-recorded" ]] || cat "$STUB/init-recorded" ;;
+  *"create configmap openbao-init-input"*) digest="$*"; digest="${digest##*--from-literal=digest=}"; digest="${digest%% *}"
+    printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: openbao-init-input\ndata:\n  digest: %s\n' "$digest" ;;
+  *"apply -f -"*) input=$(cat); [[ "$input" != *"name: openbao-init-input"* ]] || sed -n 's/^  digest: //p' <<<"$input" >"$STUB/init-recorded" ;;
   *"get statefulset openbao"*volumeClaimTemplates*) cat "$STUB/claims" ;;
   *"get statefulset openbao"*updateRevision*) cat "$STUB/revision" ;;
   *"get statefulset openbao"*) echo 1 ;;
@@ -85,9 +90,12 @@ case "$*" in
   *"bao status -format=json"*) printf '{\n  "initialized": true,\n  "sealed": %s\n}\n' "$(<"$STUB/sealed")" ;;
   *"get secret loop-runtime-openbao-approle"*) echo "role secret" ;;
   *"get nodes"*) echo 10.40.0.9 ;;
-  *"apply -f -"*) cat >/dev/null ;;
   *"create secret"*) echo "kind: Secret" ;;
 esac
+`,
+	// helm status openbao-init: the release's state, $STUB/init-status (deployed by default).
+	"helm": `[[ "$*" == *"status openbao-init"* ]] || exit 1
+printf '{"info":{"status":"%s"}}' "$(cat "$STUB/init-status" 2>/dev/null || echo deployed)"
 `,
 }
 
@@ -215,5 +223,69 @@ func TestOpenBaoAuditCheck(t *testing.T) {
 				t.Errorf("want a failure saying %q, got %v:\n%s", tc.want, err, out)
 			}
 		})
+	}
+}
+
+// openbao-init's Job is a post-upgrade hook, and a sync upgrades the release every time, so
+// every staging deploy ran it and waited for it: 37 s on 88ce4e4 (2026-12-28) for a commit that
+// changed nothing it renders. It runs when what the release renders differs from what its last
+// good run rendered, or when that run did not leave the release deployed (#1856).
+func runOpenBaoInit(t *testing.T, state map[string]string) (clusterStub, string) {
+	t.Helper()
+	state["claims"], state["revision"], state["pod"], state["sealed"] = "data audit ", "same", "same", "false"
+	state["environment.yaml"] = "cellIdentity:\n  enabled: false\n"
+	s := newClusterStub(t, rollCommands, state)
+	out, err := s.run("openbao.sh", "CELL_IDENTITY_ENVIRONMENT_FILE="+filepath.Join(s.dir, "environment.yaml"), "OPENBAO_AWS_KMS_KEY_ID=key",
+		"OPENBAO_SEAL_ACCESS_KEY_ID=id", "OPENBAO_SEAL_SECRET_ACCESS_KEY=secret", "OPENBAO_ROLL_TIMEOUT_SECONDS=2", "OPENBAO_ROLL_POLL_SECONDS=0.1")
+	if err != nil {
+		t.Fatalf("openbao.sh: %v\n%s", err, out)
+	}
+	return s, out
+}
+
+func recordedInit(t *testing.T, s clusterStub) string {
+	t.Helper()
+	b, _ := os.ReadFile(filepath.Join(s.dir, "init-recorded"))
+	return strings.TrimSpace(string(b))
+}
+
+func TestOpenBaoInitRunsAndRecordsWhatItRenderedOnAFreshCluster(t *testing.T) {
+	s, _ := runOpenBaoInit(t, map[string]string{"init-render": "kind: Job\nimage: openbao:2.5.4\n"})
+	if !strings.Contains(s.calls(), "--selector name=openbao-init sync") {
+		t.Fatalf("a cluster with no record of openbao-init did not run it:\n%s", s.calls())
+	}
+	if recordedInit(t, s) == "" {
+		t.Error("openbao-init ran and nothing recorded what it rendered")
+	}
+}
+
+func TestOpenBaoInitIsNotRunAgainWhenWhatItRendersDidNotChange(t *testing.T) {
+	first, _ := runOpenBaoInit(t, map[string]string{"init-render": "kind: Job\nimage: openbao:2.5.4\n"})
+	s, out := runOpenBaoInit(t, map[string]string{"init-render": "kind: Job\nimage: openbao:2.5.4\n", "init-recorded": recordedInit(t, first)})
+	if strings.Contains(s.calls(), "--selector name=openbao-init sync") {
+		t.Errorf("openbao-init ran again for the same rendered release:\n%s", s.calls())
+	}
+	if !strings.Contains(out, "openbao-init renders what its last run did") {
+		t.Errorf("the skipped run is not said in the log:\n%s", out)
+	}
+}
+
+func TestOpenBaoInitRunsWhenWhatItRendersChanged(t *testing.T) {
+	first, _ := runOpenBaoInit(t, map[string]string{"init-render": "kind: Job\nimage: openbao:2.5.4\n"})
+	before := recordedInit(t, first)
+	s, _ := runOpenBaoInit(t, map[string]string{"init-render": "kind: Job\nimage: openbao:2.5.5\n", "init-recorded": before})
+	if !strings.Contains(s.calls(), "--selector name=openbao-init sync") {
+		t.Fatalf("openbao-init did not run for a changed release:\n%s", s.calls())
+	}
+	if after := recordedInit(t, s); after == before || after == "" {
+		t.Errorf("the record still holds the previous render (%q), want the new one", after)
+	}
+}
+
+func TestOpenBaoInitRunsAgainWhenItsLastRunDidNotEndDeployed(t *testing.T) {
+	first, _ := runOpenBaoInit(t, map[string]string{"init-render": "kind: Job\n"})
+	s, _ := runOpenBaoInit(t, map[string]string{"init-render": "kind: Job\n", "init-recorded": recordedInit(t, first), "init-status": "failed"})
+	if !strings.Contains(s.calls(), "--selector name=openbao-init sync") {
+		t.Errorf("a release left failed was not run again:\n%s", s.calls())
 	}
 }

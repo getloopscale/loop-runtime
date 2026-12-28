@@ -12,6 +12,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -53,9 +54,22 @@ var effectReasons = []string{ReasonSnapshotInvalid, ReasonObjectInvalid, ReasonO
 // roots: the effects never write over it.
 var ErrNotOwned = errors.New("the object exists and no root of the environment controls it")
 
+// ErrRecordNamespaces: the environment's record holds other namespaces than its registration
+// authorizes. The record's namespaces are fixed when it opens, and the absence proof lists only
+// those, so the effects write nothing in the environment rather than in a namespace off it.
+var ErrRecordNamespaces = errors.New("the environment's record holds other namespaces than its registration authorizes")
+
+// ErrNotRegistered: the release's environment has no single registration in the cell that
+// authorizes the release's namespace.
+var ErrNotRegistered = errors.New("the release's environment is not registered for its namespace")
+
 // FieldManagerObjects is the manager that holds the fields of the objects the effects apply,
 // between attempts (barrier.Writer.Apply).
 const FieldManagerObjects = "loop-cell-operator-objects"
+
+// registrationRetry is how long the effects wait for the registration to authorize the
+// environment's namespaces before they read it again.
+const registrationRetry = 10 * time.Second
 
 // pendingRetry is how long the effects wait for an open attempt to end before they read
 // again.
@@ -85,6 +99,9 @@ type Applier struct {
 	Rules map[health.Role]ComponentRule
 	// Routes proves the routes of servers (B27). Without it no server is Ready.
 	Routes RouteProver
+	// Operator is the subject the hold of each namespace of an environment binds: the
+	// identity the operator writes as.
+	Operator rbacv1.Subject
 }
 
 // Environment is the name of a release's environment in the barrier's record.
@@ -128,10 +145,16 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		return a.stall(ctx, release, ReasonSnapshotInvalid, err)
 	}
 	env, ns := Environment(release), release.Namespace
-	if err := a.Writes.Open(ctx, env, a.Generation, ns); err != nil {
+	namespaces, err := a.namespacesOf(ctx, release)
+	if err != nil {
 		return reconcile.Result{}, err
 	}
-	if err := a.fence(ctx, env); err != nil {
+	if len(namespaces) == 0 {
+		// The registration authorizes no namespace yet (the tenant controller writes it
+		// before the namespaces), or only carries the tombstone: nothing opens.
+		return reconcile.Result{RequeueAfter: registrationRetry}, nil
+	}
+	if err := a.open(ctx, env, namespaces); err != nil {
 		return reconcile.Result{}, err
 	}
 	if err := a.Roots.Open(ctx, env, ns); err != nil {
@@ -149,6 +172,12 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		// now could store a second object under its name, and the first attempt's would then
 		// never end. Nothing goes until the evidence arrives.
 		return reconcile.Result{RequeueAfter: pendingRetry}, nil
+	}
+	// The hold is what the absence proof stands on: every namespace has it before the first
+	// write the proof has to account for, and a record a pass before this one opened without
+	// it gets it here first (backfill).
+	if err := w.HoldAll(ctx, namespaces, a.Operator); err != nil {
+		return reconcile.Result{}, err
 	}
 	components := make([]roots.Component, 0, len(snap.Roots))
 	for _, r := range snap.Roots {
@@ -455,13 +484,74 @@ var _ Effects = (*Applier)(nil)
 // left open end on their evidence: an attempt of a lost answer holds the status's fields,
 // and no write goes until it ends (barrier.ErrAttemptPending).
 func (a *Applier) statusWriter(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (*barrier.Writer, error) {
-	if err := a.Writes.Open(ctx, Environment(release), a.Generation, release.Namespace); err != nil {
+	namespaces, err := a.namespacesOf(ctx, release)
+	if err != nil {
 		return nil, err
 	}
-	if err := a.fence(ctx, Environment(release)); err != nil {
+	if len(namespaces) == 0 {
+		return nil, fmt.Errorf("status of release %s/%s: %w: the registration authorizes no namespace yet", release.Namespace, release.Name, ErrNotRegistered)
+	}
+	if err := a.open(ctx, Environment(release), namespaces); err != nil {
 		return nil, err
 	}
-	return a.endAttempts(ctx, release)
+	w, err := a.endAttempts(ctx, release)
+	if err != nil {
+		return nil, err
+	}
+	if err := w.HoldAll(ctx, namespaces, a.Operator); err != nil {
+		return nil, err
+	}
+	return w, nil
+}
+
+// namespacesOf returns, sorted, the namespaces the registration of release's environment
+// authorizes, App and Run: the cell's one registration whose identity is the release's
+// environment, which must authorize the release's namespace. None, when it authorizes none
+// yet.
+func (a *Applier) namespacesOf(ctx context.Context, release *loopruntimev1.EnvironmentRelease) ([]string, error) {
+	var regs loopruntimev1.EnvironmentRegistrationList
+	if err := a.Reader.List(ctx, &regs, client.InNamespace(a.Writes.Namespace)); err != nil {
+		return nil, fmt.Errorf("list the cell's registrations: %w", err)
+	}
+	env := Environment(release)
+	var found []loopruntimev1.EnvironmentRegistration
+	for _, r := range regs.Items {
+		if r.Spec.Identity.EnvironmentUID == env {
+			found = append(found, r)
+		}
+	}
+	if len(found) != 1 {
+		return nil, fmt.Errorf("%w: %s has %d registrations in %s", ErrNotRegistered, env, len(found), a.Writes.Namespace)
+	}
+	names := make([]string, 0, len(found[0].Spec.Namespaces))
+	for _, n := range found[0].Spec.Namespaces {
+		names = append(names, n.Name)
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	if !slices.Contains(names, release.Namespace) {
+		return nil, fmt.Errorf("%w: the registration of %s authorizes %v, not %s", ErrNotRegistered, env, names, release.Namespace)
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+// open opens the environment's record with namespaces, and fences it at the applier's
+// generation. A record already open with other namespaces is not widened
+// (ErrRecordNamespaces): its namespaces are fixed when it opens.
+func (a *Applier) open(ctx context.Context, env string, namespaces []string) error {
+	if err := a.Writes.Open(ctx, env, a.Generation, namespaces...); err != nil {
+		return err
+	}
+	rec, err := a.Writes.Get(ctx, env)
+	if err != nil {
+		return err
+	}
+	if got := slices.Sorted(slices.Values(rec.Namespaces)); !slices.Equal(got, namespaces) {
+		return fmt.Errorf("%w: the record of %s holds %v, the registration authorizes %v", ErrRecordNamespaces, env, got, namespaces)
+	}
+	return a.fence(ctx, env)
 }
 
 // fence makes the applier's generation the current one of the environment's record, before

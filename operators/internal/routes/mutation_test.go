@@ -14,7 +14,7 @@ import (
 // what the test prints only when the guard is gone: "(<nil>)" is srv-r1 taken for drained.
 var mutants = []mutationtest.Mutant{
 	{Name: "the probe skips a router pod it cannot reach", Edits: []mutationtest.Edit{
-		{File: "probe.go", From: "\tif err != nil {\n\t\treturn fmt.Errorf(\"%w: router pod %s/%s cannot be reached: %w\", ErrNotConverged, pod.Namespace, pod.Name, err)", To: "\tif err != nil {\n\t\treturn nil\n\t\treturn fmt.Errorf(\"%w: router pod %s/%s cannot be reached: %w\", ErrNotConverged, pod.Namespace, pod.Name, err)"}},
+		{File: "probe.go", From: "\tif _, err := way.address(); err != nil {\n\t\treturn fmt.Errorf(\"%w: router pod %s/%s cannot be reached: %w\", ErrNotConverged, pod.Namespace, pod.Name, err)", To: "\tif _, err := way.address(); err != nil {\n\t\treturn nil\n\t\treturn fmt.Errorf(\"%w: router pod %s/%s cannot be reached: %w\", ErrNotConverged, pod.Namespace, pod.Name, err)"}},
 		CaughtBy: []string{"TestARouterThePortForwardCannotReachHoldsTheRoute"}, Cause: "cannot be reached"},
 	{Name: "the probe asks only the first router pod", Edits: []mutationtest.Edit{
 		{File: "probe.go", From: "\t\tasked++\n\t}", To: "\t\tasked++\n\t\tbreak\n\t}"}},
@@ -32,8 +32,11 @@ var mutants = []mutationtest.Mutant{
 		{File: "probe.go", From: "\tif asked == 0 {\n", To: "\tif asked < 0 {\n"}},
 		CaughtBy: []string{"TestNoRouterToAskProvesNothing"}, Cause: "no router pod"},
 	{Name: "the probe asks one host of the route", Edits: []mutationtest.Edit{
-		{File: "probe.go", From: "\t\tif err := p.servesOn(ctx, pod, address, host, route.Revision); err != nil {\n\t\t\treturn err\n\t\t}\n", To: "\t\tif err := p.servesOn(ctx, pod, address, host, route.Revision); err != nil {\n\t\t\treturn err\n\t\t}\n\t\tbreak\n"}},
+		{File: "probe.go", From: "\t\tif err := p.servesOn(ctx, pod, way, host, route.Revision); err != nil {\n\t\t\treturn err\n\t\t}\n", To: "\t\tif err := p.servesOn(ctx, pod, way, host, route.Revision); err != nil {\n\t\t\treturn err\n\t\t}\n\t\tbreak\n"}},
 		CaughtBy: []string{"TestEveryRouterServingTheInstanceConverges"}, Cause: "want 3 per host"},
+	{Name: "a forward that died is dialed again", Edits: []mutationtest.Edit{
+		{File: "probe.go", From: "\t\t\t// A forward that died refuses the dial: one more forward, for this request.\n\t\t\tway.close()\n", To: "\t\t\t// A forward that died refuses the dial: one more forward, for this request.\n"}},
+		CaughtBy: []string{"TestAPortForwardThatDiesIsOpenedAgain"}, Cause: "want converged"},
 	{Name: "a disabled weighted service serves its weights", Edits: []mutationtest.Edit{
 		{File: "weights.go", From: "if wrr.Status == \"disabled\" {", To: "if false {"}},
 		CaughtBy: []string{"TestReplicaThatCannotShowItsWeightsServesNone"}},
