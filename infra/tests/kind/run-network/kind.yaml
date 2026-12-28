@@ -1,0 +1,12 @@
+# The kind cluster of the run namespace's network tests: the node of the operator apply tests
+# (Kubernetes v1.34.11, the cells' version), without kindnet. kindnet enforces a NetworkPolicy's
+# ingress and ignores its egress (measured 2026-12-27: an egress deny-all let 3 of 3 probes
+# through), and a run's namespace is held by its egress. install.sh installs Calico instead.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking:
+  disableDefaultCNI: true
+  podSubnet: 192.168.0.0/16
+nodes:
+  - role: control-plane
+    image: kindest/node:v1.34.11@sha256:44e222ee2132dab25ff87301682f89eb82c7880ea3a1bf543bfe9708fd08d67d

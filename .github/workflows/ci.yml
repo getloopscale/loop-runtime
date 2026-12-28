@@ -107,6 +107,7 @@ jobs:
             operator_kind:
               - 'operators/**'
               - 'infra/tests/kind/operator-apply/**'
+              - 'infra/tests/kind/run-network/**'
               # install.sh renders the cell delivery RBAC from this chart.
               - 'charts/loop-runtime-admission-policies/**'
               - 'charts/loop-runtime-common/**'

@@ -161,3 +161,68 @@ jobs:
           kubectl get events -A --sort-by=.lastTimestamp | tail -n 200
           kubectl -n argo-rollouts logs deploy/argo-rollouts --tail=300
           kubectl -n traefik logs deploy/traefik --tail=200
+
+  # The network policies of a workflow run's namespace (operators/internal/runnetkind) need a
+  # CNI that enforces egress, which the cell's kindnet does not: this cluster runs Calico,
+  # pinned by manifest sha256 and image digest (infra/tests/kind/run-network/install.sh). The
+  # test checks the CNI refuses an egress deny-all before it asserts anything of a run.
+  run-network:
+    name: run namespace network policies against kind with Calico
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GOWORK: "off"
+      CLUSTER: run-network
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+          path: loop-runtime
+
+      - uses: ./loop-runtime/.github/actions/setup-go-cached
+        with:
+          go-version-file: operators/go.mod
+          scope: public
+
+      - name: Tools from the lock
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          lock="${RUNNER_TEMP}/kind-tools.lock"
+          grep -P '^yq\t' infra/tools/tools.lock >"${lock}"
+          grep -P '^kubectl\t' infra/tests/kind/operator-apply/kubectl.lock >>"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+
+      - name: Install kind
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          version=$(yq -e '.vars.KIND_VERSION' taskfiles/staging.yml)
+          sum=$(yq -e '.vars.KIND_SHA256' taskfiles/staging.yml)
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/kind" "https://github.com/kubernetes-sigs/kind/releases/download/$version/kind-linux-amd64"
+          echo "$sum  $RUNNER_TEMP/kind" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/kind"
+          sudo mv "$RUNNER_TEMP/kind" /usr/local/bin/kind
+          kind version
+          [ "$(command -v kubectl)" = "${RUNNER_TEMP}/tools/kubectl" ] || { echo "kubectl is not the locked one" >&2; exit 1; }
+
+      - name: Vet the run network tests
+        working-directory: loop-runtime/operators
+        run: go vet -tags kind ./internal/runnetkind/
+
+      - name: Cluster with Calico in kind
+        working-directory: loop-runtime
+        run: bash infra/tests/kind/run-network/install.sh "$CLUSTER"
+
+      - name: Run namespace network policies
+        working-directory: loop-runtime/operators
+        run: go test -tags kind -count=1 -timeout 15m -v ./internal/runnetkind/
+
+      - name: Cluster state after a failure
+        if: failure()
+        run: |
+          kubectl get nodes -o wide
+          kubectl get pods,networkpolicies -A -o wide
+          kubectl get events -A --sort-by=.lastTimestamp | tail -n 200
+          kubectl -n kube-system logs daemonset/calico-node --tail=200

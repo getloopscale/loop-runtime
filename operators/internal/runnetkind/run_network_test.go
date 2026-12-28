@@ -3,7 +3,7 @@
 
 //go:build kind
 
-package kindtest
+package runnetkind
 
 import (
 	"context"
@@ -93,6 +93,7 @@ func reach(t *testing.T, ns, name, url string, aliases []corev1.HostAlias) int {
 // refusal is checked first from a namespace without policies, where the same probe gets
 // through, so a refusal is the policy's and not a probe that could never connect.
 func TestARunPodReachesOnlyTheRunGate(t *testing.T) {
+	requireEgressEnforced(t)
 	ctx := context.Background()
 	image := backendImage(t)
 	runNS, openNS, otherNS := "run-net-"+runID, "run-open-"+runID, "run-other-"+runID
@@ -178,7 +179,7 @@ func TestARunPodReachesOnlyTheRunGate(t *testing.T) {
 			break
 		}
 		if i == 5 {
-			t.Fatal("the run namespace still reaches the decoy under its policies: the cluster does not enforce NetworkPolicy")
+			t.Fatal("the run namespace still reaches the decoy under its policies: the run's policies do not hold the namespace's egress")
 		}
 		time.Sleep(5 * time.Second)
 	}
