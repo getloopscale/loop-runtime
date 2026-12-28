@@ -110,6 +110,7 @@ group_of() {
     ApplyProtection|ApplyProtocol|FieldOwnership) echo apply-protocol ;;
     ActivationDecision) echo activation-decision ;;
     CellDeadlines) echo cell-deadlines ;;
+    RepairSweep) echo repair-sweep ;;
     AlternationReach) echo apply-design ;;
     RestoreRecovery|RestorePerEnvironment|RestoreCellFence|OperatorUpgrade) echo evolution ;;
     ApplyDesign)
@@ -297,6 +298,18 @@ check cell-deadlines-without-delivery-current-op CellDeadlines invariant:Deliver
 check cell-deadlines-without-delivery-accumulation CellDeadlines invariant:DeliveryConsumedExactly 5
 check cell-deadlines-without-delivery-count-open CellDeadlines invariant:NoDeliveryCountAfterEnd 5
 check cell-deadlines-without-delivery-count-unacked CellDeadlines invariant:NoDeliveryCountAfterEnd 5
+
+# The delivery repair sweep (slice 7 of #1094): it redelivers only the environment's
+# current key, under the lock, without a new revision, only a succeeded operation's,
+# once per missing-release report; and with it a lost release comes back.
+check repair-sweep RepairSweep pass 10
+check repair-sweep-liveness RepairSweep pass 10
+check repair-sweep-without-sweep RepairSweep property:Repaired 5
+check repair-sweep-without-current-key RepairSweep invariant:RepairOnlyCurrentKey 5
+check repair-sweep-without-lock RepairSweep invariant:RepairOnlyCurrentKey 5
+check repair-sweep-new-revision RepairSweep invariant:RepairKeepsRevisions 5
+check repair-sweep-without-ended RepairSweep invariant:RedeliverOnlySucceeded 5
+check repair-sweep-without-marker RepairSweep invariant:RepairOncePerReport 5
 
 # Field ownership of one applied object: the attempt's manager while it writes,
 # the stable manager at rest, and recovery after a restart (#1247).

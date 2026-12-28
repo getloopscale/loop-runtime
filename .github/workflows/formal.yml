@@ -91,6 +91,13 @@ jobs:
             script: formal/delivery/check.sh
             minutes: 5
             job-minutes: 8
+          # The delivery repair sweep (slice 7 of #1094): eight checks, 73s in all
+          # on 3 workers of the test runner; the largest are the safety check
+          # (20s, 1,707,744 distinct states) and the liveness check (44s).
+          - group: repair-sweep
+            script: formal/delivery/check.sh
+            minutes: 5
+            job-minutes: 8
           # Postgres restore, cell rebuild, the restore fence per object and
           # operator upgrade (phase 8 of #1062): 4m19s on 2 workers of the test
           # runner host, the fence's checks 3 to 21 seconds each.
