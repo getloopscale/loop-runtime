@@ -340,3 +340,22 @@ func TestRegistryWriterFactoryRenewsEveryWriterCellOnItsOwn(t *testing.T) {
 		t.Errorf("after RenewAll the Secret holds %q, want the renewed token", got)
 	}
 }
+
+// Each writer cell exports its renewal failures from the moment the factory knows it, at 0, so
+// the alert on them reads a series before the first failure, and a cell that exports none is
+// a cell the factory never reached. A GitOps cell has no writer and exports nothing.
+func TestTheRenewalFailuresOfEachWriterCellStartAtZero(t *testing.T) {
+	registryWriterRenewalFailures.Reset()
+	t.Cleanup(registryWriterRenewalFailures.Reset)
+	x := newWriterFixture(t, nil)
+	x.factory.RenewAll(context.Background())
+	if n := x.issuer.count(); n != 0 {
+		t.Fatalf("the factory asked for %d tokens before half the lifetime, want none", n)
+	}
+	if n := testutil.CollectAndCount(registryWriterRenewalFailures); n != 1 {
+		t.Fatalf("the renewal failures have %d series after the factory reached cell-1, want one, of cell-1", n)
+	}
+	if got := testutil.ToFloat64(registryWriterRenewalFailures.WithLabelValues("cell-1")); got != 0 {
+		t.Errorf("the renewal failures of cell-1 are %v with no failure, want 0", got)
+	}
+}
