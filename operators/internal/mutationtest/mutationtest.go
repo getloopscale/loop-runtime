@@ -245,7 +245,8 @@ func runMutant(t *testing.T, dir, gobin string, tags, env []string, timeout time
 // Judge says why the run of a mutant does not show it caught, or nothing when it does. The
 // run must fail, build, and fail in each test of CaughtBy, with Cause (or one of AnyCause)
 // in its output. A test binary that fails before any test runs, as when its API server does
-// not start, fails no test of CaughtBy: that is a problem of the run, never a catch.
+// not start or a webhook it serves does not answer TestMain, gives no verdict: its problem says
+// so, and is never a catch nor a surviving mutant.
 func Judge(m Mutant, out []byte, err error) []string {
 	if err == nil {
 		return []string{"survived:\n" + string(out)}
@@ -258,6 +259,11 @@ func Judge(m Mutant, out []byte, err error) []string {
 	hung := false
 	if i := strings.Index(string(out), hungMarker); i >= 0 {
 		out, hung = out[:i], true
+	}
+	// A binary that exited before its first test, as when TestMain could not bring up what the
+	// tests run on, printed no test's result: the run says nothing about the mutant, either way.
+	if !hung && !anyTestFailed.Match(out) {
+		return []string{"no verdict: the test binary exited before its tests ran, so the run neither catches nor misses the mutant; fix what the run needs (its output says what failed):\n" + string(out)}
 	}
 	var problems []string
 	for _, name := range m.CaughtBy {
@@ -276,6 +282,9 @@ func Judge(m Mutant, out []byte, err error) []string {
 	}
 	return problems
 }
+
+// anyTestFailed matches the line go test prints for a test that failed, at any depth.
+var anyTestFailed = regexp.MustCompile(`(?m)^\s*--- FAIL: `)
 
 // hungMarker is how the go command's test binary reports a run past its -timeout.
 const hungMarker = "panic: test timed out after "
