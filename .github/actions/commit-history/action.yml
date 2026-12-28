@@ -111,7 +111,8 @@ runs:
           # history: the range is then whole, with the files of every commit in it.
           until git cat-file -e "${since}^{commit}" 2>/dev/null &&
             git merge-base --is-ancestor "${since}" HEAD &&
-            ! git rev-list "${since}..HEAD" | grep -qxFf "${shallow}"; do
+            range=$(git rev-list "${since}..HEAD") &&
+            ! grep -qxFf "${shallow}" <<<"${range}"; do
             depth=$((depth * 2))
             if [ "${depth}" -gt 4096 ]; then
               echo "::error::${since} is not within 4096 commits of ${head}"
