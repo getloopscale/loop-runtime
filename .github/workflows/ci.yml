@@ -57,8 +57,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Which areas a pull request touched: the TLA+ models, the operator guards in kind and
-  # preprod's image pins. Those jobs run on a pull request only when their area changed, and
+  # Which areas a pull request touched: the TLA+ models, the operator guards in kind,
+  # preprod's image pins and the staging emulator's pins. Those jobs run on a pull request only when their area changed, and
   # always on the full tier.
   changes:
     if: >-
@@ -70,6 +70,7 @@ jobs:
       pull-requests: read
     outputs:
       preprod_pins: ${{ steps.filter.outputs.preprod_pins }}
+      emulator_pins: ${{ steps.filter.outputs.emulator_pins }}
       formal: ${{ steps.filter.outputs.formal }}
       operator_kind: ${{ steps.filter.outputs.operator_kind }}
     steps:
@@ -104,6 +105,10 @@ jobs:
               - 'infra/helmfile/environments/preprod.yaml'
               - 'infra/preprod/images.sh'
               - '.github/workflows/preprod-images.yml'
+            emulator_pins:
+              - 'taskfiles/staging.yml'
+              - 'infra/tools/emulator-pins.sh'
+              - '.github/workflows/ci.yml'
 
   # Which results of this run are already known (.github/scripts/ci_prior_verdict.py). A job
   # is not run again when a commit whose full-tier `CI gate` passed had the same inputs, compared
@@ -161,6 +166,34 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/preprod-images.yml
+
+  # A pull request that changes the staging taskfile: EMULATOR_SHA256 and PROVISIONER_SHA256 are
+  # the sums the pinned emulator release publishes (#1864). A version bump that kept the old sums
+  # passed CI once and stopped the staging rebuild after staging:down. Only there, so a release
+  # host that is down blocks no other pull request; a few seconds of curl, off the merge queue.
+  emulator-pins:
+    needs: changes
+    if: >-
+      github.event.pull_request.draft != true && (github.event_name == 'pull_request' && needs.changes.outputs.emulator_pins == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+        # A stalled clone fails here, not at the job timeout (#1603).
+        timeout-minutes: 5
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            taskfiles
+            infra/tools
+      - name: The emulator pins match the pinned release's .sha256 assets
+        run: bash infra/tools/emulator-pins.sh
 
   # The Go work that needs the private contracts module, one shard per runner.
   #
@@ -1575,7 +1608,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, prior-verdict, changelog-fragments, envtest-cache, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission, operators, operator-kind, clone-runner-image, source-images, matrix-issues]
+    needs: [changes, prior-verdict, changelog-fragments, envtest-cache, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, emulator-pins, operator-admission, operators, operator-kind, clone-runner-image, source-images, matrix-issues]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1629,6 +1662,8 @@ jobs:
           OPERATOR_KIND_CHANGED: ${{ needs.changes.outputs.operator_kind }}
           PINS_CHANGED: ${{ needs.changes.outputs.preprod_pins }}
           PREPROD_PINS: ${{ needs.preprod-pins.result }}
+          EMULATOR_PINS_CHANGED: ${{ needs.changes.outputs.emulator_pins }}
+          EMULATOR_PINS: ${{ needs.emulator-pins.result }}
         run: |
           set -euo pipefail
           fail=0
@@ -1764,6 +1799,13 @@ jobs:
             [ "$PREPROD_PINS" = success ] || bad "preprod-pins is $PREPROD_PINS on a pull request that changes the pins"
           elif [ "$PREPROD_PINS" != skipped ]; then
             bad "preprod-pins is $PREPROD_PINS where the pins did not change"
+          fi
+
+          # Required only where the pull request changes the staging emulator's pins.
+          if [ "$IS_PR" = true ] && [ "$EMULATOR_PINS_CHANGED" = true ]; then
+            [ "$EMULATOR_PINS" = success ] || bad "emulator-pins is $EMULATOR_PINS on a pull request that changes the staging taskfile"
+          elif [ "$EMULATOR_PINS" != skipped ]; then
+            bad "emulator-pins is $EMULATOR_PINS where the staging taskfile did not change"
           fi
 
           if [ "$GO" != success ]; then
