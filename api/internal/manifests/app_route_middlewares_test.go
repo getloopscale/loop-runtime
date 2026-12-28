@@ -58,6 +58,7 @@ func TestAppRoutesAreRateLimitedAndBodyLimited(t *testing.T) {
 	ns := routes[0].Metadata.Namespace
 	want := []traefikRouteMiddleware{
 		{Name: "webapp-api-body-limit", Namespace: ns},
+		{Name: "webapp-api-retry", Namespace: ns},
 	}
 	for _, route := range routes {
 		for _, r := range route.Spec.Routes {
@@ -87,16 +88,17 @@ func TestAppRoutesAreRateLimitedAndBodyLimited(t *testing.T) {
 }
 
 // A plan with no cap on the body gets no buffering middleware at all: buffering a request
-// with no bound only adds a copy to the edge's disk. Its routes reference no Middleware.
-func TestAppRoutesOfAPlanWithoutABodyCapHaveNoMiddleware(t *testing.T) {
+// with no bound only adds a copy to the edge's disk. Its routes reference the retry alone.
+func TestAppRoutesOfAPlanWithoutABodyCapHaveOnlyTheRetry(t *testing.T) {
 	input := baseInput()
 	input.AppRequestBodyLimit = NoRequestBodyLimit
 	input.Apps = []AppManifestInput{{Name: "api", Type: "server", Port: 8080, ImageRef: "reg:5000/acme/webapp:abc123"}}
 
 	for _, route := range routesOf(t, input) {
+		want := []traefikRouteMiddleware{{Name: "webapp-api-retry", Namespace: route.Metadata.Namespace}}
 		for _, r := range route.Spec.Routes {
-			if len(r.Middlewares) != 0 {
-				t.Errorf("route %s has middlewares %+v, want none", route.Metadata.Name, r.Middlewares)
+			if !slices.Equal(r.Middlewares, want) {
+				t.Errorf("route %s has middlewares %+v, want %+v", route.Metadata.Name, r.Middlewares, want)
 			}
 		}
 	}
@@ -105,10 +107,79 @@ func TestAppRoutesOfAPlanWithoutABodyCapHaveNoMiddleware(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, doc := range docs {
-		if doc.Kind == "Middleware" {
+		if doc.Kind == "Middleware" && doc.Name != "webapp-api-retry" {
 			t.Errorf("rendered Middleware %s for a plan without a body cap", doc.Name)
 		}
 	}
+}
+
+// A request Traefik balanced to a pod that just died (an eviction, an OOM kill, a lost node)
+// is sent again to another pod of the app, as long as Traefik could not reach the dead one
+// (#1838). Traefik's retry arms itself only around the proxy and disarms once the request
+// headers are written upstream, so a request the app received is never sent twice. It comes
+// after the body limit: the buffering Middleware reads the client's body once, and a retry in
+// front of it would buffer that body again, empty, and send the app nothing. A route to the
+// interceptor still ends with its route header Middleware, as the cell's admission requires.
+func TestAppRoutesRetryARequestThatNeverReachedThePod(t *testing.T) {
+	for _, zero := range []bool{false, true} {
+		input := baseInput()
+		input.AppRequestBodyLimit = 32 << 20
+		app := AppManifestInput{Name: "api", Type: "server", Port: 8080, ImageRef: "reg:5000/acme/webapp:abc123",
+			CustomDomains: []CustomDomainInput{{Domain: "api.mycompany.com", ID: "dom-12345678"}}}
+		if zero {
+			app.Autoscaling = &AutoscalingConfig{MinReplicas: 0, MaxReplicas: 3}
+		}
+		input.Apps = []AppManifestInput{app}
+
+		for _, route := range routesOf(t, input) {
+			ns := route.Metadata.Namespace
+			want := []traefikRouteMiddleware{{Name: "webapp-api-body-limit", Namespace: ns}, {Name: "webapp-api-retry", Namespace: ns}}
+			if zero {
+				want = append(want, traefikRouteMiddleware{Name: "webapp-api-route", Namespace: ns})
+			}
+			for _, r := range route.Spec.Routes {
+				if !slices.Equal(r.Middlewares, want) {
+					t.Errorf("scale to zero %v: route %s has middlewares %+v, want %+v", zero, route.Metadata.Name, r.Middlewares, want)
+				}
+			}
+		}
+
+		mw := retryOf(t, input, "webapp-api-retry")
+		// Three attempts: two pods of three dead at once still leave the request one more.
+		if mw.Spec.Retry.Attempts != 3 || mw.Spec.Retry.InitialInterval != "100ms" {
+			t.Errorf("scale to zero %v: the retry is %+v, want 3 attempts from 100ms", zero, mw.Spec.Retry)
+		}
+	}
+}
+
+type retryMiddleware struct {
+	Metadata k8sMetadata `json:"metadata"`
+	Spec     struct {
+		Retry struct {
+			Attempts        int    `json:"attempts"`
+			InitialInterval string `json:"initialInterval"`
+		} `json:"retry"`
+	} `json:"spec"`
+}
+
+func retryOf(t *testing.T, input RenderInput, name string) retryMiddleware {
+	t.Helper()
+	docs, err := RenderDocs(input)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	for _, doc := range docs {
+		if doc.Kind != "Middleware" || doc.Name != name {
+			continue
+		}
+		var mw retryMiddleware
+		if err := sigsyaml.Unmarshal([]byte(doc.YAML), &mw); err != nil {
+			t.Fatalf("decode Middleware %s: %v", name, err)
+		}
+		return mw
+	}
+	t.Fatalf("no Middleware %s among the rendered documents", name)
+	return retryMiddleware{}
 }
 
 // A caller that forgot the cap would render routes with no body limit at all. RenderDocs
