@@ -4,10 +4,10 @@
 // loop-runtime-admission-policies chart (Plan 2026-05-20 v1.1 T3.1 chart 9/10).
 //
 // The chart emits:
-//   - 6 ValidatingAdmissionPolicy (VAP)
-//   - 6 ValidatingAdmissionPolicyBinding (one per VAP)
+//   - the ValidatingAdmissionPolicies each template declares for each install
+//   - one ValidatingAdmissionPolicyBinding per policy
 //   - 1 ClusterImagePolicy (cosign signature gate)
-//   - 3 PrometheusRule (policy-controller, tenant-namespace and protect-platform-deletes alerts)
+//   - expectedPRs PrometheusRules
 //
 // Critical structural invariants:
 //   - Every VAP has exactly one matching VAPBinding
@@ -19,7 +19,6 @@
 package loopruntimeadmissionpolicies_test
 
 import (
-	"sort"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/infra/tests/helm/chartrender"
@@ -40,31 +39,13 @@ const (
 	expectedPRs  = 4
 )
 
-// The policies each install receives, by name. The cells take the chart defaults;
-// core takes the values-mgmt.yaml overlay. The three cell delivery policies (#1066)
-// are on cells only.
-var expectedPoliciesByInstall = map[string]struct {
-	valuesFile string
-	policies   []string
-}{
-	"cell": {"", []string{
-		"loop-runtime-argocd-managed-by",
-		"loop-runtime-cell-operator-namespaces",
-		"loop-runtime-cell-operator-writes",
-		"loop-runtime-crd-forward-only-" + releaseName,
-		"loop-runtime-disallow-latest-tag",
-		"loop-runtime-environment-release",
-		"loop-runtime-protect-platform-networkpolicies",
-		"loop-runtime-require-image-digest",
-		"loop-runtime-require-image-signature",
-		"loop-runtime-require-resource-limits",
-		"loop-runtime-restrict-image-registries",
-	}},
-	"core": {"charts/loop-runtime-admission-policies/values-mgmt.yaml", []string{
-		"loop-runtime-crd-forward-only-" + releaseName,
-		"loop-runtime-protect-platform-deletes",
-		"loop-runtime-tenant-cr-shape",
-	}},
+// The installs of the chart and the values file of the chart each one adds to
+// values.yaml. The cells take the chart defaults; core takes the values-mgmt.yaml
+// overlay. Which policies each install renders is declared by the templates
+// (policies_per_install_test.go).
+var installValues = map[string]string{
+	"cell": "",
+	"core": "values-mgmt.yaml",
 }
 
 // VAP minimal schema — full type is in k8s.io/api/admissionregistration/v1
@@ -149,24 +130,9 @@ func renderBindings(t *testing.T) []vapBindingDoc {
 // Each install renders exactly its policies, each with a binding of its own.
 func TestAdmission_PoliciesPerInstall(t *testing.T) {
 	t.Parallel()
-	for install, want := range expectedPoliciesByInstall {
-		rendered := renderWith(t, want.valuesFile)
-		var policies, bound []string
-		for _, d := range chartrender.SplitYAMLByKind(rendered, "ValidatingAdmissionPolicy") {
-			var v vapDoc
-			require.NoError(t, yaml.Unmarshal([]byte(d), &v))
-			policies = append(policies, v.Metadata.Name)
-		}
-		for _, d := range chartrender.SplitYAMLByKind(rendered, "ValidatingAdmissionPolicyBinding") {
-			var b vapBindingDoc
-			require.NoError(t, yaml.Unmarshal([]byte(d), &b))
-			bound = append(bound, b.Spec.PolicyName)
-		}
-		sort.Strings(policies)
-		sort.Strings(bound)
-		require.Equalf(t, want.policies, policies, "%s install: policies", install)
-		require.Equalf(t, want.policies, bound, "%s install: bindings, one per policy", install)
-	}
+	chartDir, err := chartrender.ChartPath(chartName)
+	require.NoError(t, err)
+	require.Empty(t, policyDrift(t, chartDir))
 }
 
 func TestAdmission_VAPandBindingCountsMatch(t *testing.T) {

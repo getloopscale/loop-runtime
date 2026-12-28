@@ -1,3 +1,4 @@
+{{- /* installs: core */}}
 {{- if .Values.vaps.protectPlatformDeletes }}
 # ValidatingAdmissionPolicy: protect the mgmt boundary resources from unauthorized DELETE.
 #

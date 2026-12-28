@@ -1,3 +1,4 @@
+{{- /* installs: cell */}}
 {{- if .Values.vaps.protectPlatformNetworkpolicies }}
 # ValidatingAdmissionPolicy: the NetworkPolicies the operator writes in a tenant or preview
 # namespace stay as the platform wrote them. Enterprise RBAC grants networkpolicies

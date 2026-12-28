@@ -1,3 +1,4 @@
+{{- /* installs: cell core */}}
 {{- if .Values.vaps.crdForwardOnly }}
 # ValidatingAdmissionPolicy: the CRDs of runtime.getloopscale.com only move forward.
 #

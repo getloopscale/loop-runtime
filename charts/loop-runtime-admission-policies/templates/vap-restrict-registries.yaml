@@ -1,3 +1,4 @@
+{{- /* installs: cell */}}
 {{- if .Values.vaps.restrictRegistries }}
 # ValidatingAdmissionPolicy: Restrict image registries for tenant workloads.
 # Only images from approved LoopRuntime container registries are allowed.
