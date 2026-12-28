@@ -158,6 +158,24 @@ func TestTheSettledAttemptsOfARecordAreBounded(t *testing.T) {
 	deleteEnvironment(t, env)
 }
 
+// The close drops what was settled: Admit refuses by the phase from then on, and the bound
+// is left whole to the cleanup CREATEs.
+func TestTheCloseDropsWhatWasSettled(t *testing.T) {
+	ctx := context.Background()
+	env := environment(t, "settled-close")
+	store := adminStore()
+	if err := store.Resolve(ctx, env, settledAnswer(t, "before-close")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(ctx, env); err != nil {
+		t.Fatal(err)
+	}
+	if s := record(t, env).Settled; len(s) != 0 {
+		t.Fatalf("the closing record kept what was settled while open: %v", s)
+	}
+	deleteEnvironment(t, env)
+}
+
 // settledAnswer is the dispatcher's refusal of attempt id, as the operator gets it.
 func settledAnswer(t *testing.T, id string) barrier.Evidence {
 	t.Helper()

@@ -255,9 +255,11 @@ type Store struct {
 	Exempt []string
 	// MaxSettled bounds the settled attempts a record keeps, DefaultMaxSettled when zero. A
 	// webhook that is down refuses every retry of the operator, each one a new attempt, and
-	// only a new generation drops what was settled: past the bound, Resolve fails loudly instead
-	// of growing the record to the size etcd refuses, which would stop every admission of the
-	// environment.
+	// only a new generation or the close drop what was settled: past the bound, Resolve fails
+	// loudly instead of growing the record to the size etcd refuses, which would stop every
+	// admission of the environment. The price: an attempt refused past the bound is not
+	// settled, and should the barrier's late write of it land, it stays pending as before
+	// #1246, reported by the release that waits on it.
 	MaxSettled int
 }
 
@@ -558,6 +560,10 @@ func (s *Store) Close(ctx context.Context, environment string) error {
 		switch r.Phase {
 		case PhaseOpen:
 			r.Phase = PhaseClosing
+			// Admit refuses every attempt by the phase from now on, and the cleanup CREATEs,
+			// the only admissions of a closing record, come after this: the bound of the
+			// settlements is theirs alone.
+			clear(r.Settled)
 			return true, nil
 		case PhaseClosing:
 			return false, nil
