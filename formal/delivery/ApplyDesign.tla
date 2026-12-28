@@ -41,7 +41,6 @@ CONSTANTS
   GContentProtect, \* the operator protects what each protected revision's content refers to, not what a root referred to when it was created
   GRewriteFirst,   \* no root is retired before the confirmed revision rewrote the roots it reuses
   GStaleRouteFirst, \* "reroute": the replaced IngressRoute goes right after the pass that wrote the new one, before the instance it leads to
-  GRestoreRoute, \* "reroute": a compensation ends only once no router serves the candidate's IngressRoute
   GConfirmedRewrite, \* the cell writes the confirmed revision's reused roots again even while the spec names another revision
   GPreserveBoth, GRequery, GRestoreWorker, GRestore,
   GRequeryOutcome, \* the cell learns its candidate's end from the operation's terminal, not from ACTIVE
@@ -51,6 +50,8 @@ CONSTANTS
   GConfirmRefused,      \* the cell's confirmation write is refused while such an object is held (ErrConfirmRefused)
   GRecheckDeferred,     \* each certification runs the dry run again, a recertification of a revision too
   GConfirmDeferred, \* the confirmation writes the candidate's values on a worker root it reuses
+  GStableAfterActive, \* the stable route and the worker move to a revision once the record confirms it
+  GCanaryOnlyWeights, \* only a canary weighs traffic to a candidate the core has not activated
   GScaleAdmit,   \* the admission refuses an autoscaler's /scale write off the paused count
   GAttemptRV,    \* environment: the API server stores a write only on the resourceVersion
   GDeleteAdmit,  \* the admission refuses the deletion of a paused Deployment by name
@@ -418,13 +419,19 @@ IssueRequest ==
   /\ UNCHANGED <<auth, decVars, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
   /\ Mon
 
-\* The cell's certification is truthful when it is produced: the candidate
-\* serves 100% on every router through the stable route, and its worker runs
-\* healthy.
+\* The cell's certification is truthful when it is produced, and it gives the
+\* candidate no public traffic of its own (#1715): outside a canary the
+\* candidate's server answers through its own instance, with the stable route
+\* still on the confirmed revision; in a canary it serves 100% on every router
+\* through the weighted route, the one public path to a revision the core has
+\* not activated. Its worker runs healthy.
 CandidateServes ==
   /\ dec.candidate # 0
-  /\ cn.stable = SrvOf(dec.candidate) /\ cn.w = 0
-  /\ \A x \in Routers : Eff(rt[x]) = {SrvOf(dec.candidate)}
+  /\ IF On("canary")
+       THEN /\ cn.w # 0 /\ cn.pub = NSteps /\ cn.vstep = NSteps
+            /\ \A x \in Routers : Eff(rt[x]) = {SrvOf(dec.candidate)}
+       ELSE /\ Usable(SrvOf(dec.candidate))
+            /\ GStableAfterActive => cn.stable = SrvOf(dec.confirmed)
   /\ wk.active = WrkOf(dec.candidate) /\ Healthy(WrkOf(dec.candidate))
 
 \* The dry run of the deferred objects passes (Applier.DeferredRefusal). Without
@@ -1114,22 +1121,44 @@ FinalizeRoot(u) ==
 
 -----------------------------------------------------------------------------
 \* Promotion of a revision: canary of the server (two Deployments, the
-\* operator as the only writer of the weights), then the worker.
+\* operator as the only writer of the weights), or, outside a canary, the
+\* certification through the candidate's own instance. Public traffic moves to a
+\* revision once the record confirms it (#1715).
 
-SwitchServers ==
+\* Outside a canary the promotion starts with no change to any route; cn.phase
+\* "full" marks it until the commit or the restore.
+BeginPromotion ==
   /\ On("promote") /\ Open /\ Writer /\ dec.phase = "preparing"
   /\ LET d == dec.candidate IN
-       /\ GBackendReady => \A c \in Comps : st[snap[d][c]] = "Retained"
        /\ cn.phase = "idle"
        /\ dec' = [dec EXCEPT !.phase = "promoting"]
        /\ ~On("canary")
-       \* With "reroute" the move writes the IngressRoute of a new routes root and leaves the
-       \* old root's, which still leads to the server it replaces.
-       /\ cn' = [cn EXCEPT !.phase = "full", !.stable = SrvOf(d), !.from = SrvOf(dec.confirmed), !.to = SrvOf(d),
-                           !.stale = IF On("reroute") /\ cn.stale = NoUnit /\ cn.stable # SrvOf(d) THEN cn.stable ELSE cn.stale]
+       \* Without the guard, the weights the code writes only in a canary reach this
+       \* promotion: half of the traffic goes to the candidate before ACTIVE.
+       /\ cn' = IF GCanaryOnlyWeights THEN [cn EXCEPT !.phase = "full"]
+                ELSE [cn EXCEPT !.phase = "full", !.w = 1, !.pub = 1, !.from = SrvOf(dec.confirmed), !.to = SrvOf(d)]
        /\ UNCHANGED att
   /\ auth' = [auth EXCEPT !.ver = @ + 1]
   /\ UNCHANGED <<core, plan, unitVars, trafVars, scaleVars, pend, rsv, worldVars>>
+  /\ Mon
+
+\* The stable route follows the record: it moves to the confirmed revision once
+\* the record names it, whatever revision the cell prepares next. Without
+\* GStableAfterActive it moves to the candidate while the core has not decided it.
+\* With "reroute" the move writes the IngressRoute of a new routes root and leaves the
+\* old root's, which still leads to the server it replaces.
+SwitchServers ==
+  /\ On("promote") /\ Open /\ Writer /\ cn.w = 0 /\ cn.phase \in {"idle", "full"}
+  /\ LET r == IF GStableAfterActive \/ dec.candidate = 0 THEN dec.confirmed ELSE dec.candidate
+         to == SrvOf(r) IN
+       /\ cn.stable # to
+       \* No backend guard: the stable route moves only to the confirmed revision, whose
+       \* certification needed its server Usable, so Retained (StablePathAvailable). The
+       \* cell keeps the check that the backend is ready as a defense.
+       /\ cn' = [cn EXCEPT !.stable = to,
+                           !.stale = IF On("reroute") /\ cn.stale = NoUnit /\ cn.stable # to THEN cn.stable ELSE cn.stale]
+  /\ auth' = [auth EXCEPT !.ver = @ + 1]
+  /\ UNCHANGED <<core, decVars, plan, unitVars, trafVars, scaleVars, barVars, worldVars>>
   /\ Mon
 
 StartCanary ==
@@ -1296,13 +1325,15 @@ Resume ==
 \* weighted object is dropped once every router installed that route.
 SwitchStable ==
   /\ Writer /\ cn.phase = "progress" /\ cn.vstep = NSteps /\ cn.vgen = cn.gen /\ cn.pub = NSteps
+  \* Once the record confirms the candidate (#1715): until then it serves through the
+  \* weighted route only.
+  /\ GStableAfterActive => cn.to = SrvOf(dec.confirmed)
   /\ cn' = [cn EXCEPT !.stable = cn.to, !.phase = "switching"]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
   /\ Mon
 
-\* The IngressRoute of the replaced routes root goes once the stable route moved: here while
-\* the candidate is promoted, since SwitchServers moves it before ACTIVE (the cell moves it
-\* after, #1715), or once the revision is decided. With GStaleRouteFirst it goes right after
+\* The IngressRoute of the replaced routes root goes once the stable route moved, which
+\* happens once the record confirms the revision (#1715), or once the revision is decided. With GStaleRouteFirst it goes right after
 \* the pass that wrote the new one, with no wait for any router: a router installs each
 \* provider snapshot whole (one rt[x] per step), so it goes from the old route to the new one
 \* and never to none. The kind test of the route swap under traffic checks that premise on
@@ -1319,13 +1350,16 @@ DeleteStaleRoute ==
 
 DropWeighted ==
   /\ cn.phase = "switching" /\ \A x \in Routers : rt[x].stable = cn.stable
-  /\ cn' = [cn EXCEPT !.w = 0, !.phase = "full", !.ar = NoRun, !.old = NoRun, !.res = NoRun]
+  /\ cn' = [cn EXCEPT !.w = 0, !.phase = "idle", !.from = NoUnit, !.to = NoUnit, !.ar = NoRun, !.old = NoRun, !.res = NoRun]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
   /\ Mon
 
-\* After the servers' barrier, the worker switches to the candidate.
+\* The worker switches to the candidate during its promotion. The cell operator
+\* runs a prepared candidate's worker at once (releaseapply has no switch), so
+\* the worker takes work before ACTIVE: #1715 records the gap, and the model
+\* follows the code until a switch after the confirmation exists there.
 SwitchWorker ==
-  /\ dec.phase = "promoting" /\ cn.phase = "full"
+  /\ dec.phase = "promoting"
   /\ wk.active # WrkOf(dec.candidate)
   /\ wk' = [wk EXCEPT !.active = WrkOf(dec.candidate)]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, scaleVars, barVars, secret, ns, fl>>
@@ -1392,7 +1426,6 @@ CompensateEnded ==
 
 Restore ==
   /\ GRestore /\ Writer /\ dec.phase = "compensating"
-  \* With "reroute" the candidate's IngressRoute is left beside the confirmed one's.
   /\ cn' = [cn EXCEPT !.stable = SrvOf(dec.confirmed), !.w = 0, !.phase = "idle", !.patch.on = FALSE,
                       !.ar = NoRun, !.old = NoRun, !.res = NoRun,
                       !.stale = StaleAfter(SrvOf(dec.confirmed))]
@@ -1402,7 +1435,10 @@ Restore ==
 
 RestoreDone ==
   /\ dec.phase = "compensating" /\ cn.phase = "idle" /\ cn.stable = SrvOf(dec.confirmed)
-  /\ GRestoreRoute => cn.stale = NoUnit
+  \* No wait for the candidate's IngressRoute: the stable route moves to a revision only
+  \* once the record confirms it (SwitchServers, SwitchStable), so a compensation never
+  \* has one to take back (CompensationRestoresContent). The cell keeps the wait for the
+  \* route in its restore as a defense.
   /\ \A x \in Routers : rt[x] = CurCfg
   /\ dec' = [dec EXCEPT !.phase = "compensated"]
   /\ auth' = [auth EXCEPT !.ver = @ + 1]
@@ -1436,10 +1472,9 @@ AbandonOnLost ==
 \* rolls forward to it, then commits.
 RollForward ==
   /\ Writer /\ dec.phase = "compensated" /\ dec.known = "confirmed"
-  /\ cn' = [cn EXCEPT !.stable = SrvOf(dec.candidate), !.phase = "full", !.stale = StaleAfter(SrvOf(dec.candidate))]
   /\ wk' = [wk EXCEPT !.active = WrkOf(dec.candidate)]
   /\ dec' = [dec EXCEPT !.phase = "promoting"]
-  /\ UNCHANGED <<auth, core, plan, unitVars, trafVars, scaleVars, barVars, secret, ns, fl>>
+  /\ UNCHANGED <<auth, core, plan, unitVars, cn, trafVars, scaleVars, barVars, secret, ns, fl>>
   /\ Mon
 
 \* A candidate that reuses the confirmed revision's worker root defers its
@@ -1449,12 +1484,13 @@ RollForward ==
 \* Once the record names it, no later step of the revision writes them.
 CommitActivation ==
   /\ Open /\ dec.phase = "promoting" /\ dec.known = "confirmed"
-  /\ cn.stable = SrvOf(dec.candidate) /\ wk.active = WrkOf(dec.candidate)
+  /\ wk.active = WrkOf(dec.candidate)
   \* A deferred object another owner holds refuses the write (ErrConfirmRefused): the
   \* candidate stalls until the owner lets it go, never abandoned once activated.
   /\ GConfirmRefused => ~fl.dconf
   /\ dec' = [confirmed |-> dec.candidate, candidate |-> 0, phase |-> "idle", known |-> "none", ab |-> 0]
-  /\ cn' = [cn EXCEPT !.phase = "idle", !.from = NoUnit, !.to = NoUnit]
+  \* A canary keeps its weighted route at the last step until the stable route moves.
+  /\ cn' = IF cn.w # 0 THEN cn ELSE [cn EXCEPT !.phase = "idle", !.from = NoUnit, !.to = NoUnit]
   /\ wk' = IF GConfirmDeferred THEN [wk EXCEPT !.vals[WrkOf(dec.candidate)] = dec.candidate] ELSE wk
   /\ auth' = [auth EXCEPT !.ver = @ + 1]
   /\ UNCHANGED <<core, plan, unitVars, trafVars, scaleVars, barVars, secret, ns, fl>>
@@ -2003,7 +2039,7 @@ Next ==
                       \/ \E v \in Units : Retarget(u, v)
   \/ Prepare \/ Takeover \/ GenReady \/ RewriteReused(dec.confirmed) \/ RewriteReused(dec.candidate)
   \/ \E l \in Leaders : CommitRetire(l) \/ \E u \in Units : PlanRetire(l, u)
-  \/ SwitchServers \/ StartCanary \/ PublishSend \/ PatchLand \/ SecondWeightWriter \/ VerifyEndpoints
+  \/ BeginPromotion \/ SwitchServers \/ StartCanary \/ PublishSend \/ PatchLand \/ SecondWeightWriter \/ VerifyEndpoints
   \/ VerifyTraffic \/ StartAnalysis \/ SendAnalysis \/ DeliverAnalysis \/ CommitVerified \/ Lose
   \/ Recreate \/ Resume \/ SwitchStable \/ DropWeighted \/ DeleteStaleRoute \/ SwitchWorker \/ WorkerFail
   \/ LearnAnswer \/ Requery \/ DetectFailure \/ CompensateEnded \/ Restore \/ RestoreDone \/ Abandon
@@ -2101,6 +2137,12 @@ NoTrafficCut == (Open /\ ~Paused) => \A q \in inflight : UsableAt(q[1], q[2])
 StableRouteServesActivated ==
   \A x \in Routers :
     rt[x].w = 0 => \A s \in Eff(rt[x]) : \E r \in Revs : core.terminal[r] = "active" /\ s = SrvOf(r)
+
+\* Only a canary weighs public traffic, so the weighted route is the one public path
+\* to a revision the core has not activated.
+WeightsOnlyInCanary ==
+  /\ cn.w # 0 => On("canary")
+  /\ \A x \in Routers : rt[x].w # 0 => On("canary")
 
 \* The weights follow the certification: never more than one step beyond the
 \* certified one, never beyond the frozen step in recovery.
@@ -2226,7 +2268,7 @@ Fairness ==
   \* The progress deadline of an operation whose cell compensated runs out: the
   \* cell serves the confirmed revision and reports no progress of the candidate.
   /\ WF_vars(ApiFail /\ dec.phase = "compensated")
-  /\ WF_vars(RecordCompensation) /\ WF_vars(Prepare) /\ WF_vars(RewriteReused(dec.confirmed)) /\ WF_vars(StartCanary) /\ WF_vars(SwitchServers) /\ WF_vars(PublishSend)
+  /\ WF_vars(RecordCompensation) /\ WF_vars(Prepare) /\ WF_vars(RewriteReused(dec.confirmed)) /\ WF_vars(StartCanary) /\ WF_vars(BeginPromotion) /\ WF_vars(SwitchServers) /\ WF_vars(PublishSend)
   /\ WF_vars(PatchLand) /\ WF_vars(VerifyEndpoints) /\ WF_vars(VerifyTraffic) /\ WF_vars(StartAnalysis) /\ WF_vars(SendAnalysis)
   /\ WF_vars(DeliverAnalysis) /\ WF_vars(CommitVerified) /\ WF_vars(Recreate) /\ WF_vars(Resume)
   /\ WF_vars(SwitchStable) /\ WF_vars(DropWeighted) /\ WF_vars(DeleteStaleRoute) /\ WF_vars(SwitchWorker)

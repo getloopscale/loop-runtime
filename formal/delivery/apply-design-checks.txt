@@ -13,6 +13,7 @@ quick apply-design-reroute-reuse-safety pass
 quick apply-design-barrier-safety pass
 deep apply-design-barrier-deep-safety pass
 quick apply-design-backend-safety pass
+quick apply-design-backend-canary-safety pass
 quick apply-design-update-safety pass
 quick apply-design-handoff-safety pass
 deep apply-design-handoff-deep-safety pass
@@ -100,7 +101,9 @@ deep apply-design-mutant-certifydeferred-status invariant:HeldIsNeverConfirmed
 quick apply-design-mutant-certifydeferred-stays property:HeldStaysReported
 quick apply-design-mutant-recheckdeferred invariant:HeldIsNeverConfirmed
 quick apply-design-mutant-confirmrefused property:NoConfirmWhileHeld
-quick apply-design-mutant-restoreroute invariant:CompensationRestoresContent
+quick apply-design-mutant-stableafteractive invariant:StableRouteServesActivated
+quick apply-design-mutant-stableafteractive-canary invariant:StableRouteServesActivated
+quick apply-design-mutant-canaryonlyweights invariant:WeightsOnlyInCanary
 quick apply-design-mutant-statusfenced invariant:NoStaleMutation
 quick apply-design-witness-1 invariant:WitnessUnreached
 quick apply-design-witness-2 invariant:WitnessUnreached
