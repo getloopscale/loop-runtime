@@ -47,6 +47,11 @@ env:
   # token in each window.
   LOOPSKILLS_DISTRIBUTION_QUOTA: "120"
   LOOPSKILLS_DISTRIBUTION_WINDOW_MS: "60000"
+  # Requests of one client in each window, over all the replicas. The service limits nobody
+  # unless both numbers are set.
+  LOOPSKILLS_RATE_LIMIT_READ: "600"
+  LOOPSKILLS_RATE_LIMIT_WRITE: "120"
+  LOOPSKILLS_RATE_LIMIT_WINDOW_MS: "60000"
   # The migration grants each role the tables its process uses.
   LOOPSKILLS_API_DB_ROLE: loopskills_api
   LOOPSKILLS_WORKER_DB_ROLE: loopskills_worker

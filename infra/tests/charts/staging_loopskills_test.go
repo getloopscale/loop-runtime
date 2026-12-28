@@ -67,6 +67,13 @@ func TestStaging_LoopskillsRunsThePublishedImageWithAuthRequired(t *testing.T) {
 	if env["LOOPSKILLS_AUTH_REQUIRED"] != "true" {
 		t.Errorf("LOOPSKILLS_AUTH_REQUIRED = %v, want true", env["LOOPSKILLS_AUTH_REQUIRED"])
 	}
+	// The service limits nobody unless both are set.
+	for _, name := range []string{"LOOPSKILLS_RATE_LIMIT_READ", "LOOPSKILLS_RATE_LIMIT_WRITE"} {
+		limit, _ := env[name].(string)
+		if n, err := strconv.Atoi(limit); err != nil || n <= 0 {
+			t.Errorf("%s = %v, want a positive number of requests", name, env[name])
+		}
+	}
 	names := containerEnvNames(t, deployment)
 	for _, name := range []string{"LOOPSKILLS_PG_URI", "LOOPSKILLS_PLATFORM_ADMIN_KEY"} {
 		if !names[name] {
