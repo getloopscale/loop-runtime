@@ -26,6 +26,7 @@ import (
 var pullRequestOnlyJobs = map[string]string{
 	"changes":             "a merge group runs every job, so there is no area to classify",
 	"preprod-pins":        "the pins it checks are checked again by preprod-images.yml when they deploy",
+	"emulator-pins":       "the pull request that changes the taskfile ran it; the merge group's merge commit changes no pin of its own",
 	"changelog-fragments": "the fragment is the pull request's own; the merge group's merge commit has none of its own",
 	"operators":           "operator-admission runs every package of the operators module",
 }
