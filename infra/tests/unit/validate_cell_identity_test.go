@@ -89,3 +89,31 @@ func TestStagingValidatesTheBarrierOnTheCellsThatDeliverByOperator(t *testing.T)
 		t.Error("the cell barrier journey calls Skip: a barrier that is down must fail, not pass as skipped")
 	}
 }
+
+// The first deploy through the cell operator is validated on staging, in a group of its own,
+// as a live journey that fails instead of skipping (#1062, slice 0).
+func TestStagingValidatesTheFirstDeployThroughTheCellOperator(t *testing.T) {
+	run := stagingRun(t)
+	if run.err != nil {
+		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	if !slices.Contains(run.journeys(), "cell-operator-deploy") {
+		t.Errorf("staging does not run cell-operator-deploy: %v", run.journeys())
+	}
+	if !slices.Contains(strings.Split(strings.TrimSpace(run.groups), "\n"), "cells: cell-operator-deploy") {
+		t.Errorf("cell-operator-deploy has no group of its own:\n%s", run.groups)
+	}
+	spec, err := os.ReadFile(filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/journey_cell_operator_deploy_live_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(spec), "//go:build live") {
+		t.Error("journey_cell_operator_deploy_live_test.go is not gated by the live build tag")
+	}
+	if !regexp.MustCompile(`Label\([^)]*"cell-operator-deploy"`).Match(spec) {
+		t.Error("journey_cell_operator_deploy_live_test.go carries no cell-operator-deploy label: the filter would select nothing of it")
+	}
+	if regexp.MustCompile(`\bSkip\(`).Match(spec) {
+		t.Error("the cell operator deploy journey calls Skip: a deploy that does not arrive must fail, not pass as skipped")
+	}
+}
