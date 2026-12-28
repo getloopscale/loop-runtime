@@ -182,7 +182,14 @@ func TestRealTreeIsAdjudicated(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(repoRoot, defaultBaselineRel)); err != nil {
 		t.Fatalf("the baseline must be versioned: %v", err)
 	}
-	out, err := violationOf(Check(context.Background(), Config{RepoRoot: repoRoot}))
+	// A pull request and a merge group scan the commits after their base, which CI names in
+	// SECRET_SCAN_SINCE; any other run, a push to develop first, scans the whole history.
+	// ScanSince fails a push that names a base, so the whole-history scan cannot go missing.
+	since, err := ScanSince(os.Getenv("GITHUB_EVENT_NAME"), os.Getenv("SECRET_SCAN_SINCE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := violationOf(Check(context.Background(), Config{RepoRoot: repoRoot, SinceCommit: since}))
 	if err != nil {
 		for i, f := range out.NewCandidates {
 			if i == 10 {
@@ -193,9 +200,10 @@ func TestRealTreeIsAdjudicated(t *testing.T) {
 		}
 		t.Fatalf("real tree: %v", err)
 	}
-	if out.Candidates == 0 {
+	if since == "" && out.Candidates == 0 {
 		t.Fatal("zero candidates scanned — finding nothing is not the same as finding nothing wrong")
 	}
+	t.Log(out.Reason)
 }
 
 // A finding from this very slice's REVIEW phase. A baseline with 39 entries and a scan

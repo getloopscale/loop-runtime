@@ -109,8 +109,16 @@ func TestCommitHistoryFetchesOnlyWhatHeadReaches(t *testing.T) {
 		t.Fatalf("the commit-history action has %d steps, want 1", len(steps))
 	}
 	run := steps[0].Run
-	if !strings.Contains(run, `fetch --no-tags --no-recurse-submodules "${filter[@]}" --unshallow origin "${refs[@]}"`) {
+	if !strings.Contains(run, `fetch --no-tags --no-recurse-submodules "$@"`) ||
+		!strings.Contains(run, `fetch "${filter[@]}" --unshallow origin "${refs[@]}"`) {
 		t.Errorf("the action does not deepen by the SHA of HEAD:\n%s", run)
+	}
+	// The pass after a base deepens HEAD alone, by depth, and nothing else.
+	if strings.Count(run, `fetch --depth="${depth}" origin "${head}"`) != 2 {
+		t.Errorf("the pass after a base fetches something other than HEAD's commits:\n%s", run)
+	}
+	if n := strings.Count(run, "fetch "); n != 4 {
+		t.Errorf("the action has %d fetch commands, want the function, the two depth fetches and the unshallow one:\n%s", n, run)
 	}
 	// HEAD, and the one base branch a caller names: no wildcard, no --all.
 	if strings.Count(run, "refs/heads/") != 1 || !strings.Contains(run, `"+refs/heads/${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}"`) ||
