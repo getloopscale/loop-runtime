@@ -210,10 +210,13 @@ jobs:
             cache-save: true
           # The secret scan of the real tree and its history, the slowest package of the
           # ops suite (81 s measured), alone.
+          # On a pull request and a merge group, only the commits after the base (since):
+          # develop's own were scanned with the whole history on their push, which keeps it.
           - shard: secrets
             fetch-depth: 1
             history: true
             blobs: true
+            since: true
             cache-scope: build
             cache-save: false
           - shard: infra
@@ -235,11 +238,15 @@ jobs:
       # The history of the commit under test, without the other branches fetch-depth: 0
       # brings: one such fetch stalled past this checkout's limit (run 52158530853).
       - if: matrix.history
+        id: history
         uses: ./loop-runtime/.github/actions/commit-history
         timeout-minutes: 5
         with:
           path: loop-runtime
           blobs: ${{ matrix.blobs }}
+          since: >-
+            ${{ matrix.since && (github.event_name == 'merge_group' && github.event.merge_group.base_sha ||
+            github.event_name == 'pull_request' && 'first-parent') || '' }}
 
       - id: workspace
         uses: ./loop-runtime/.github/actions/private-go-workspace
@@ -408,9 +415,13 @@ jobs:
           fi
           go test -count=1 "${pkgs[@]}"
 
+      # SECRET_SCAN_SINCE: the base whose later commits a pull request or a merge group scans;
+      # empty on a push, where TestRealTreeIsAdjudicated requires the whole history.
       - name: Secret scan of the real tree
         if: matrix.shard == 'secrets'
         working-directory: loop-runtime/cmd/loop-runtime-ops
+        env:
+          SECRET_SCAN_SINCE: ${{ steps.history.outputs.since }}
         run: |
           set -euo pipefail
           go test -count=1 ./internal/quality/trufflehogscan/

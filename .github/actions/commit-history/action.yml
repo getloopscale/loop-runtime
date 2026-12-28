@@ -32,20 +32,34 @@ inputs:
       A branch the job compares HEAD with, fetched as origin/<branch> with the same filter;
       empty fetches none.
     default: ""
+  since:
+    description: >-
+      Fetch only the commits after this one, with their files, instead of the whole history:
+      a full SHA, or "first-parent" for the first parent of HEAD (the base of a pull request's
+      merge commit). Empty fetches the whole history. The secret scan of a pull request and of
+      a merge group reads only those commits: develop's own were scanned on their push.
+    default: ""
   token:
     description: A token that can read the repository.
     default: ${{ github.token }}
+
+outputs:
+  since:
+    description: The full SHA the fetched history starts after; empty for the whole history.
+    value: ${{ steps.fetch.outputs.since }}
 
 runs:
   using: composite
   steps:
     - name: Fetch what HEAD reaches
+      id: fetch
       shell: bash
       working-directory: ${{ inputs.path }}
       env:
         TOKEN: ${{ inputs.token }}
         BLOBS: ${{ inputs.blobs }}
         BASE_BRANCH: ${{ inputs.base-branch }}
+        SINCE: ${{ inputs.since }}
         GIT_HTTP_LOW_SPEED_LIMIT: "1000"
         GIT_HTTP_LOW_SPEED_TIME: "60"
       run: |
@@ -71,10 +85,49 @@ runs:
         fi
         basic=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
         echo "::add-mask::${basic}"
-        git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}" \
-          -c protocol.version=2 fetch --no-tags --no-recurse-submodules "${filter[@]}" --unshallow origin "${refs[@]}"
+        fetch() {
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}" \
+            -c protocol.version=2 fetch --no-tags --no-recurse-submodules "$@"
+        }
+
+        if [ -n "${SINCE}" ]; then
+          if [ "${BLOBS}" != true ] || [ -n "${BASE_BRANCH}" ]; then
+            echo "::error::since fetches the files of the commits after it, alone: set blobs true and no base-branch"
+            exit 1
+          fi
+          depth=1
+          if [ "${SINCE}" = first-parent ]; then
+            depth=2
+            fetch --depth="${depth}" origin "${head}"
+            since=$(git rev-parse HEAD^1)
+          elif [[ ${SINCE} =~ ^[0-9a-f]{40}$ ]]; then
+            since=${SINCE}
+          else
+            echo "::error::since is '${SINCE}', want a full SHA or first-parent"
+            exit 1
+          fi
+          shallow=$(git rev-parse --path-format=absolute --git-path shallow)
+          # Deeper until the base is there and no commit after it is cut off by the shallow
+          # history: the range is then whole, with the files of every commit in it.
+          until git cat-file -e "${since}^{commit}" 2>/dev/null &&
+            git merge-base --is-ancestor "${since}" HEAD &&
+            ! git rev-list "${since}..HEAD" | grep -qxFf "${shallow}"; do
+            depth=$((depth * 2))
+            if [ "${depth}" -gt 4096 ]; then
+              echo "::error::${since} is not within 4096 commits of ${head}"
+              exit 1
+            fi
+            fetch --depth="${depth}" origin "${head}"
+          done
+          echo "since=${since}" >>"${GITHUB_OUTPUT}"
+          echo "history of ${head}: the $(git rev-list --count "${since}..HEAD") commits after ${since}, at depth ${depth}"
+          exit 0
+        fi
+
+        fetch "${filter[@]}" --unshallow origin "${refs[@]}"
         if [ "$(git rev-parse --is-shallow-repository)" != false ]; then
           echo "::error::the history of ${head} is still shallow after the fetch"
           exit 1
         fi
+        echo "since=" >>"${GITHUB_OUTPUT}"
         echo "history of ${head}: $(git rev-list --count HEAD) commits${BASE_BRANCH:+, and origin/${BASE_BRANCH}}"
