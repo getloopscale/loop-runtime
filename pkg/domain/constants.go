@@ -42,3 +42,21 @@ const DefaultPreviewEnv = "preview"
 //
 // Cross-reference: ADR-Q5 of qa-dogfood-cleanup-2026-06-21.
 var PermanentEnvs = []string{DefaultPermanentEnv, DefaultPreviewEnv}
+
+// reservedEnvironmentNames are the names no environment may be created with: production,
+// which a project's bootstrap creates and no request can (M2 v1.2 EC-8), and the platform's
+// own namespaces.
+var reservedEnvironmentNames = map[string]bool{
+	"default":             true,
+	"kube-system":         true,
+	"loop-runtime-system": true,
+	"argocd":              true,
+	"monitoring":          true,
+	DefaultPermanentEnv:   true,
+}
+
+// ReservedEnvironmentName reports whether POST /api/v1/environments refuses name. The API's
+// handler and the clients that must never ask for such an environment read this one rule.
+func ReservedEnvironmentName(name string) bool {
+	return reservedEnvironmentNames[name]
+}

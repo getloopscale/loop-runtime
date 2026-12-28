@@ -1,0 +1,1 @@
+The `cell-operator-deploy` staging journey deploys to the production environment its project's bootstrap registers, instead of asking the API for one it refuses to create. The API and the dogfood engine read one reserved-name rule, `domain.ReservedEnvironmentName`. (#1866)
