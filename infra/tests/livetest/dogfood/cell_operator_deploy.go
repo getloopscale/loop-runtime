@@ -387,35 +387,8 @@ func int64Text(v *int64) string {
 	return strconv.FormatInt(*v, 10)
 }
 
-// CreatedDeliveryEnvironment is the answer of POST /api/v1/environments: id is the
-// environment's UUID, present when the environment was registered for delivery by operator.
-type CreatedDeliveryEnvironment struct {
-	Name    string `json:"name"`
-	Project string `json:"project"`
-	UID     string `json:"id"`
-	CellID  string `json:"cell_id"`
-}
-
 // uuidPattern is the text form of a UUID.
 var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-
-// CreateDeliveryEnvironment creates environment in project and returns the API's answer. It
-// fails unless the answer names a UUID and the cell.
-func (e *Engine) CreateDeliveryEnvironment(ctx context.Context, project, environment string) (CreatedDeliveryEnvironment, error) {
-	var created CreatedDeliveryEnvironment
-	err := e.json(ctx, http.MethodPost, "/api/v1/environments", idempotencyKey(),
-		map[string]string{"name": environment, "project": project}, &created)
-	if err != nil {
-		return created, err
-	}
-	if !uuidPattern.MatchString(created.UID) {
-		return created, fmt.Errorf("POST /api/v1/environments answered no environment UUID for %s/%s: id %q, cell %q", project, environment, created.UID, created.CellID)
-	}
-	if created.CellID == "" {
-		return created, fmt.Errorf("POST /api/v1/environments answered no cell for %s/%s", project, environment)
-	}
-	return created, nil
-}
 
 // BuildLog is the log GET /api/v1/builds/{id}/logs answers.
 type BuildLog struct {
@@ -1087,4 +1060,58 @@ func SubmittedBuildID(answer []byte) (string, error) {
 		return "", fmt.Errorf("the build submission answered no build_id: %s", truncate(string(answer), 200))
 	}
 	return submitted.BuildID, nil
+}
+
+// TenantDeliveryEnvironment is the delivery record the API wrote for one environment on its
+// Tenant: the UUID the outbox gave it and the cell it is placed on.
+type TenantDeliveryEnvironment struct {
+	UID    string
+	CellID string
+}
+
+// ParseTenantDeliveryEnvironment reads, from a Tenant as JSON, the delivery record of project's
+// environment. An environment the Tenant does not list, or one created on the GitOps path
+// (no delivery record), is an error.
+func ParseTenantDeliveryEnvironment(tenantJSON, project, environment string) (TenantDeliveryEnvironment, error) {
+	var tenant struct {
+		Spec struct {
+			Environments []struct {
+				Name     string `json:"name"`
+				Project  string `json:"project"`
+				Delivery *struct {
+					Identity struct {
+						EnvironmentUID string `json:"environmentUID"`
+					} `json:"identity"`
+					CellID string `json:"cellID"`
+				} `json:"delivery"`
+			} `json:"environments"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal([]byte(tenantJSON), &tenant); err != nil {
+		return TenantDeliveryEnvironment{}, fmt.Errorf("the Tenant is not JSON: %w", err)
+	}
+	for _, e := range tenant.Spec.Environments {
+		if e.Project != project || e.Name != environment {
+			continue
+		}
+		if e.Delivery == nil {
+			return TenantDeliveryEnvironment{}, fmt.Errorf("the Tenant's %s/%s has no delivery record: it was created on the GitOps path", project, environment)
+		}
+		got := TenantDeliveryEnvironment{UID: e.Delivery.Identity.EnvironmentUID, CellID: e.Delivery.CellID}
+		if !uuidPattern.MatchString(got.UID) || got.CellID == "" {
+			return got, fmt.Errorf("the delivery record of %s/%s names environment %q on cell %q", project, environment, got.UID, got.CellID)
+		}
+		return got, nil
+	}
+	return TenantDeliveryEnvironment{}, fmt.Errorf("the Tenant lists no environment %s/%s", project, environment)
+}
+
+// TenantDeliveryEnvironmentOf reads the delivery record of project's environment from the
+// Tenant tenantID on core.
+func TenantDeliveryEnvironmentOf(ctx context.Context, kubectl Kubectl, core, tenantID, project, environment string) (TenantDeliveryEnvironment, error) {
+	out, err := kubectl(ctx, "--context", core, "-n", platformNamespace, "get", "tenants.runtime.getloopscale.com", tenantID, "-o", "json")
+	if err != nil {
+		return TenantDeliveryEnvironment{}, fmt.Errorf("read the Tenant %s on %s: %w", tenantID, core, err)
+	}
+	return ParseTenantDeliveryEnvironment(out, project, environment)
 }

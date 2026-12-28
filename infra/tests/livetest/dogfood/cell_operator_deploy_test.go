@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/getloopscale/loop-runtime/pkg/domain"
 )
 
 const (
@@ -412,5 +414,59 @@ func TestRecordingProxy_RecordsTheSubmissionAndRepeatsIt(t *testing.T) {
 	}
 	if want := `POST /engine/api/v1/builds key=k-1 auth=Bearer t0ken body={"project_id":"web"}`; seen[len(seen)-1] != want {
 		t.Errorf("the repetition sent %q, want %q", seen[len(seen)-1], want)
+	}
+}
+
+// A journey can never ask the API for an environment it refuses to create: the engine applies
+// the API's own rule (domain.ReservedEnvironmentName) and sends nothing, so the unit tests see
+// what staging would answer. A name the API accepts reaches it.
+func TestEngineNeverAsksForAnEnvironmentTheAPIReserves(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"name":"staging"}`)
+	}))
+	defer srv.Close()
+	engine := &Engine{base: srv.URL, token: "token", client: srv.Client()}
+
+	err := engine.json(context.Background(), http.MethodPost, "/api/v1/environments", nil,
+		map[string]string{"name": domain.DefaultPermanentEnv, "project": "operator-deploy"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Errorf("creating %q: %v, want a refusal that names the reserved name", domain.DefaultPermanentEnv, err)
+	}
+	if requests != 0 {
+		t.Errorf("the engine sent %d requests for a reserved name", requests)
+	}
+	if err := engine.json(context.Background(), http.MethodPost, "/api/v1/environments", nil,
+		map[string]string{"name": "staging", "project": "operator-deploy"}, nil); err != nil || requests != 1 {
+		t.Errorf("creating staging: %v after %d requests, want it sent once", err, requests)
+	}
+}
+
+// Step 1 reads the environment the project's bootstrap registered from the delivery record
+// the API wrote on the Tenant: its UUID and its cell, and nothing for an entry the API created
+// on the GitOps path.
+func TestParseTenantDeliveryEnvironment(t *testing.T) {
+	tenant := `{"spec":{"environments":[
+	  {"name":"production","project":"other","delivery":{"identity":{"environmentUID":"11111111-1111-4111-8111-111111111111"},"cellID":"cell-1"}},
+	  {"name":"preview","project":"operator-deploy","delivery":{"identity":{"environmentUID":"22222222-2222-4222-8222-222222222222"},"cellID":"cell-1"}},
+	  {"name":"production","project":"operator-deploy","delivery":{"identity":{"tenantID":"tn-1","projectID":"operator-deploy","environmentUID":"` + testEnvironmentUID + `"},"cellID":"cell-1","placementEpoch":1}},
+	  {"name":"gitops","project":"operator-deploy"}]}}`
+	got, err := ParseTenantDeliveryEnvironment(tenant, "operator-deploy", "production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.UID != testEnvironmentUID || got.CellID != "cell-1" {
+		t.Errorf("delivery environment %+v", got)
+	}
+	if _, err := ParseTenantDeliveryEnvironment(tenant, "operator-deploy", "gitops"); err == nil {
+		t.Error("an entry with no delivery record passed")
+	}
+	if _, err := ParseTenantDeliveryEnvironment(tenant, "operator-deploy", "staging"); err == nil {
+		t.Error("an environment the Tenant does not list passed")
+	}
+	if _, err := ParseTenantDeliveryEnvironment(`{"spec":`, "operator-deploy", "production"); err == nil {
+		t.Error("a Tenant that is not JSON passed")
 	}
 }
