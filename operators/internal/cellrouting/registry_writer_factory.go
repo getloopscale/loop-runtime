@@ -209,6 +209,10 @@ func (f *CellAwareRegistryWriterFactory) writerOf(ctx context.Context, cc *loopr
 	if cc.Spec.RegistryWriter == nil {
 		return nil, fmt.Errorf("registry-writer-factory: cell %q: %w", cellID, ErrNoRegistryWriter)
 	}
+	// The cell's series of renewal failures starts at 0 as soon as the factory knows the cell,
+	// so the alert on them has a series to read before the first failure. A writer cell with no
+	// series is one the factory never reached.
+	registryWriterRenewalFailures.WithLabelValues(cellID)
 	ref := cc.Spec.RegistryWriter.SecretRef
 	ns := ref.Namespace
 	if ns == "" {
