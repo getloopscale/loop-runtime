@@ -128,17 +128,47 @@ func (p Prober) servesPod(ctx context.Context, pod corev1.Pod, route Served) err
 			return forwardPort(ctx, p.Kube, p.Config, pod, p.Port)
 		}
 	}
-	address, stop, err := forward(ctx, pod)
-	if err != nil {
+	way := &forwarded{open: func() (string, func(), error) { return forward(ctx, pod) }}
+	if _, err := way.address(); err != nil {
 		return fmt.Errorf("%w: router pod %s/%s cannot be reached: %w", ErrNotConverged, pod.Namespace, pod.Name, err)
 	}
-	defer stop()
+	defer way.close()
 	for _, host := range route.Hosts {
-		if err := p.servesOn(ctx, pod, address, host, route.Revision); err != nil {
+		if err := p.servesOn(ctx, pod, way, host, route.Revision); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// forwarded is the way to one router pod's port. client-go ends a whole port forward when one
+// of its connections fails, and its local port then refuses every dial: a request that fails
+// drops the forward, and the next one opens another (#1841).
+type forwarded struct {
+	open  func() (string, func(), error)
+	local string
+	stop  func()
+}
+
+// address returns the local address of the forward, opening it if none is open.
+func (f *forwarded) address() (string, error) {
+	if f.stop != nil {
+		return f.local, nil
+	}
+	local, stop, err := f.open()
+	if err != nil {
+		return "", err
+	}
+	f.local, f.stop = local, stop
+	return local, nil
+}
+
+// close ends the forward, if one is open.
+func (f *forwarded) close() {
+	if f.stop != nil {
+		f.stop()
+		f.stop = nil
+	}
 }
 
 func (p Prober) attempts() int {
@@ -155,13 +185,26 @@ func (p Prober) timeout() time.Duration {
 	return p.RequestTimeout
 }
 
-// servesOn asks one router pod, at address, about one host until Consecutive answers in a row
+// servesOn asks one router pod, through way, about one host until Consecutive answers in a row
 // come from the instance of revision, or the attempts run out.
-func (p Prober) servesOn(ctx context.Context, pod corev1.Pod, address, host string, revision int64) error {
+func (p Prober) servesOn(ctx context.Context, pod corev1.Pod, way *forwarded, host string, revision int64) error {
 	attempts, timeout := p.attempts(), p.timeout()
 	transport := &http.Transport{
 		// The pod, whatever the host resolves to.
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			address, err := way.address()
+			if err != nil {
+				return nil, err
+			}
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+			if err == nil || ctx.Err() != nil {
+				return conn, err
+			}
+			// A forward that died refuses the dial: one more forward, for this request.
+			way.close()
+			if address, err = way.address(); err != nil {
+				return nil, err
+			}
 			return (&net.Dialer{}).DialContext(ctx, network, address)
 		},
 		TLSClientConfig: &tls.Config{ServerName: host, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}, //nolint:gosec // the header is the proof, see Serves
@@ -178,6 +221,8 @@ func (p Prober) servesOn(ctx context.Context, pod corev1.Pod, address, host stri
 		got, err := p.ask(ctx, client, host)
 		switch {
 		case err != nil:
+			// The forward may have died with the request: the next one opens another.
+			way.close()
 			run, last = 0, err.Error()
 		case !slices.Equal(got.revision, []string{want}):
 			run, last = 0, fmt.Sprintf("%s %q", RevisionHeader, got.revision)
