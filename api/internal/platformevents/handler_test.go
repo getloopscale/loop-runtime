@@ -136,6 +136,7 @@ func TestRefusesAMalformedEvent(t *testing.T) {
 		"a payload that is not an object":  strings.Replace(readOnly, `{"event":"database.read_only","database":"db-1"}`, `["db-1"]`, 1),
 		"a payload naming another event":   strings.Replace(readOnly, `"event":"database.read_only"`, `"event":"database.blocked"`, 1),
 		"a payload without its event name": strings.Replace(readOnly, `"event":"database.read_only",`, ``, 1),
+		"a payload that names its own id":  strings.Replace(readOnly, `"event":"database.read_only",`, `"event":"database.read_only","event_id":"7",`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newStore()

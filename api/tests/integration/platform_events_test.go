@@ -5,7 +5,9 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
@@ -145,6 +147,155 @@ func TestTheConsoleDrainsThePlatformOutbox(t *testing.T) {
 	if !found {
 		t.Fatal("the console's drain did not see the event")
 	}
+}
+
+// Every platform event carries its own id in its payload, as event_id, the row's id in
+// decimal as a JSON string. The console delivers the payload as the webhook body and forwards
+// event_id as X-LoopScale-Event-Id, so a receiver counts one event once across the retries of
+// a delivery and across its deliveries to several webhooks. Each writer gets it: a service's
+// event and a deploy event, and a caller that names an event_id of its own gets the row's.
+// Two events never share one, and a read again finds the same.
+func TestAPlatformEventCarriesItsOwnIDInItsPayload(t *testing.T) {
+	requireTheWorkerRolesOwnPrivileges(t)
+	seed := openSeed(t)
+	const owner, acct, tn1, tn2 = "platform-event-id-uid", "acct-platform-event-id", "tn-platform-event-id-a", "tn-platform-event-id-b"
+	projectCapSeed(t, seed, owner, acct, tn1, tn2, "starter")
+	t.Cleanup(func() { projectCapCleanup(t, seed, owner) })
+	ctx := context.Background()
+	worker := workerPool(t)
+	events := store.NewPlatformEventStore(&db.PgxAdapter{Pool: worker})
+	const source = "system:serviceaccount:loop-runtime-data-plane:loopdatabases"
+	for _, ev := range []store.PlatformEvent{
+		{Source: source, IdempotencyKey: "event-id-1", EventType: "database.read_only", TenantID: tn1,
+			Payload: []byte(`{"event":"database.read_only","database":"db-1"}`)},
+		{Source: source, IdempotencyKey: "event-id-2", EventType: "database.read_only", TenantID: tn1,
+			Payload: []byte(`{"event":"database.read_only","database":"db-2","event_id":"forged"}`)},
+	} {
+		if created, err := events.Append(ctx, ev); err != nil || !created {
+			t.Fatalf("append %s = %v, %v; want created", ev.IdempotencyKey, created, err)
+		}
+	}
+	tx, err := worker.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.NewDeployEventStoreSqlc().AppendDeployEvent(ctx, &db.PgxTxAdapter{Tx: tx}, store.DeployEvent{
+		TransitionID: "event-id-deploy", EventType: "deploy.succeeded", TenantID: tn1,
+		Payload: map[string]any{"event": "deploy.succeeded", "project": "proj-event-id"},
+	}); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("append the deploy event: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	first := platformEventIDs(t, tn1)
+	if len(first) != 3 {
+		t.Fatalf("events of %s = %v; want the three appended", tn1, first)
+	}
+	seen := map[string]string{}
+	for key, ids := range first {
+		if ids.payloadID != strconv.FormatInt(ids.rowID, 10) {
+			t.Errorf("%s: payload event_id = %q; want its row id %d as a string", key, ids.payloadID, ids.rowID)
+		}
+		if other, ok := seen[ids.payloadID]; ok {
+			t.Errorf("%s and %s share event_id %q", key, other, ids.payloadID)
+		}
+		seen[ids.payloadID] = key
+	}
+	if again := platformEventIDs(t, tn1); len(again) != len(first) {
+		t.Fatalf("a second read found %v; want %v", again, first)
+	} else {
+		for key, ids := range first {
+			if again[key] != ids {
+				t.Errorf("%s: read again as %+v; want %+v", key, again[key], ids)
+			}
+		}
+	}
+}
+
+// event_id cannot be taken away from an event, nor changed: a write of the payload that drops
+// it or names another gets the row's id back.
+func TestAPlatformEventKeepsItsIDThroughAPayloadUpdate(t *testing.T) {
+	requireTheWorkerRolesOwnPrivileges(t)
+	seed := openSeed(t)
+	const owner, acct, tn1, tn2 = "platform-event-id-kept-uid", "acct-platform-event-id-kept", "tn-platform-event-id-kept-a", "tn-platform-event-id-kept-b"
+	projectCapSeed(t, seed, owner, acct, tn1, tn2, "starter")
+	t.Cleanup(func() { projectCapCleanup(t, seed, owner) })
+	ctx := context.Background()
+	if _, err := store.NewPlatformEventStore(&db.PgxAdapter{Pool: workerPool(t)}).Append(ctx, store.PlatformEvent{
+		Source: "system:serviceaccount:loop-runtime-data-plane:loopdatabases", IdempotencyKey: "event-id-kept",
+		EventType: "database.blocked", TenantID: tn1, Payload: []byte(`{"event":"database.blocked"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	octx, super := auditPool(t, "LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL", "superuser")
+	for name, update := range map[string]string{
+		"dropped": `UPDATE platform_events SET payload = payload - 'event_id' WHERE tenant_id = $1`,
+		"changed": `UPDATE platform_events SET payload = payload || '{"event_id":"0"}' WHERE tenant_id = $1`,
+	} {
+		if _, err := super.Exec(octx, update, tn1); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for key, ids := range platformEventIDs(t, tn1) {
+			if ids.payloadID != strconv.FormatInt(ids.rowID, 10) {
+				t.Errorf("%s: %s payload event_id = %q; want its row id %d", name, key, ids.payloadID, ids.rowID)
+			}
+		}
+	}
+}
+
+type platformEventID struct {
+	rowID     int64
+	payloadID string
+}
+
+// platformEventIDs reads, for each event of the tenant by its idempotency key, the row's id and
+// the event_id of its payload, as the console reads them: through loop_console, which crosses
+// tenants on this table.
+func platformEventIDs(t *testing.T, tenant string) map[string]platformEventID {
+	t.Helper()
+	octx, super := auditPool(t, "LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL", "superuser")
+	tx, err := super.Begin(octx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(octx) }()
+	if _, err := tx.Exec(octx, "SET LOCAL ROLE loop_console"); err != nil {
+		t.Fatalf("act as loop_console: %v", err)
+	}
+	rows, err := tx.Query(octx, `SELECT id, idempotency_key, payload FROM platform_events WHERE tenant_id = $1`, tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]platformEventID{}
+	for rows.Next() {
+		var (
+			id      int64
+			key     string
+			payload []byte
+		)
+		if err := rows.Scan(&id, &key, &payload); err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(payload, &fields); err != nil {
+			t.Fatalf("%s: payload %s: %v", key, payload, err)
+		}
+		var named string
+		if raw, ok := fields["event_id"]; !ok {
+			t.Errorf("%s: payload %s has no event_id", key, payload)
+		} else if err := json.Unmarshal(raw, &named); err != nil {
+			t.Errorf("%s: event_id %s is not a string", key, raw)
+		}
+		out[key] = platformEventID{rowID: id, payloadID: named}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // platformEventsOf reads the outbox through the request role scoped to the tenant.
