@@ -80,28 +80,33 @@ func definite(code int) bool {
 // (k8s.io/apiserver pkg/admission/plugin/webhook/validating/dispatcher.go and mutating's).
 const webhookCallFailed = `failed calling webhook "`
 
+// internalErrorPrefix starts the message of apierrors.NewInternalError, before its cause.
+const internalErrorPrefix = "Internal error occurred: "
+
 // admissionRefusal reports whether a status is that answer. The admission chain runs before
 // storage, in the handler that answers: mutating webhooks before the object reaches the
 // registry, validating ones in the registry's create and update validation, before the write
 // to etcd. A request whose chain failed is never stored, so the answer is definite (#1246).
 // Every other 5xx says nothing: a 504 comes while the handler may still run, and a 500 from
-// storage may follow a write etcd still applies. Only the exact shape counts, never the code
-// alone or a message: the code, the reason, and one cause that is the dispatcher's.
-func admissionRefusal(code int, reason metav1.StatusReason, causes []string) bool {
+// storage may follow a write etcd still applies. Only the exact shape NewInternalError gives
+// counts, never the code alone or a message: the code, the reason, one cause with no type
+// that is the dispatcher's, and the message built from it. client-go turns a 500 whose body is
+// not a Status into one with a typed cause (UnexpectedServerResponse) and another message, so
+// a proxy's text that reads like the dispatcher's is no such answer. This holds for the
+// resources kube-apiserver serves itself, built-in and custom ones, the only ones the barrier
+// fences: an aggregated API server answers on its own.
+func admissionRefusal(code int, reason metav1.StatusReason, message string, causes []metav1.StatusCause) bool {
 	return code == http.StatusInternalServerError && reason == metav1.StatusReasonInternalError &&
-		len(causes) == 1 && strings.HasPrefix(causes[0], webhookCallFailed)
+		len(causes) == 1 && causes[0].Type == "" && strings.HasPrefix(causes[0].Message, webhookCallFailed) &&
+		message == internalErrorPrefix+causes[0].Message
 }
 
-// causesOf returns the cause messages of a status.
-func causesOf(s metav1.Status) []string {
+// causesOf returns the causes of a status.
+func causesOf(s metav1.Status) []metav1.StatusCause {
 	if s.Details == nil {
 		return nil
 	}
-	causes := make([]string, 0, len(s.Details.Causes))
-	for _, c := range s.Details.Causes {
-		causes = append(causes, c.Message)
-	}
-	return causes
+	return s.Details.Causes
 }
 
 // about checks that e is evidence of the end of a.
@@ -144,7 +149,7 @@ func FromAnswer(attempt string, err error) (Evidence, bool) {
 		}
 		s := status.Status()
 		code = int(s.Code)
-		admission = admissionRefusal(code, s.Reason, causesOf(s))
+		admission = admissionRefusal(code, s.Reason, s.Message, causesOf(s))
 	}
 	if !definite(code) && !admission {
 		return Evidence{}, false
@@ -231,7 +236,7 @@ func FromAudit(a Attempt, events []AuditEvent) (Evidence, bool, error) {
 		}
 		end = &ev
 	}
-	admission := end != nil && admissionRefusal(end.Code, end.Reason, end.Causes)
+	admission := end != nil && admissionRefusal(end.Code, end.Reason, end.Message, end.Causes)
 	if end == nil || end.Stage == StagePanic || (!definite(end.Code) && !admission) {
 		return Evidence{}, false, nil
 	}

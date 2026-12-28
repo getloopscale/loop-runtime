@@ -26,11 +26,12 @@ type AuditEvent struct {
 	Namespace   string
 	Name        string
 	Code        int
-	// Reason and Causes are the reason and the cause messages of the status that ended the
-	// request, which the API server records at every audit level from Metadata up: they tell a
-	// refusal of the admission chain from another answer with the same code.
-	Reason metav1.StatusReason
-	Causes []string
+	// Reason, Message and Causes are those of the status that ended the request, which the API
+	// server records at every audit level from Metadata up: they tell a refusal of the
+	// admission chain from another answer with the same code.
+	Reason  metav1.StatusReason
+	Message string
+	Causes  []metav1.StatusCause
 	// User is the authenticated username of the request.
 	User string
 	// Annotations are the audit annotations of the event: admission webhooks write theirs

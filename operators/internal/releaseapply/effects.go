@@ -481,17 +481,35 @@ func stalledByEffects(release *loopruntimev1.EnvironmentRelease) bool {
 // waits on.
 const ReasonAttemptPending = "AttemptPending"
 
+// eventNoteLimit is the most an Event's note holds (events.k8s.io/v1): a longer one is refused,
+// and the wait would go unreported exactly when many attempts hold the release.
+const eventNoteLimit = 1024
+
 // reportPending logs and reports on release the attempts of its environment that have no
-// evidence of their end, with what each lacks.
+// evidence of their end, with what each lacks. The log names them all; the Event names as many
+// as its note holds, and how many there are.
 func (a *Applier) reportPending(ctx context.Context, release *loopruntimev1.EnvironmentRelease, env string, open []barrier.OpenAttempt) {
 	waits := make([]string, 0, len(open))
 	for _, o := range open {
 		waits = append(waits, fmt.Sprintf("%s (%s %s/%s %s/%s: %s)", o.ID, o.Verb, o.Group, o.Resource, o.Namespace, o.Name, o.Missing))
 	}
-	note := fmt.Sprintf("%d barrier attempt(s) of environment %s have no evidence of their end; nothing is written until they end: %s",
-		len(open), env, strings.Join(waits, "; "))
 	log.FromContext(ctx).Info("waiting for barrier attempts to end", "environment", env, "attempts", waits)
-	a.Events.Eventf(release, nil, corev1.EventTypeWarning, ReasonAttemptPending, "Apply", "%s", note)
+	a.Events.Eventf(release, nil, corev1.EventTypeWarning, ReasonAttemptPending, "Apply", "%s", pendingNote(env, waits))
+}
+
+// pendingNote says which attempts of env a release waits on, within eventNoteLimit: the
+// attempts that fit, then how many more there are.
+func pendingNote(env string, waits []string) string {
+	const room = 32 // "and <n> more" after the last attempt that fits
+	note := fmt.Sprintf("%d barrier attempt(s) of environment %s have no evidence of their end; nothing is written until they end: ",
+		len(waits), env)
+	for i, w := range waits {
+		if len(note)+len(w)+len("; ")+room > eventNoteLimit {
+			return note + fmt.Sprintf("and %d more", len(waits)-i)
+		}
+		note += w + "; "
+	}
+	return strings.TrimSuffix(note, "; ")
 }
 
 func (a *Applier) stall(ctx context.Context, release *loopruntimev1.EnvironmentRelease, reason string, cause error) (reconcile.Result, error) {
@@ -613,6 +631,7 @@ func (a *Applier) endAttempts(ctx context.Context, release *loopruntimev1.Enviro
 		return nil, err
 	}
 	if len(open) > 0 {
+		a.reportPending(ctx, release, env, open)
 		return nil, fmt.Errorf("status of release %s/%s: %w: %d attempts of %s have no evidence of their end yet",
 			release.Namespace, release.Name, barrier.ErrAttemptPending, len(open), env)
 	}

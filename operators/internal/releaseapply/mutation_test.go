@@ -12,6 +12,10 @@ import (
 // The negative controls: each mutant breaks one guard of the production code and names the
 // tests that must fail with it, and what they must say (see package mutationtest).
 var mutants = []mutationtest.Mutant{
+	{Name: "the note of a wait grows past what an Event takes", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "+room > eventNoteLimit {", To: "+room > 1<<20 {"}},
+		CaughtBy: []string{"TestTheNoteOfAWaitFitsAnEvent"},
+		Cause:    "past the 1024 an Event takes"},
 	{Name: "a pass that waits for attempts says nothing", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\t\ta.reportPending(ctx, release, env, open)\n", To: ""}},
 		CaughtBy: []string{"TestAnUnansweredRootCreateIsNotSentAgain"},

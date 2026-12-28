@@ -12,6 +12,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	webhookutil "k8s.io/apiserver/pkg/util/webhook"
 )
 
@@ -47,7 +48,10 @@ func TestAnAdmissionRefusalIsAnAnswer(t *testing.T) {
 // code nor a message that reads like the dispatcher's makes it an answer.
 func TestNoOther5xxIsAnAnswer(t *testing.T) {
 	withCauses := func(code int32, reason metav1.StatusReason, causes ...string) error {
-		s := metav1.Status{Status: metav1.StatusFailure, Code: code, Reason: reason, Details: &metav1.StatusDetails{}}
+		// The message is the one NewInternalError builds from the first cause, so that each
+		// case differs from the dispatcher's answer in what its name says only.
+		s := metav1.Status{Status: metav1.StatusFailure, Code: code, Reason: reason, Message: "Internal error occurred: " + causes[0],
+			Details: &metav1.StatusDetails{}}
 		for _, c := range causes {
 			s.Details.Causes = append(s.Details.Causes, metav1.StatusCause{Message: c})
 		}
@@ -63,6 +67,20 @@ func TestNoOther5xxIsAnAnswer(t *testing.T) {
 		"another reason":                    withCauses(500, metav1.StatusReasonServerTimeout, call),
 		"another code":                      withCauses(503, metav1.StatusReasonInternalError, call),
 		"a 504 with the dispatcher's cause": withCauses(http.StatusGatewayTimeout, metav1.StatusReasonTimeout, call),
+		// client-go's status for a 500 whose body is no Status: a proxy in front of the API
+		// server that answers the dispatcher's text.
+		"a proxy's text body": apierrors.NewGenericServerResponse(http.StatusInternalServerError, "create",
+			schema.GroupResource{Resource: "configmaps"}, "cm", call, 0, true),
+		"a typed cause": func() error {
+			err := withCauses(500, metav1.StatusReasonInternalError, call).(*apierrors.StatusError)
+			err.ErrStatus.Details.Causes[0].Type = metav1.CauseTypeUnexpectedServerResponse
+			return err
+		}(),
+		"another message": func() error {
+			err := withCauses(500, metav1.StatusReasonInternalError, call).(*apierrors.StatusError)
+			err.ErrStatus.Message = "an error on the way"
+			return err
+		}(),
 	} {
 		if ev, ok := FromAnswer("a1", err); ok {
 			t.Errorf("%s: taken as evidence (%s)", name, ev)
@@ -76,7 +94,8 @@ func TestAnAdmissionRefusalInTheAuditLogEndsTheAttempt(t *testing.T) {
 	a := Attempt{ID: "a1", Writer: "operator", Verb: VerbCreate, Version: "v1", Resource: "configmaps", Namespace: "env", Name: "cm", UID: "u1"}
 	end := auditOf(a, StageResponseComplete, 500, false)
 	end.Reason = metav1.StatusReasonInternalError
-	end.Causes = []string{`failed calling webhook "policy.sigstore.dev": failed to call webhook: context deadline exceeded`}
+	call := `failed calling webhook "policy.sigstore.dev": failed to call webhook: context deadline exceeded`
+	end.Message, end.Causes = "Internal error occurred: "+call, []metav1.StatusCause{{Message: call}}
 	ev, ok, err := FromAudit(a, []AuditEvent{auditOf(a, StageRequestReceived, 0, false), end})
 	if err != nil || !ok {
 		t.Fatalf("the audit log's admission refusal ends nothing: ok %v, %v", ok, err)
@@ -85,7 +104,7 @@ func TestAnAdmissionRefusalInTheAuditLogEndsTheAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	storage := end
-	storage.Causes = []string{"etcdserver: request timed out"}
+	storage.Message, storage.Causes = "Internal error occurred: etcdserver: request timed out", []metav1.StatusCause{{Message: "etcdserver: request timed out"}}
 	if _, ok, err := FromAudit(a, []AuditEvent{storage}); ok || err != nil {
 		t.Errorf("a storage 500 in the audit log ended the attempt: ok %v, %v", ok, err)
 	}
@@ -99,7 +118,8 @@ func TestAuditEventKeepsTheReasonAndTheCausesOfItsStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ev.Reason != metav1.StatusReasonInternalError || len(ev.Causes) != 1 || ev.Causes[0] != `failed calling webhook "w": x` {
+	if ev.Reason != metav1.StatusReasonInternalError || ev.Message != `Internal error occurred: failed calling webhook "w": x` ||
+		len(ev.Causes) != 1 || ev.Causes[0].Message != `failed calling webhook "w": x` || ev.Causes[0].Type != "" {
 		t.Fatalf("decoded %+v", ev)
 	}
 }

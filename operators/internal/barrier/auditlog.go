@@ -101,10 +101,9 @@ type rawAuditEvent struct {
 	ResponseStatus struct {
 		Code    int                 `json:"code"`
 		Reason  metav1.StatusReason `json:"reason"`
+		Message string              `json:"message"`
 		Details *struct {
-			Causes []struct {
-				Message string `json:"message"`
-			} `json:"causes"`
+			Causes []metav1.StatusCause `json:"causes"`
 		} `json:"details"`
 	} `json:"responseStatus"`
 	Annotations map[string]string `json:"annotations"`
@@ -125,16 +124,15 @@ func DecodeAuditEvent(raw []byte) (AuditEvent, error) {
 	if r.ImpersonatedUser != nil && r.ImpersonatedUser.Username != "" {
 		user = r.ImpersonatedUser.Username
 	}
-	var causes []string
+	var causes []metav1.StatusCause
 	if d := r.ResponseStatus.Details; d != nil {
-		for _, c := range d.Causes {
-			causes = append(causes, c.Message)
-		}
+		causes = d.Causes
 	}
 	return AuditEvent{
 		AuditID: r.AuditID, Stage: r.Stage, Verb: r.Verb, APIGroup: r.ObjectRef.APIGroup,
 		Resource: r.ObjectRef.Resource, Subresource: r.ObjectRef.Subresource, Namespace: r.ObjectRef.Namespace,
-		Name: r.ObjectRef.Name, Code: r.ResponseStatus.Code, Reason: r.ResponseStatus.Reason, Causes: causes,
+		Name: r.ObjectRef.Name, Code: r.ResponseStatus.Code, Reason: r.ResponseStatus.Reason,
+		Message: r.ResponseStatus.Message, Causes: causes,
 		User: user, Annotations: r.Annotations,
 	}, nil
 }
