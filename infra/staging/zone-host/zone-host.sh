@@ -63,6 +63,9 @@ WG_MTU=1420
 VXLAN=vx-vpc
 VNI=4240
 VXLAN_PORT=4789
+# The metrics store's address in wg-metrics (metrics-store/wireguard.sh), a tunnel that ends
+# on the staging host only.
+METRICS_STORE_ADDRESS=10.77.0.1
 KEY="$ROOT/etc/wireguard/$IFACE.key"
 CONF="$ROOT/etc/wireguard/$IFACE.conf"
 STATE="$ROOT/etc/loop-runtime-staging/zone-link.env"
@@ -187,6 +190,24 @@ attach() {
   ip link set "$VXLAN" master "$bridge" || fail "putting $VXLAN on $bridge"
   ip link set "$VXLAN" up || fail "bringing $VXLAN up"
   echo "zone-host.sh: $VXLAN is on $bridge (network $name, MTU $mtu)"
+  if [[ $LINK_SELF == "$ZONE_ADDRESS" ]]; then
+    route_metrics_store "$bridge"
+  fi
+}
+
+# route_metrics_store <bridge>: on the zone host, the metrics store's traffic of the nodes
+# goes to the VPC's gateway on the staging host, over the VPC's network. The nodes' gateway
+# here is this host's bridge, whose own route to the store leads to the internet: the
+# Prometheus agent of a cell node on this host timed out on every remote write. The staging
+# host routes it into wg-metrics and masquerades it as it does for its own nodes. The VPC's
+# gateway is the first address of its CIDR, as in AWS.
+route_metrics_store() {
+  local bridge="$1" network a b c d
+  network="${VPC_CIDR%/*}"
+  IFS=. read -r a b c d <<<"$network"
+  ip route replace "$METRICS_STORE_ADDRESS/32" via "$a.$b.$c.$((d + 1))" dev "$bridge" ||
+    fail "routing the metrics store $METRICS_STORE_ADDRESS through the staging host"
+  echo "zone-host.sh: the metrics store $METRICS_STORE_ADDRESS is reached through $a.$b.$c.$((d + 1)), the staging host"
 }
 
 # attach_reported: attach as its own process, so a refusal or a failed step stops that

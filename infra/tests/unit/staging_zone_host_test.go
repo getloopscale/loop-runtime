@@ -413,3 +413,24 @@ func TestTheZoneHostSendsTheMetricsStoresTrafficToTheStagingHost(t *testing.T) {
 		})
 	}
 }
+
+// The zone host routes the address the metrics store's tunnel gives the store.
+func TestTheZoneHostRoutesTheMetricsStoresTunnelAddress(t *testing.T) {
+	assignment := func(script, name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "staging", script))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if v, ok := strings.CutPrefix(line, name+"="); ok {
+				return v
+			}
+		}
+		t.Fatalf("%s assigns no %s", script, name)
+		return ""
+	}
+	if zone, store := assignment("zone-host/zone-host.sh", "METRICS_STORE_ADDRESS"), assignment("metrics-store/wireguard.sh", "STORE_ADDRESS"); zone != store {
+		t.Errorf("the zone host routes %s, but the metrics store is %s in wg-metrics", zone, store)
+	}
+}
