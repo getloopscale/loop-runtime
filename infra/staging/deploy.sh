@@ -302,18 +302,35 @@ newest_build() {
     fi
   done < <(git -C "$CHECKOUT" rev-list --first-parent --max-count="$PIN_SEARCH_DEPTH" "$sha")
 }
+# newer_pin <git tag> <running tag>: whether the git pin names a develop commit that
+# descends from the running tag's, so a pull request that moves the pin brings an image
+# forward that no build within PIN_SEARCH_DEPTH would.
+newer_pin() {
+  local pinned running
+  pinned=$(git -C "$CHECKOUT" rev-parse --verify --quiet "${1#develop-}^{commit}") || return 1
+  running=$(git -C "$CHECKOUT" rev-parse --verify --quiet "${2#develop-}^{commit}") || return 1
+  [[ "$pinned" != "$running" ]] && git -C "$CHECKOUT" merge-base --is-ancestor "$running" "$pinned"
+}
 next=$(cat "$pins")
 for image in $(jq -r 'keys[]' "$STATE_DIR/git-pins.json"); do
+  running=$(jq -r --arg image "$image" '.[$image] // ""' <<<"$next")
+  pinned=$(jq -r --arg image "$image" '.[$image] // ""' "$STATE_DIR/git-pins.json")
   if [[ " $EXTERNAL_IMAGES " == *" $image "* ]]; then
-    next=$(jq --arg image "$image" --slurpfile git "$STATE_DIR/git-pins.json" '.[$image] = $git[0][$image]' <<<"$next")
-  elif build=$(newest_build "$image" "$(jq -r --arg image "$image" '.[$image] // ""' <<<"$next")") && [[ -n "$build" ]]; then
+    next=$(jq --arg image "$image" --arg tag "$pinned" '.[$image] = $tag' <<<"$next")
+  elif build=$(newest_build "$image" "$running") && [[ -n "$build" ]]; then
     log "$image: $build"
     next=$(jq --arg image "$image" --arg tag "$build" '.[$image] = $tag' <<<"$next")
-  elif [[ "$(jq -r --arg image "$image" '.[$image] // ""' <<<"$next")" == "" ]]; then
-    next=$(jq --arg image "$image" --slurpfile git "$STATE_DIR/git-pins.json" '.[$image] = $git[0][$image]' <<<"$next")
+  elif [[ -z "$running" ]] || newer_pin "$pinned" "$running"; then
+    [[ -n "$running" ]] && log "$image: $pinned, the git pin newer than $running"
+    next=$(jq --arg image "$image" --arg tag "$pinned" '.[$image] = $tag' <<<"$next")
   fi
 done
 jq '{platformImages: {tags: .}}' <<<"$next" >"$STATE_DIR/state-values.json"
+# The builds this deploy found are remembered whether or not it succeeds. A failed deploy
+# did not run them, but they are still the newest builds, and the next deploy searches
+# from them: a failure that outlasts PIN_SEARCH_DEPTH commits would otherwise leave every
+# later deploy on the pins of the last good one (#1823).
+echo "$next" >"$pins"
 
 # stamp: each line of its input with the UTC time it was read, so the deploy log says which
 # step of a seven minute deploy the time goes to. printf's own clock, not a date per line.
@@ -331,7 +348,6 @@ deploy_log="$LOGS/$sha.log"
 install -m 600 /dev/null "$deploy_log"
 log "deploying $short (log: $deploy_log)"
 if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATFORM_CMD) 2>&1 | stamp >"$deploy_log"; then
-  echo "$next" >"$pins"
   echo "$sha" >"$STATE_DIR/handled"
   # The edge trusts a copy of the emulator's CA and holds the route token, the cells' origins
   # and the load balancer of the rebuild that set it up. The nightly rebuild runs
