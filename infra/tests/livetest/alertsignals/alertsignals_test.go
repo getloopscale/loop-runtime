@@ -196,3 +196,65 @@ func TestFindRefusesADisabledEntryWithoutItsIssueOrItsRunningSeries(t *testing.T
 		}
 	}
 }
+
+// A selector scoped to the cells that have a registry writer is judged once per cell: a cell
+// without the series is reported, and an environment with no such cell requires nothing.
+func TestFindJudgesAScopedSelectorOncePerValue(t *testing.T) {
+	rules := []Rule{
+		critical("TokenExpiring", `min by (cell) (writer_token_expiry_seconds) - time() < 3600`),
+		critical("RenewalFailing", `sum by (cell) (increase(writer_renewal_failures_total[30m])) > 0`),
+	}
+	exported := map[string]bool{
+		`writer_token_expiry_seconds{cell="cell-1"}`:   true,
+		`writer_token_expiry_seconds{cell="cell-2"}`:   true,
+		`writer_renewal_failures_total{cell="cell-1"}`: true,
+	}
+	var asked []string
+	query := func(_ context.Context, q string) (int, error) {
+		asked = append(asked, q)
+		for s := range exported {
+			if strings.Contains(q, s) {
+				return 1, nil
+			}
+		}
+		return 0, nil
+	}
+	in := func(cells ...string) map[string]Unseen {
+		scope := &Scope{Label: "cell", Values: cells}
+		return map[string]Unseen{
+			`writer_token_expiry_seconds`:   {Reason: "one series per writer cell", Scope: scope},
+			`writer_renewal_failures_total`: {Reason: "one series per writer cell", Scope: scope},
+		}
+	}
+	absent, stale, running, err := Find(context.Background(), rules, query, in("cell-1", "cell-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []Absent{{Alert: "RenewalFailing", Selector: `writer_renewal_failures_total{cell="cell-2"}`}}; !reflect.DeepEqual(absent, want) {
+		t.Errorf("absent = %v, want %v", absent, want)
+	}
+	if len(stale) != 0 || len(running) != 0 {
+		t.Errorf("stale %v, running %v, want none", stale, running)
+	}
+	asked = nil
+	absent, _, _, err = Find(context.Background(), rules, query, in())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(absent) != 0 || len(asked) != 0 {
+		t.Errorf("with no writer cell: absent %v after asking %v, want nothing required and nothing asked", absent, asked)
+	}
+}
+
+func TestFindRefusesAScopedEntryWithEvidenceOrWithoutItsLabel(t *testing.T) {
+	rules := []Rule{critical("TokenExpiring", `writer_token_expiry_seconds < 3600`)}
+	query := func(context.Context, string) (int, error) { return 1, nil }
+	for name, u := range map[string]Unseen{
+		"no label":      {Reason: "r", Scope: &Scope{Values: []string{"cell-1"}}},
+		"with evidence": {Reason: "r", Evidence: "up", Scope: &Scope{Label: "cell", Values: []string{"cell-1"}}},
+	} {
+		if _, _, _, err := Find(context.Background(), rules, query, map[string]Unseen{`writer_token_expiry_seconds`: u}); err == nil {
+			t.Errorf("%s: the entry was taken", name)
+		}
+	}
+}
