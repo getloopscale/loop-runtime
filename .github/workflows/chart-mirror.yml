@@ -55,7 +55,7 @@ jobs:
         run: |
           set -euo pipefail
           lock="${RUNNER_TEMP}/helmfile.lock"
-          grep -P '^(helmfile|oras)\t' infra/tools/tools.lock >"${lock}"
+          grep -P '^(helmfile|cosign|oras)\t' infra/tools/tools.lock >"${lock}"
           bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
           echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
           "${RUNNER_TEMP}/tools/helmfile" --version

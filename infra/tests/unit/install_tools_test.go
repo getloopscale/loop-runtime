@@ -192,8 +192,10 @@ func TestToolsLockPinsEveryToolForBothPlatforms(t *testing.T) {
 			continue
 		}
 		name, version, platform, sum, url := f[0], f[1], f[2], f[3], f[4]
-		if !hash.MatchString(sum) || !strings.HasPrefix(url, "https://") || version == "latest" ||
-			!strings.Contains(url, strings.TrimPrefix(version, "v")) {
+		// A source build (source-builds.lock) is pinned by digest, which carries no version.
+		byDigest := strings.HasPrefix(url, "oci://ghcr.io/getloopscale/loopruntime-tools-"+name+"@sha256:")
+		if !hash.MatchString(sum) || version == "latest" ||
+			(!byDigest && (!strings.HasPrefix(url, "https://") || !strings.Contains(url, strings.TrimPrefix(version, "v")))) {
 			t.Errorf("line %d: %q is not pinned (hash, https, a version the address carries)", i+1, line)
 		}
 		seen[name+" "+platform] = true

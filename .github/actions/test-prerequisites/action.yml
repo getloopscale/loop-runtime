@@ -28,6 +28,9 @@ runs:
         dir="${RUNNER_TEMP}/test-tools"
         lock="${RUNNER_TEMP}/test-prerequisites.lock"
         grep -P '^(task|trufflehog)\t' "${GITHUB_ACTION_PATH}/../../../infra/tools/test-tools.lock" >"${lock}"
+        # task is a source build (infra/tools/source-builds.lock): an OCI artifact, which
+        # install-tools.sh verifies with cosign and pulls with oras.
+        grep -P '^(cosign|oras)\t' "${GITHUB_ACTION_PATH}/../../../infra/tools/tools.lock" >>"${lock}"
         bash "${GITHUB_ACTION_PATH}/../../../infra/tools/install-tools.sh" "${lock}" "${dir}"
         sudo install -m 0755 "${dir}/task" "${dir}/trufflehog" /usr/local/bin/
         task --version

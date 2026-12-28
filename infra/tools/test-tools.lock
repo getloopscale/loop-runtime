@@ -8,6 +8,11 @@
 # task and trufflehog: the versions the cmd/loop-runtime-ops suite was last measured green
 # against; promtool: the cells' recording rules and the canary analysis query (infra/tests/charts).
 # The hashes are the ones these pins carried in the workflows, checked there with sha256sum -c.
-task	3.48.0	linux/amd64	f4bfc4eef1b2557b262f3cc0a79976a421885cb7b9e71cfe75568a2ebe4d7ae5	https://github.com/go-task/task/releases/download/v3.48.0/task_linux_amd64.tar.gz	tar.gz:task
+# task is built from source (infra/tools/source-builds.lock, #1744): its line is the OCI artifact
+# tool-builds.yml published on develop (run 52119304442). install-tools.sh needs cosign and oras
+# for it, which tools.lock pins: a job that installs task adds those lines. promtool stays the
+# upstream 2.55.1, the version of the Prometheus servers: the 3.x source build evaluates ranges
+# differently and fails a rule test (#1852).
+task	3.55.0	linux/amd64	ab547f72529ec7449224327a38680dcfab4e6c8a3265aaf5b87e8aec87299955	oci://ghcr.io/getloopscale/loopruntime-tools-task@sha256:dfe1ed0cc80b89763d658159149f96c9d194d92efe6eafb66ad1cd51aab0f4ab	oci:task
 trufflehog	3.97.4	linux/amd64	dc24007c2f233bd61c05beabeb44aa27ea9b43288166279209abe0458c5ce76b	https://github.com/trufflesecurity/trufflehog/releases/download/v3.97.4/trufflehog_3.97.4_linux_amd64.tar.gz	tar.gz:trufflehog
 promtool	2.55.1	linux/amd64	19700bdd42ec31ee162e4079ebda4cd0a44432df4daa637141bdbea4b1cd8927	https://github.com/prometheus/prometheus/releases/download/v2.55.1/prometheus-2.55.1.linux-amd64.tar.gz	tar.gz:prometheus-2.55.1.linux-amd64/promtool
