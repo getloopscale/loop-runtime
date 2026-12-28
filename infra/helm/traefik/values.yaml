@@ -136,8 +136,16 @@ ports:
 #   D4 — single values.yaml change (no per-env overlay — both mgmt + workload
 #        Traefik tolerate 5min; only workload NEEDS it)
 #
-# readTimeout=60s (request body), web entryPoint=10s (ACME HTTP-01 + 80→443
-# redirect), and dialTimeout=30s preserved — none of those affect streaming.
+# readTimeout=60s (request body) and web entryPoint=10s (ACME HTTP-01 + 80→443
+# redirect) preserved; none of those affect streaming.
+#
+# dialTimeout bounds the TCP connect to a backend pod, not the request (#1838). A pod that
+# just died (evicted for its disk, OOM killed, its node lost) stays among a router's servers
+# until the EndpointSlice update reaches it, and a dial to its address may get no answer at
+# all. Tenant routes retry a request that never reached a pod (the API's <app>-retry
+# Middleware), but only once the dial gives up: at the former 30s, a client that waits 30s
+# gave up first. 5s is Envoy's default connect timeout; a connect inside the cluster takes
+# milliseconds, so a healthy pod never comes near it.
 additionalArguments:
   - "--entryPoints.routerapi.address=127.0.0.1:9001/tcp"
   - "--entryPoints.websecure.transport.respondingTimeouts.readTimeout=60s"
@@ -145,7 +153,7 @@ additionalArguments:
   - "--entryPoints.websecure.transport.respondingTimeouts.idleTimeout=600s"
   - "--entryPoints.web.transport.respondingTimeouts.readTimeout=10s"
   - "--entryPoints.web.transport.respondingTimeouts.writeTimeout=10s"
-  - "--serversTransport.forwardingTimeouts.dialTimeout=30s"
+  - "--serversTransport.forwardingTimeouts.dialTimeout=5s"
   - "--serversTransport.forwardingTimeouts.responseHeaderTimeout=300s"
 
 # --- Metrics ---

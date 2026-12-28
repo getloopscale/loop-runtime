@@ -290,6 +290,24 @@ spec:
     maxRequestBodyBytes: 33554432
 ---
 apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  labels:
+    app: shop-api
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/app-name: api
+    runtime.getloopscale.com/app-type: server
+    runtime.getloopscale.com/environment: canary-manual
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: shop-api-retry
+  namespace: loop-runtime-tenant-a-shop-canary-manual
+spec:
+  retry:
+    attempts: 3
+    initialInterval: 100ms
+---
+apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
   labels:
@@ -311,6 +329,8 @@ spec:
     match: Host(`tenant-a-shop-api-canary-manual.apps.example.com`)
     middlewares:
     - name: shop-api-body-limit
+      namespace: loop-runtime-tenant-a-shop-canary-manual
+    - name: shop-api-retry
       namespace: loop-runtime-tenant-a-shop-canary-manual
     services:
     - kind: TraefikService
@@ -365,6 +385,8 @@ spec:
     match: Host(`api.example.org`)
     middlewares:
     - name: shop-api-body-limit
+      namespace: loop-runtime-tenant-a-shop-canary-manual
+    - name: shop-api-retry
       namespace: loop-runtime-tenant-a-shop-canary-manual
     services:
     - kind: TraefikService
