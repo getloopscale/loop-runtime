@@ -217,6 +217,8 @@ var (
 	// ErrStaleProof: the proof of absence is missing, of another environment, or of a record
 	// that changed since.
 	ErrStaleProof = errors.New("the proof of absence does not hold for the record")
+	// ErrSettledFull: the record holds as many settled attempts as it may (Store.MaxSettled).
+	ErrSettledFull = errors.New("the record holds as many settled attempts as it may")
 	// ErrSettled: the attempt's answer, a refusal of the admission chain, was settled before
 	// the attempt was on record.
 	ErrSettled = errors.New("the attempt was refused by the admission chain and settled")
@@ -251,6 +253,23 @@ type Store struct {
 	// to CleanupWebhooks (ExemptNamespaces): no environment owns one, or a CREATE there in a
 	// namespace created again for cleanup would go undecided. Open refuses to run without it.
 	Exempt []string
+	// MaxSettled bounds the settled attempts a record keeps, DefaultMaxSettled when zero. A
+	// webhook that is down refuses every retry of the operator, each one a new attempt, and
+	// only a new generation drops what was settled: past the bound, Resolve fails loudly instead
+	// of growing the record to the size etcd refuses, which would stop every admission of the
+	// environment.
+	MaxSettled int
+}
+
+// DefaultMaxSettled is the settled attempts a record keeps by default: about 100 KiB of it,
+// with the managed fields of each key.
+const DefaultMaxSettled = 1000
+
+func (s *Store) settledLimit() int {
+	if s.MaxSettled > 0 {
+		return s.MaxSettled
+	}
+	return DefaultMaxSettled
 }
 
 // Name is the ConfigMap that holds the record of an environment.
@@ -522,9 +541,12 @@ func (s *Store) Advance(ctx context.Context, environment string, generation int6
 			return false, fmt.Errorf("barrier: generation %d is not after %d", generation, r.Generation)
 		}
 		r.Generation = generation
-		// An attempt of an older generation is refused on its generation from now on: what
-		// was settled no longer needs a word of its own.
-		clear(r.Settled)
+		// Admit refuses an attempt of an older generation on its generation from now on: what
+		// was settled in an open record no longer needs a word of its own. AdmitCleanup, the
+		// only admission of a closing record, has no generation, and keeps needing it.
+		if r.Phase == PhaseOpen {
+			clear(r.Settled)
+		}
 		return true, nil
 	})
 }
@@ -711,11 +733,14 @@ func (s *Store) Resolve(ctx context.Context, environment string, ev Evidence) er
 	return s.change(ctx, environment, func(r *Record) (bool, error) {
 		a, ok := r.Pending[ev.Attempt]
 		if !ok {
-			if ev.Kind != EvidenceAnswer || !ev.Admission || r.Phase == PhaseDeleted {
+			if ev.Kind != EvidenceAnswer || !ev.Admission {
 				return false, nil
 			}
 			if _, done := r.Settled[ev.Attempt]; done {
 				return false, nil
+			}
+			if len(r.Settled) >= s.settledLimit() {
+				return false, fmt.Errorf("%w: %d attempts of %s are settled in generation %d", ErrSettledFull, len(r.Settled), environment, r.Generation)
 			}
 			r.Settled[ev.Attempt] = r.Generation
 			return true, nil

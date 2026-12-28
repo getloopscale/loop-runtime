@@ -170,16 +170,14 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	w := a.writer(env)
 	// The attempts a pass before this one left open (its answer lost, or its resolution) end
 	// on what a read of their object shows, before anything is decided on the record.
-	open, err := w.ResolvePending(ctx)
+	open, err := a.openAttempts(ctx, release, env, w)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 	if len(open) > 0 {
 		// An attempt with no evidence of its end may still be stored: a pass that wrote again
 		// now could store a second object under its name, and the first attempt's would then
-		// never end. Nothing goes until the evidence arrives, and every pass says what it waits
-		// for: a wait no one sees is a release that stops for good without a word (#1246).
-		a.reportPending(ctx, release, env, open)
+		// never end. Nothing goes until the evidence arrives.
 		return reconcile.Result{RequeueAfter: pendingRetry}, nil
 	}
 	// The hold is what the absence proof stands on: every namespace has it before the first
@@ -485,6 +483,20 @@ const ReasonAttemptPending = "AttemptPending"
 // and the wait would go unreported exactly when many attempts hold the release.
 const eventNoteLimit = 1024
 
+// openAttempts ends the attempts of env that have evidence of their end and returns the others,
+// which it reports on release: every pass that waits says what it waits for, since a wait no
+// one sees is a release that stops for good without a word (#1246).
+func (a *Applier) openAttempts(ctx context.Context, release *loopruntimev1.EnvironmentRelease, env string, w *barrier.Writer) ([]barrier.OpenAttempt, error) {
+	open, err := w.ResolvePending(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(open) > 0 {
+		a.reportPending(ctx, release, env, open)
+	}
+	return open, nil
+}
+
 // reportPending logs and reports on release the attempts of its environment that have no
 // evidence of their end, with what each lacks. The log names them all; the Event names as many
 // as its note holds, and how many there are.
@@ -626,12 +638,11 @@ func (a *Applier) fence(ctx context.Context, env string) error {
 func (a *Applier) endAttempts(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (*barrier.Writer, error) {
 	env := Environment(release)
 	w := a.writer(env)
-	open, err := w.ResolvePending(ctx)
+	open, err := a.openAttempts(ctx, release, env, w)
 	if err != nil {
 		return nil, err
 	}
 	if len(open) > 0 {
-		a.reportPending(ctx, release, env, open)
 		return nil, fmt.Errorf("status of release %s/%s: %w: %d attempts of %s have no evidence of their end yet",
 			release.Namespace, release.Name, barrier.ErrAttemptPending, len(open), env)
 	}
