@@ -1564,6 +1564,7 @@ func TestDeliveryCommandKeepsItsKeyAndCountsAttemptsUp(t *testing.T) {
 		`UPDATE delivery_commands SET revision = 7 WHERE environment_uid = $1`:            "keeps its identity and key",
 		`UPDATE delivery_commands SET cell_id = 'cell-1' WHERE environment_uid = $1`:      "keeps its identity and key",
 		`UPDATE delivery_commands SET kind = 'retire' WHERE environment_uid = $1`:         "keeps its identity and key",
+		`UPDATE delivery_commands SET redelivery = 1 WHERE environment_uid = $1`:          "keeps its identity and key",
 		`UPDATE delivery_commands SET attempts = attempts - 1 WHERE environment_uid = $1`: "attempts only grow",
 	} {
 		if err := f.execAsOwnerRolledBack(t, q, env.UID); err == nil || !strings.Contains(err.Error(), want) {
