@@ -4281,10 +4281,17 @@ CREATE TABLE public.release_app_attestations (
     cell_id text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    sbom_status text DEFAULT 'pending'::text NOT NULL,
+    sbom_failure text,
+    sbom_attempts integer DEFAULT 0 NOT NULL,
     CONSTRAINT release_app_attestations_digest_format CHECK ((image_digest ~~ 'sha256:%'::text)),
     CONSTRAINT release_app_attestations_id_format CHECK ((id ~~ 'raa-%'::text)),
+    CONSTRAINT release_app_attestations_sbom_attempts_nonneg CHECK ((sbom_attempts >= 0)),
     CONSTRAINT release_app_attestations_sbom_count_nonneg CHECK (((sbom_component_count IS NULL) OR (sbom_component_count >= 0))),
-    CONSTRAINT release_app_attestations_sbom_format_value CHECK (((sbom_format IS NULL) OR (sbom_format = ANY (ARRAY['cyclonedx-json'::text, 'spdx-json'::text]))))
+    CONSTRAINT release_app_attestations_sbom_failed_says_why CHECK (((sbom_status <> 'failed'::text) OR (sbom_failure IS NOT NULL))),
+    CONSTRAINT release_app_attestations_sbom_format_value CHECK (((sbom_format IS NULL) OR (sbom_format = ANY (ARRAY['cyclonedx-json'::text, 'spdx-json'::text])))),
+    CONSTRAINT release_app_attestations_sbom_ready_named CHECK (((sbom_status <> 'ready'::text) OR (sbom_s3_key IS NOT NULL))),
+    CONSTRAINT release_app_attestations_sbom_status_value CHECK ((sbom_status = ANY (ARRAY['pending'::text, 'ready'::text, 'failed'::text])))
 );
 
 ALTER TABLE ONLY public.release_app_attestations FORCE ROW LEVEL SECURITY;
@@ -5710,6 +5717,10 @@ CREATE INDEX idx_registry_repository_deletions_due ON public.registry_repository
 -- Name: idx_release_app_attestations_release; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_release_app_attestations_release ON public.release_app_attestations USING btree (release_id);
+
+-- Name: idx_release_app_attestations_sbom_pending; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_release_app_attestations_sbom_pending ON public.release_app_attestations USING btree (tenant_id, image_digest) WHERE (sbom_status = 'pending'::text);
 
 -- Name: idx_release_app_attestations_signed; Type: INDEX; Schema: public; Owner: -
 

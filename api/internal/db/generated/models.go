@@ -705,6 +705,9 @@ type ReleaseAppAttestation struct {
 	CellID             string             `json:"cell_id"`
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	SbomStatus         string             `json:"sbom_status"`
+	SbomFailure        *string            `json:"sbom_failure"`
+	SbomAttempts       int32              `json:"sbom_attempts"`
 }
 
 type Rollback struct {

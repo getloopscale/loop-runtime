@@ -188,6 +188,10 @@ func (s *AppAttestationStoreSqlc) GetBuildAppAttestations(
 			AppName:     r.AppName,
 			ImageDigest: r.ImageDigest,
 			Signed:      r.SignedAt.Valid,
+			SBOMStatus:  r.SbomStatus,
+		}
+		if r.SbomFailure != nil {
+			info.SBOMFailure = *r.SbomFailure
 		}
 		if r.ImageSignature != nil {
 			info.ImageSignature = *r.ImageSignature

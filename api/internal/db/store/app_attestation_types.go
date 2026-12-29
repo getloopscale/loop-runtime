@@ -68,6 +68,10 @@ type AppAttestationInfo struct {
 	SBOMFormat         string `json:"sbom_format,omitempty"`
 	SBOMComponentCount int    `json:"sbom_component_count,omitempty"`
 	SBOMGeneratedAt    string `json:"sbom_generated_at,omitempty"`
+	// SBOMStatus is pending, ready or failed (migration 000120); SBOMFailure says why a
+	// failed one failed.
+	SBOMStatus  string `json:"sbom_status"`
+	SBOMFailure string `json:"sbom_failure,omitempty"`
 }
 
 // AppAttestationStore is the contract for per-app attestation
