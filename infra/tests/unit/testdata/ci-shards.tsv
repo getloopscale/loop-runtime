@@ -1032,3 +1032,7 @@
 1	TestRestoreDrillSeedOnlyWritesTheControlRow	1.00
 1	TestRestoreDrillRefusesAnUnknownMode	1.00
 1	TestProdHostSecretsRefusesAOneLineValueWithSurroundingWhitespace	1.00
+1	TestTheGateRunsOneShardAlone	0.66
+1	TestTheGateComparesTheShardsOfASideAsOneSuite	2.68
+1	TestTheGateWaitsForEveryPartOfASide	0.39
+1	TestTheGateKeepsOnlyACleanBasePart	0.93

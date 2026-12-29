@@ -219,3 +219,158 @@ func TestTheGateRunsTheDockerTestsInTheirOwnJob(t *testing.T) {
 		t.Errorf("gate-verdict.sh exited %d without a Docker job, want 1:\n%s", code, out)
 	}
 }
+
+// One shard runs alone, so that each shard of a gate runs in a job of its own.
+func TestTheGateRunsOneShardAlone(t *testing.T) {
+	g := newGateTree(t, gateUnitWith(`	t.Error("the change broke this")`))
+	g.write("infra/tests/unit/testdata/ci-shards.tsv", "0\tTestPasses\t1.00\n1\tTestUnderGate\t1.00\n")
+	g.commit()
+	for shard, want := range map[string]bool{"infra-unit-0": false, "infra-unit-1": true} {
+		if out, code := g.job(shard); code != 0 {
+			t.Fatalf("gate-job.sh %s exited %d:\n%s", shard, code, out)
+		}
+		fails, err := os.ReadFile(filepath.Join(g.dir, shard+".fails"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(fails), "--- FAIL: TestUnderGate"); got != want {
+			t.Errorf("%s.fails names TestUnderGate: %v, want %v:\n%s", shard, got, want, fails)
+		}
+	}
+}
+
+const gateDevelop = "1111111111111111111111111111111111111111"
+
+// gateJobOut writes the heavy-run output of a job that ran on develop's tip gateDevelop and ended.
+func gateJobOut(t *testing.T, ended bool) string {
+	t.Helper()
+	text := "heavy-run: git: /srv/test-runner/x is commit 2222222222222222222222222222222222222222 on " + gateDevelop + " (origin/develop 1 deep)\n"
+	if ended {
+		text += "heavy-run: x exited 0\n"
+	}
+	path := filepath.Join(t.TempDir(), "job.out")
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// collect runs gate-collect.sh on a manifest of "<part> <dir> <out-file> <cache-dir>" lines and
+// returns the side's directory.
+func collect(t *testing.T, lines ...string) (string, string, int) {
+	t.Helper()
+	manifest := filepath.Join(t.TempDir(), "side.gate")
+	if err := os.WriteFile(manifest, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	side := filepath.Join(t.TempDir(), "side")
+	out, code := exitOf(t, exec.Command("bash", filepath.Join(repoRoot(), "infra", "tools", "heavy-gate", "gate-collect.sh"), manifest, side))
+	return side, out, code
+}
+
+// Each side may cut its shards in another place: a test that fails on both sides is the same
+// failure whichever shard ran it, and only a failure the base lacks is RED.
+func TestTheGateComparesTheShardsOfASideAsOneSuite(t *testing.T) {
+	broken := gateUnitWith(`	t.Error("broken on both sides")`)
+	base := newGateTree(t, broken)
+	base.write("infra/tests/unit/testdata/ci-shards.tsv", "0\tTestPasses\t1.00\n0\tTestUnderGate\t1.00\n")
+	head := newGateTree(t, broken)
+	head.write("infra/tests/unit/testdata/ci-shards.tsv", "0\tTestPasses\t1.00\n1\tTestUnderGate\t1.00\n")
+	docker := newGateTree(t, gateUnitPasses).commit()
+	for _, run := range []struct {
+		side  *gateTree
+		parts []string
+	}{{base.commit(), []string{"infra-unit-0", "infra-charts-0"}}, {head.commit(), []string{"infra-unit-0", "infra-unit-1", "infra-charts-0"}}} {
+		for _, part := range run.parts {
+			if out, code := run.side.job(part); code != 0 {
+				t.Fatalf("gate-job.sh %s exited %d:\n%s", part, code, out)
+			}
+		}
+	}
+	if out, code := docker.job("infra-docker", "FIXTURE_DAEMON=1"); code != 0 {
+		t.Fatalf("the Docker job exited %d:\n%s", code, out)
+	}
+	ended := gateJobOut(t, true)
+	baseSide, out, code := collect(t, "infra-unit-0 "+base.dir+" "+ended+" -", "infra-charts-0 "+base.dir+" "+ended+" -")
+	if code != 0 {
+		t.Fatalf("gate-collect.sh exited %d on the base:\n%s", code, out)
+	}
+	headLines := []string{"infra-unit-0 " + head.dir + " " + ended + " -", "infra-unit-1 " + head.dir + " " + ended + " -", "infra-charts-0 " + head.dir + " " + ended + " -"}
+	headSide, out, code := collect(t, headLines...)
+	if code != 0 {
+		t.Fatalf("gate-collect.sh exited %d on the head:\n%s", code, out)
+	}
+	if out, code := verdict(t, headSide, baseSide, docker.dir); code != 0 || !strings.Contains(out, "VERDICT GREEN") {
+		t.Errorf("gate-verdict.sh exited %d on a failure both sides have in other shards, want 0 with VERDICT GREEN:\n%s", code, out)
+	}
+
+	fixed := newGateTree(t, gateUnitPasses).commit()
+	if out, code := fixed.job("infra-unit-0"); code != 0 {
+		t.Fatalf("gate-job.sh exited %d:\n%s", code, out)
+	}
+	fixedSide, out, code := collect(t, "infra-unit-0 "+fixed.dir+" "+ended+" -", "infra-charts-0 "+base.dir+" "+ended+" -")
+	if code != 0 {
+		t.Fatalf("gate-collect.sh exited %d:\n%s", code, out)
+	}
+	if out, code := verdict(t, headSide, fixedSide, docker.dir); code != 1 || !strings.Contains(out, "--- FAIL: TestUnderGate") {
+		t.Errorf("gate-verdict.sh exited %d on a failure only the head has, want 1 naming TestUnderGate:\n%s", code, out)
+	}
+}
+
+// A side whose jobs have not all ended has no verdict yet, and a part that did not run to the
+// end leaves the side without gate.done, which the verdict reads as RED.
+func TestTheGateWaitsForEveryPartOfASide(t *testing.T) {
+	g := newGateTree(t, gateUnitPasses).commit()
+	if out, code := g.job("infra-unit-0"); code != 0 {
+		t.Fatalf("gate-job.sh exited %d:\n%s", code, out)
+	}
+	if _, out, code := collect(t, "infra-unit-0 "+g.dir+" "+gateJobOut(t, false)+" -"); code != 3 {
+		t.Errorf("gate-collect.sh exited %d with a job still running, want 3:\n%s", code, out)
+	}
+	side, out, code := collect(t, "infra-unit-0 "+g.dir+" "+gateJobOut(t, true)+" -", "infra-charts-0 "+t.TempDir()+" "+gateJobOut(t, true)+" -")
+	if code != 0 {
+		t.Fatalf("gate-collect.sh exited %d:\n%s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(side, "gate.done")); err == nil || !strings.Contains(out, "infra-charts-0 did not run to the end") {
+		t.Errorf("a side with a part that did not run to the end has gate.done or does not name the part:\n%s", out)
+	}
+}
+
+// A clean base part is kept for the next gate on the same base; one with a blind spot, or one
+// heavy-run put on another develop tip than the cache's name says, is not.
+func TestTheGateKeepsOnlyACleanBasePart(t *testing.T) {
+	clean := newGateTree(t, gateUnitPasses).commit()
+	if out, code := clean.job("infra-unit-0"); code != 0 {
+		t.Fatalf("gate-job.sh exited %d:\n%s", code, out)
+	}
+	blind := newGateTree(t, gateUnitWith(`	t.Fatal("exec: \"helm\": executable file not found in $PATH")`)).commit()
+	if out, code := blind.job("infra-unit-0"); code != 4 {
+		t.Fatalf("gate-job.sh exited %d, want 4:\n%s", code, out)
+	}
+	cache := t.TempDir()
+	keep := func(dir, develop string) string {
+		return filepath.Join(cache, "base-"+develop+"-key", filepath.Base(dir), "infra-unit-0")
+	}
+	ended := gateJobOut(t, true)
+	other := strings.Repeat("3", 40)
+	if _, out, code := collect(t,
+		"infra-unit-0 "+clean.dir+" "+ended+" "+keep(clean.dir, gateDevelop),
+		"infra-unit-0 "+blind.dir+" "+ended+" "+keep(blind.dir, gateDevelop),
+		"infra-unit-0 "+clean.dir+" "+ended+" "+keep(clean.dir, other)); code != 0 {
+		t.Fatalf("gate-collect.sh exited %d:\n%s", code, out)
+	}
+	for _, c := range []struct {
+		path string
+		want bool
+		why  string
+	}{
+		{keep(clean.dir, gateDevelop), true, "a clean part"},
+		{keep(blind.dir, gateDevelop), false, "a part with a blind spot"},
+		{keep(clean.dir, other), false, "a part that ran on another develop tip"},
+	} {
+		_, err := os.Stat(filepath.Join(c.path, "gate.done"))
+		if got := err == nil; got != c.want {
+			t.Errorf("%s is kept: %v, want %v (%s)", c.why, got, c.want, c.path)
+		}
+	}
+}

@@ -8,11 +8,19 @@
 #   heavy-gate.sh result <name>                                VERDICT GREEN exits 0, RED 1
 #   heavy-gate.sh clean <name>
 #
-# start syncs both trees (git archive) to the ops host and runs gate-job.sh on each in its own
-# job, <name>-head and <name>-base, with HEAVY_RUN_GIT=1: heavy-run makes each tree a commit on
-# develop's tip, as CI's merge commit of a pull request is, so the tests that read the repository
-# work. With infra, a third job, <name>-docker, runs the head's Docker tests with
-# HEAVY_RUN_DOCKER=1 on an EC2 runner. result runs gate-verdict.sh there once all have ended.
+# start syncs both trees (git archive) to the ops host, and gate-dispatch.sh gives each part of
+# each side a heavy-run job of its own, <name>-<side>-<part>, with HEAVY_RUN_GIT=1: heavy-run makes
+# each tree a commit on develop's tip, as CI's merge commit of a pull request is, so the tests that
+# read the repository work. The parts are the shards of infra, one per shard number in
+# infra/tests/{unit,charts}/testdata/ci-shards.tsv (infra-unit-0 ...), then pkg and api. All of
+# them queue at once and run side by side, in the free local slots and on the EC2 runners.
+# With infra, <name>-docker-infra-docker runs the head's Docker tests with HEAVY_RUN_DOCKER=1.
+#
+# The base cache: a part that ran clean is kept on the ops host under the tree's SHA, develop's
+# tip, the job image and gate-job.sh, and a base part found there is not run again. Every agent
+# gates against the same workspace, so the base is mostly read from there. The head always runs.
+#
+# result runs gate-collect.sh on each side, then gate-verdict.sh, once every job has ended.
 # HEAVY_GATE_HOST names the host (loopscale-ops), HEAVY_GATE_IMAGE the job image (go).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -23,20 +31,40 @@ usage() { sed -n '7,9p' "$0" >&2; exit 2; }
 cmd=$1 name=$2
 [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "heavy-gate.sh: name '$name' is not lower case letters, digits and dashes" >&2; exit 2; }
 
-job() { # job <side> <sha> <repo> <suites> [env...]
-  local side=$1 sha=$2 repo=$3 suites=$4 dir
-  shift 4
+root=/srv/test-runner
+
+# parts <repo> <sha> <suites>: the jobs of one side.
+parts() {
+  local repo=$1 sha=$2 suite pkg
+  for suite in $3; do
+    if [ "$suite" != infra ]; then echo "$suite"; continue; fi
+    for pkg in unit charts; do
+      git -C "$repo" show "$sha:infra/tests/$pkg/testdata/ci-shards.tsv" |
+        awk -F '\t' -v p="$pkg" '!/^#/ && NF { print "infra-" p "-" $1 }' | sort -u
+    done
+  done
+}
+
+# side <side> <sha> <repo> <cache-dir> <read-cache> <env> <part>...
+side() {
+  local side=$1 sha=$2 repo=$3 cache=$4 read_cache=$5 extra=$6 dir
+  shift 6
   dir=$(mktemp -d)
   git -C "$repo" archive "$sha" | tar -x -C "$dir"
-  # The job runs this checkout's gate-job.sh, which a base older than it does not have. On the
+  # The jobs run this checkout's gate-job.sh, which a base older than it does not have. On the
   # head it is the same file; on the base it is one file more, which can only add base-only
   # failures, and the verdict reads the head-only ones.
   mkdir -p "$dir/infra/tools/heavy-gate"
   cp "$here/gate-job.sh" "$dir/infra/tools/heavy-gate/gate-job.sh"
-  rsync -a --delete "$dir/" "$host:/srv/test-runner/$name-$side/"
+  rsync -a --delete "$dir/" "$host:$root/$name-$side-src/"
   rm -rf "$dir"
-  # shellcheck disable=SC2029 # expanded here on purpose: the values are this script's
-  ssh "$host" "nohup env HEAVY_RUN_GIT=1 $* heavy-run $name-$side $image env GATE_SUITES='$suites' bash /work/infra/tools/heavy-gate/gate-job.sh > /tmp/$name-$side.out 2>&1 < /dev/null &"
+  ssh "$host" bash -s -- "$name" "$side" "$image" "$cache" "$read_cache" "$extra" "$@" < "$here/gate-dispatch.sh"
+}
+
+# sides: the sides <name> has on the host.
+sides() {
+  # shellcheck disable=SC2029
+  ssh "$host" "cd $root && for s in head base docker; do [ ! -f $name-\$s.gate ] || echo \$s; done"
 }
 
 case $cmd in
@@ -44,20 +72,35 @@ start)
   [ $# -ge 5 ] || usage
   repo=$3 suites=${6:-infra pkg api}
   head=$(git -C "$repo" rev-parse --verify "$4^{commit}") base=$(git -C "$repo" rev-parse --verify "$5^{commit}")
-  job head "$head" "$repo" "$suites" HEAVY_RUN_PLACEMENT=local
-  job base "$base" "$repo" "$suites" HEAVY_RUN_PLACEMENT=local
-  case " $suites " in *" infra "*) job docker "$head" "$repo" infra-docker HEAVY_RUN_DOCKER=1 ;; esac
-  echo "heavy-gate.sh: started $name-head ($head) and $name-base ($base)$(case " $suites " in *" infra "*) echo " and $name-docker" ;; esac)" ;;
+  # The cache key: the develop tip heavy-run puts each tree on, the image the jobs run and the
+  # gate-job.sh they run, beside the tree's SHA.
+  develop=$(git -C "$repo" ls-remote origin refs/heads/develop | cut -f 1)
+  [[ $develop =~ ^[0-9a-f]{40}$ ]] || { echo "heavy-gate.sh: cannot read develop's tip from origin" >&2; exit 3; }
+  # shellcheck disable=SC2029
+  ref=$(ssh "$host" "awk -v i='$image' '\$1 == i { print \$2 }' /etc/heavy-run/job-images")
+  key=$( { echo "${ref:-$image}"; cat "$here/gate-job.sh"; } | sha256sum | cut -c 1-12)
+  cache() { echo "$root/gate-cache/$1-$develop-$key"; }
+  mapfile -t head_parts < <(parts "$repo" "$head" "$suites")
+  mapfile -t base_parts < <(parts "$repo" "$base" "$suites")
+  side head "$head" "$repo" "$(cache "$head")" 0 - "${head_parts[@]}"
+  side base "$base" "$repo" "$(cache "$base")" 1 - "${base_parts[@]}"
+  case " $suites " in *" infra "*) side docker "$head" "$repo" - 0 HEAVY_RUN_DOCKER=1 infra-docker ;; esac
+  echo "heavy-gate.sh: started $name: head $head, ${#head_parts[@]} parts; base $base, ${#base_parts[@]} parts$(case " $suites " in *" infra "*) echo "; the head's Docker tests" ;; esac)" ;;
 result)
-  # shellcheck disable=SC2029
-  ssh "$host" "for side in head base docker; do f=/tmp/$name-\$side.out; [ -e \$f ] || continue
-      grep -q \"^heavy-run: $name-\$side exited\" \$f || { echo \"heavy-gate.sh: $name-\$side has not ended\"; exit 3; }; done"
-  docker=""
-  # shellcheck disable=SC2029
-  if ssh "$host" "[ -d /srv/test-runner/$name-docker ]"; then docker=/srv/test-runner/$name-docker; fi
-  ssh "$host" bash -s -- "/srv/test-runner/$name-head" "/srv/test-runner/$name-base" ${docker:+"$docker"} < "$here/gate-verdict.sh" ;;
+  dirs=()
+  for s in $(sides); do
+    ssh "$host" bash -s -- "$root/$name-$s.gate" "$root/$name-$s" < "$here/gate-collect.sh"
+    dirs+=("$root/$name-$s")
+  done
+  [ ${#dirs[@]} -ge 2 ] || { echo "heavy-gate.sh: $name has no head and base on $host" >&2; exit 2; }
+  ssh "$host" bash -s -- "${dirs[@]}" < "$here/gate-verdict.sh" ;;
 clean)
   # shellcheck disable=SC2029
-  ssh "$host" "for side in head base docker; do [ ! -d /srv/test-runner/$name-\$side ] || heavy-run clean $name-\$side; rm -f /tmp/$name-\$side.out; done" ;;
+  ssh "$host" "cd $root && for s in head base docker; do
+      [ ! -f $name-\$s.gate ] || while read -r part dir out keep; do
+        [ \"\$out\" = - ] || { heavy-run clean $name-\$s-\$part; rm -f \"\$out\"; }
+      done < $name-\$s.gate
+      rm -rf $name-\$s $name-\$s-src $name-\$s.gate
+    done" ;;
 *) usage ;;
 esac

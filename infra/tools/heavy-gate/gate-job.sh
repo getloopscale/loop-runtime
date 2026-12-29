@@ -9,6 +9,9 @@
 #   infra         infra/tests ./unit/ and ./charts/, one go test per shard of their
 #                 testdata/ci-shards.tsv as ci.yml runs them, without the tests that call
 #                 dockertest.Require
+#   infra-<package>-<shard>
+#                 one of those shards alone (infra-unit-0, infra-charts-2), so that each shard
+#                 runs in a job of its own
 #   infra-docker  only the tests that call dockertest.Require, for a job with a Docker daemon
 #                 (HEAVY_RUN_DOCKER=1 on an EC2 runner)
 #   pkg, api      go test ./... of pkg and api
@@ -38,13 +41,15 @@ docker_tests() {
   go run ./internal/dockertest/list "./$1" || { echo "GATE-BLIND: the Docker tests of $1 cannot be listed" >&2; return 2; }
 }
 
+# infra [<package> <shard>]: every shard of unit and charts, or that one shard.
 infra() {
-  local pkg shard tests docker r=0
+  local pkg shard tests docker r=0 pkgs=${1:-unit charts} only=${2:-}
   cd infra/tests || return 2
   export LOOP_RUNTIME_CHART_CACHE=$root/.chart-cache
-  for pkg in unit charts; do
+  for pkg in $pkgs; do
     docker=$(docker_tests "$pkg") || return 2
     while read -r shard; do
+      [ -z "$only" ] || [ "$shard" = "$only" ] || continue
       tests=$(bash ../../.github/scripts/package_shard.sh tests "$pkg/testdata/ci-shards.tsv" "$shard") || return 2
       echo "=== shard $pkg $shard"
       go test -count=1 -v -run "$tests" ${docker:+-skip "$docker"} "./$pkg/" < /dev/null || { r=1; echo "--- FAIL: shard $pkg $shard"; }
@@ -71,6 +76,9 @@ for s in ${GATE_SUITES:-infra pkg api}; do
   case $s in
     infra) (infra) > "$root/$s.log" 2>&1 ;;
     infra-docker) (infra_docker) > "$root/$s.log" 2>&1 ;;
+    infra-unit-[0-9]* | infra-charts-[0-9]*)
+      part=${s#infra-}
+      (infra "${part%-*}" "${part##*-}") > "$root/$s.log" 2>&1 ;;
     pkg) (cd pkg && go test -count=1 ./...) > "$root/$s.log" 2>&1 ;;
     api) (cd api && go test -count=1 ./...) > "$root/$s.log" 2>&1 ;;
     *) echo "gate-job.sh: unknown suite $s" >&2; exit 2 ;;
