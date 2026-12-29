@@ -131,7 +131,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestServedRoutesAreTheStableRoutesWithTheServingRevision"},
 		Cause:    "want [{Namespace:app"},
 	{Name: "the routes are written before the revision Middleware they name", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "for _, o := range workloadsFirst(snap, objects) {", To: "for _, o := range objects {"}},
+		{File: "effects.go", From: "a.applyObjects(ctx, w, release, scaled, workloadsFirst(snap, objects), owners)", To: "a.applyObjects(ctx, w, release, scaled, objects, owners)"}},
 		CaughtBy: []string{"TestNoRouteNamesARevisionMiddlewareTheNamespaceDoesNotHold"},
 		Cause:    "which the namespace did not hold"},
 	{Name: "a route names the revision Middleware of a serving instance that has none", Edits: []mutationtest.Edit{
@@ -654,7 +654,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestAStalledGenerationHasNoFurtherEffect"},
 		Cause:    "a stalled generation wrote"},
 	{Name: "a field another manager owns is retried", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\t\tcase errors.Is(err, barrier.ErrFieldOwned):\n\t\t\treturn passEnd{stall: ReasonFieldOwned, cause: err}, nil\n", To: ""}},
+		{File: "effects.go", From: "\t\tcase errors.Is(err, barrier.ErrFieldOwned):\n\t\t\treturn passEnd{stall: ReasonFieldOwned, cause: err}, nil, nil\n", To: ""}},
 		CaughtBy: []string{"TestAFieldAnotherManagerOwnsStallsTheRevision"},
 		Cause:    "want True with reason FieldOwned"},
 	{Name: "the release finalizer is fenced", Edits: []mutationtest.Edit{
@@ -754,11 +754,11 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestObjectOfAnotherRootOfTheEnvironmentIsNotWritten"},
 		Cause:    "want True with reason ObjectNotOwned"},
 	{Name: "a pass declares the replicas of an autoscaled Deployment", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\t\t\tcelldelivery.LeaveReplicasToTheAutoscaler(obj, o.Root, scaled, live)\n", To: "\t\t\t_ = live\n"}},
+		{File: "effects.go", From: "\tcelldelivery.LeaveReplicasToTheAutoscaler(obj, root, scaled, live)\n", To: "\t_ = live\n"}},
 		CaughtBy: []string{"TestAPassLeavesTheReplicasOfAnAutoscaledDeploymentToItsAutoscaler"},
 		Cause:    "the pass after the scale up stalled the release"},
 	{Name: "the health read dry-runs the replicas the autoscaler owns", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\t\tif scaled[o.Root] == obj.GetName()", To: "\t\trendered := obj.DeepCopy()\n\t\tif scaled[o.Root] == obj.GetName()"},
+		{File: "effects.go", From: "\t\tif err := a.leaveReplicas(ctx, obj, o.Root, scaled); err != nil {", To: "\t\trendered := obj.DeepCopy()\n\t\tif err := a.leaveReplicas(ctx, obj, o.Root, scaled); err != nil {"},
 		{File: "effects.go", From: "append(applied[o.Root], obj.DeepCopy())", To: "append(applied[o.Root], rendered)"}},
 		CaughtBy: []string{"TestAnAutoscaledComponentIsReadyAtTheReplicasOfItsAutoscaler"},
 		Cause:    "want both ready"},
