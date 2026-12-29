@@ -4,8 +4,10 @@
 package releaseapply_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +15,7 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -193,6 +196,12 @@ func autoscaledShared(t *testing.T, namespace string, pdb bool) []byte {
 		"spec": map[string]any{"scaleTargetRef": map[string]any{"name": "web"}, "minReplicaCount": int64(1), "maxReplicaCount": int64(4),
 			"triggers": []any{map[string]any{"type": "cpu", "metricType": "Utilization", "metadata": map[string]any{"value": "70"}}}},
 	}})
+	// In the order the renderer writes: root, apiVersion, kind and name.
+	slices.SortFunc(snap.Objects, func(a, b celldelivery.SnapshotObject) int {
+		ua, ub := unstructured.Unstructured{Object: a.Manifest}, unstructured.Unstructured{Object: b.Manifest}
+		return cmp.Or(cmp.Compare(a.Root, b.Root), cmp.Compare(ua.GetAPIVersion(), ub.GetAPIVersion()),
+			cmp.Compare(ua.GetKind(), ub.GetKind()), cmp.Compare(ua.GetName(), ub.GetName()))
+	})
 	b, err := celldelivery.EncodeSnapshot(snap)
 	if err != nil {
 		t.Fatal(err)

@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -522,8 +521,15 @@ func TestAnAbandonedCandidateLetsTheNextRevisionPrepare(t *testing.T) {
 	f := sharedFixture(t, 2, faults{})
 	ctx := context.Background()
 	f.confirmFirst(t)
-	// Revision 2 adds a ConfigMap another owner holds: its pass stalls.
-	foreign := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: "web-config-2"}}
+	// Revision 2 adds a PodDisruptionBudget another owner holds: its pass stalls.
+	foreign := &policyv1.PodDisruptionBudget{
+		ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: "web-config-2", Labels: map[string]string{
+			celldelivery.TenantIDLabel:       f.release.Spec.Identity.TenantID,
+			celldelivery.ProjectIDLabel:      f.release.Spec.Identity.ProjectID,
+			celldelivery.EnvironmentUIDLabel: f.release.Spec.Identity.EnvironmentUID,
+		}},
+		Spec: policyv1.PodDisruptionBudgetSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"a": "foreign"}}},
+	}
 	if err := admin.Create(ctx, foreign); err != nil {
 		t.Fatal(err)
 	}
