@@ -7,7 +7,7 @@
 # job's tree. heavy-job-image.yml runs it on every build of the image.
 set -euo pipefail
 missing=()
-for tool in go gcc git curl jq yq node python3 unzip docker helm kubectl helmfile task trufflehog promtool; do
+for tool in go gcc git curl jq yq node python3 unzip xz docker helm kubectl helmfile task trufflehog promtool; do
   command -v "$tool" >/dev/null || missing+=("$tool")
 done
 [ "${#missing[@]}" = 0 ] || { echo "check-ci-parity: not in the image: ${missing[*]}" >&2; exit 1; }

@@ -13,7 +13,7 @@
 #     ENVTEST_ARCHIVE_SHA512 by infra/tools/install-envtest.sh, as the envtest jobs
 #     in ci.yml installs them. KUBEBUILDER_ASSETS points at them;
 #   - what CI's test jobs have besides Go, so a suite that is green in CI is green here: the
-#     hosted runner's jq, yq, node, python3 with PyYAML, unzip and the docker client, helmfile at
+#     hosted runner's jq, yq, node, python3 with PyYAML, unzip, xz and the docker client, helmfile at
 #     the version tools.lock pins, and task, trufflehog and promtool from infra/tools/test-tools.lock,
 #     the file the CI jobs install them from. On 2026-12-26, 254 tests of infra/tests/unit failed
 #     here on develop for want of them alone. jq and yq come from tools.lock, the Debian packages
@@ -57,7 +57,7 @@ ARG OS_PATCH_RUN=local
 RUN echo "patching OS packages for run ${OS_PATCH_RUN}" \
     && apt-get update \
     && apt-get -y upgrade \
-    && apt-get install -y --no-install-recommends python3 python3-yaml unzip nodejs docker-cli \
+    && apt-get install -y --no-install-recommends python3 python3-yaml unzip xz-utils nodejs docker-cli \
     && rm -rf /var/lib/apt/lists/* \
     && git config --system --add safe.directory /work
 
