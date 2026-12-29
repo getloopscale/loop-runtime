@@ -189,6 +189,13 @@ var (
 		Message: "this operation already asked for another change to the environment",
 	}
 
+	// ErrRollbackNotSupported is returned for a rollback of an environment its cell's operator
+	// delivers: the delivery outbox carries no rollback before slice 1 (#1658). Nothing changed.
+	ErrRollbackNotSupported = &LoopRuntimeError{
+		Code:    "ROLLBACK_NOT_SUPPORTED",
+		Message: "this environment is delivered by its cell's operator, which cannot roll back yet; nothing was changed",
+	}
+
 	// ErrEnvironmentRecovering is returned for a change to an environment that left serving
 	// after a database restore: nothing is delivered to it until its cell was compared with
 	// the restored state. The change was not made and may be sent again later.

@@ -69,6 +69,7 @@ func defaultStatusByCode() map[string]int {
 		"LOCK_TIMEOUT":                http.StatusServiceUnavailable, // 503 with Retry-After: the change was not made (#1441)
 		"INVALID_TRANSITION":          http.StatusConflict,           // 409
 		"DELIVERY_OPERATION_CONFLICT": http.StatusConflict,           // 409: the operation ID asked for another change
+		"ROLLBACK_NOT_SUPPORTED":      http.StatusConflict,           // 409: the cell's operator does not roll back yet (#1658)
 		"ENVIRONMENT_RECOVERING":      http.StatusServiceUnavailable, // 503 with Retry-After: nothing is delivered during recovery
 		"DEPLOY_IN_PROGRESS":          http.StatusConflict,           // 409
 		"PROJECT_BEING_DELETED":       http.StatusConflict,           // 409
