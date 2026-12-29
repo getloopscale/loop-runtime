@@ -20,12 +20,65 @@ import (
 	"time"
 )
 
-const devLoopSHA = "0123456789abcdef0123456789abcdef01234567"
+// devLoopRepo is a repository standing for origin and for the deploy checkout: develop's head
+// is base, the commit staging runs, and sha, the commit under test, is a branch on top of it.
+type devLoopRepo struct {
+	dir, base, sha string
+}
+
+func newDevLoopRepo(t *testing.T) devLoopRepo {
+	t.Helper()
+	r := devLoopRepo{dir: t.TempDir()}
+	devLoopGit(t, r.dir, "init", "-q", "-b", "develop")
+	devLoopGit(t, r.dir, "commit", "-q", "--allow-empty", "-m", "deployed")
+	r.base = devLoopGit(t, r.dir, "rev-parse", "HEAD")
+	devLoopGit(t, r.dir, "switch", "-q", "-c", "dev/test")
+	devLoopGit(t, r.dir, "commit", "-q", "--allow-empty", "-m", "under test")
+	r.sha = devLoopGit(t, r.dir, "rev-parse", "HEAD")
+	devLoopGit(t, r.dir, "switch", "-q", "develop")
+	return r
+}
+
+// advanceDevelop commits on develop past the commit staging runs and returns the new head.
+func (r devLoopRepo) advanceDevelop(t *testing.T) string {
+	t.Helper()
+	devLoopGit(t, r.dir, "commit", "-q", "--allow-empty", "-m", "merged")
+	return devLoopGit(t, r.dir, "rev-parse", "HEAD")
+}
+
+// env is what points dev-loop.sh at the repository and the deployer state.
+func (r devLoopRepo) env(deployState string) []string {
+	return []string{"DEV_LOOP_REPO=" + r.dir, "DEV_LOOP_DEPLOY_CHECKOUT=" + r.dir, "DEV_LOOP_DEPLOY_STATE=" + deployState}
+}
 
 type devLoopHost struct {
 	t        *testing.T
 	lockDir  string
 	stubPath string
+	// The deployer's state (handled, failed-build, validate-next) and the repository.
+	deployState string
+	repo        devLoopRepo
+}
+
+// git runs git in dir and returns its trimmed output.
+func devLoopGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
+		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// handle records sha as the commit the deployer handled last.
+func (h *devLoopHost) handle(sha string) {
+	h.t.Helper()
+	if err := os.WriteFile(filepath.Join(h.deployState, "handled"), []byte(sha+"\n"), 0o644); err != nil {
+		h.t.Fatal(err)
+	}
 }
 
 func newDevLoopHost(t *testing.T) *devLoopHost {
@@ -33,7 +86,9 @@ func newDevLoopHost(t *testing.T) *devLoopHost {
 	if _, err := exec.LookPath("flock"); err != nil {
 		t.Fatalf("flock(1) is needed to test the dev-loop locks: %v", err)
 	}
-	h := &devLoopHost{t: t, lockDir: t.TempDir(), stubPath: t.TempDir()}
+	h := &devLoopHost{t: t, lockDir: t.TempDir(), stubPath: t.TempDir(), deployState: t.TempDir(), repo: newDevLoopRepo(t)}
+	// By default develop's head is deployed and validated, so nothing of develop is due.
+	h.handle(h.repo.base)
 	stubs := map[string]string{
 		// The registry answers every token and manifest request.
 		"curl": "#!/bin/sh\necho '{\"token\":\"t\"}'\n",
@@ -52,7 +107,7 @@ func newDevLoopHost(t *testing.T) *devLoopHost {
 // round starts dev-loop.sh for one component, giving up on its locks after lockWait seconds.
 func (h *devLoopHost) round(component string, lockWait int) (*exec.Cmd, *bytes.Buffer) {
 	h.t.Helper()
-	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "staging", "dev-loop.sh"), devLoopSHA, "cli", component)
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "staging", "dev-loop.sh"), h.repo.sha, "cli", component)
 	// The rebuild's window twelve hours away, so the test passes at any time of day.
 	window := time.Now().UTC().Add(12 * time.Hour).Format("15:04")
 	cmd.Env = append(os.Environ(),
@@ -63,6 +118,7 @@ func (h *devLoopHost) round(component string, lockWait int) (*exec.Cmd, *bytes.B
 		"DEV_LOOP_KENV=/nonexistent",
 		"DEV_LOOP_JOURNEY_SECONDS=60",
 	)
+	cmd.Env = append(cmd.Env, h.repo.env(h.deployState)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
@@ -152,5 +208,51 @@ func TestADevRoundLetsAWaitingExclusiveHolderGoFirst(t *testing.T) {
 	round, out := h.round("api", 2)
 	if code := exitCode(t, round, 15*time.Second); code != 75 || strings.Contains(out.String(), "locks held") {
 		t.Errorf("a round took the platform lock in front of a waiting exclusive holder (exit %d):\n%s", code, out)
+	}
+}
+
+// Develop goes first: while its head has a deploy the deployer has not handled, or a deployed
+// commit waits for its validation, a round does not take the platform lock. The deployer takes
+// the lock with --nonblock and never waits in the kernel, so the exclusive waiter check alone
+// let every round in front of it.
+func TestADevRoundWaitsWhileDevelopHasADeployOrAValidationDue(t *testing.T) {
+	for name, due := range map[string]func(h *devLoopHost){
+		"deploy": func(h *devLoopHost) { h.repo.advanceDevelop(h.t) },
+		"validation": func(h *devLoopHost) {
+			_ = os.WriteFile(filepath.Join(h.deployState, "validate-next"), []byte(h.repo.base+"\n"), 0o644)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newDevLoopHost(t)
+			due(h)
+			round, out := h.round("tenant-operator", 2)
+			if code := exitCode(t, round, 15*time.Second); code != 75 || strings.Contains(out.String(), "locks held") || !strings.Contains(out.String(), "develop") {
+				t.Errorf("a round with develop's %s due exited %d:\n%s\nwant 75 naming develop, before any lock", name, code, out)
+			}
+		})
+	}
+}
+
+// A head whose artifacts run failed is not deployed until it is run again, so it holds no round.
+func TestADevRoundRunsBesideADevelopHeadWhoseBuildFailed(t *testing.T) {
+	h := newDevLoopHost(t)
+	head := h.repo.advanceDevelop(t)
+	if err := os.WriteFile(filepath.Join(h.deployState, "failed-build"), []byte(head+" 123/1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, out := h.round("tenant-operator", 30)
+	if !waitFor(t, out, "locks held", 10*time.Second) {
+		t.Errorf("a round waited for a develop head whose build failed:\n%s", out)
+	}
+}
+
+// A commit that does not hold the develop commit staging runs would run a platform older than
+// staging's, and its journey fails on fixes it lacks: the round refuses it before any lock.
+func TestADevRoundRefusesACommitBehindTheOneStagingRuns(t *testing.T) {
+	h := newDevLoopHost(t)
+	h.handle(h.repo.advanceDevelop(t))
+	round, out := h.round("tenant-operator", 2)
+	if code := exitCode(t, round, 15*time.Second); code != 2 || strings.Contains(out.String(), "locks held") || !strings.Contains(out.String(), "rebase") {
+		t.Errorf("a round of a commit behind staging's exited %d:\n%s\nwant 2, asking for a rebase, before any lock", code, out)
 	}
 }
