@@ -232,6 +232,8 @@
 1	TestAFailedRebuildRunsNoRestoreDrill	0.12
 1	TestAFailedRestoreDrillReportsFailureAndRaisesItsAlarm	0.08
 1	TestAFailedStagingRoundRedactsTheServiceLogsItKeeps	2.62
+1	TestAFailedStepIsNotRecordedAndRunsAgain	1.00
+1	TestAFileInputIsTheSameInWhicheverDirectoryItIs	1.00
 1	TestAFormalResultIsRecordedOnlyWhenEveryFileItsChecksReadIsInTheKey	3.00
 1	TestAPassingRoundKeepsNoServiceLogs	2.30
 1	TestAPreprodBillingRunFailsWithItsJourneyOrWithoutWhatItNeeds	0.54
@@ -240,11 +242,17 @@
 1	TestAPreprodRunReadsNoStagingAddress	2.79
 1	TestAPreprodRunRefusesAStoreWithoutEveryAlertOfTheCommit	2.97
 1	TestAPreprodRunRefusesAnAppThatReachesMoreOrLessThanTheFixture	3.31
+1	TestAProbeOutputIsNeverWrittenToTheRecord	1.00
 1	TestAReleaseTagPublishesTheChartsAtTheTagVersion	0.00
 1	TestARunDeletesItsJobByItsUID	0.06
 1	TestAScreensOnlyRoundRunsNoGroupAndRecordsNoRound	1.00
 1	TestAScriptRunThroughBashOrOnlyReadIsNotARunByItsPath	0.00
 1	TestAStagingRoundRunsTheGroupsTheChangedPathsReach	1.00
+1	TestAStepRunsAgainOnceItsRecordIsOlderThanTheMaximumAge	1.00
+1	TestAStepRunsAgainWhenAFileInputDisappears	1.00
+1	TestAStepRunsAgainWhenAnyOfItsInputsChanges	1.00
+1	TestAStepWhoseInputCannotBeReadRunsAndIsNotRecorded	1.00
+1	TestAStepWhoseInputsAreUnchangedDoesNotRunAgain	1.00
 1	TestATagThatIsNotSemverFailsTheRun	0.00
 1	TestATokenCloseToItsExpiryRaisesTheTokenAlarm	0.06
 1	TestAWSEmulatorE2EChecksEveryDownloadAgainstAPin	0.00
@@ -374,6 +382,7 @@
 1	TestEveryOperatorImageBuildsItsCommandPackage	0.00
 1	TestEveryPRBotJobIsCheckedAndRunsOnDevelopOnly	0.01
 1	TestEveryStagingHelmfileSyncIsRetried	0.00
+1	TestEveryStepRunsWhenNoStateDirectoryIsGiven	1.00
 1	TestEveryUnitTestRunsInExactlyOneCIShard	0.04
 1	TestFailureMatrixChecksRefuseEveryBrokenRule	0.00
 1	TestFailureMatrixDecodingRefusesAHiddenDocumentAndUnknownFields	0.00
@@ -695,9 +704,11 @@
 1	TestTheHostInstallsAPinnedAndCheckedLego	0.00
 1	TestTheHostUpgradeNeverRestartsTheServicesStagingRunsOn	0.00
 1	TestTheHostUpgradesPackagesOutsideTheRebuildWindow	0.00
+1	TestTheJournalCapProbeListsEveryNodeContainer	1.00
 1	TestTheKeyOfAFormalGroupCoversWhatItsChecksRead	5.00
 1	TestTheMCPServerReleaseDoesNotWaitForSecretsMadeLater	0.00
 1	TestTheMetricsTunnelStopsWithItsOldConfigurationBeforeWritingTheNewOne	0.03
+1	TestTheMonitoringCRDsAreNotAppliedBeforeTheyAreFetched	1.00
 1	TestTheOperatorCellsAreRegisteredWithOperatorDelivery	0.09
 1	TestThePlatformTaskInstallsTheHostToolsFirst	0.00
 1	TestTheProductionConsoleRunsWithTheProductionChecksAndCharges	0.00
@@ -729,6 +740,7 @@
 1	TestTheSeedMakesTheAPIAdminServiceSecretOnce	6.20
 1	TestTheSeedMakesTheGrafanaAdminLoginAndKeepsIt	7.86
 1	TestTheSeedMakesTheMCPServerASigningKeyOfItsOwn	8.66
+1	TestTheSeedsFingerprintChangesOnlyWithTheirCode	37.00
 1	TestTheSkipCheckFindsASkipAndAServiceNoJobProvides	0.00
 1	TestTheStagingAPIAndSandboxTrustTheMCPServersKey	0.00
 1	TestTheStagingAPIGetsTheEdgeRouteStore	0.00
@@ -737,6 +749,7 @@
 1	TestTheStagingAPIRequiresServiceAuthSignatureV2	0.00
 1	TestTheStagingAPITrustsTheKeyTheConsoleSignsWith	0.00
 1	TestTheStagingConsoleIsPointedAtTheSandbox	0.00
+1	TestTheStagingDeploySkipsTheEnsureStepsWhoseInputsAreUnchanged	1.00
 1	TestTheStagingEdgeDoesNotExposeTheMetricsStore	0.00
 1	TestTheStagingEmulatorAcceptsALayerPastTheStarterImageCap	0.00
 1	TestTheStagingEmulatorHoldsLokisChunksInS3	0.00

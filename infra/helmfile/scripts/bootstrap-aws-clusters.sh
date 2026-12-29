@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 #
-# bootstrap-aws-clusters.sh <pre-core|post-core|broker-tokens|data-plane-keys>
+# bootstrap-aws-clusters.sh <pre-core|post-core|broker-tokens|data-plane-keys|ops-fingerprint>
 #
 # The in-cluster wiring of an environment whose infrastructure is AWS (profile
 # awsSecretsManager): everything the platform needs that is NOT an AWS credential, which
@@ -33,6 +33,10 @@
 #               address and an observability:mint-write key in
 #               loop-runtime-data-plane/loopprompt-span-export and rolls loopprompt onto them,
 #               so each tenant's prompt spans land in the tenant's own workspace.
+#   ops-fingerprint the SHA-256 of the loop-runtime-ops binary the seeds run, built from
+#               this checkout without paths or VCS stamps, so it changes only with the code
+#               the seeds are built from. infra/staging/on-change.sh reads it as an input of
+#               post-core and broker-tokens.
 #
 # Contexts (one kubeconfig, one context per cluster):
 #   CORE_CONTEXT    the core cluster (default: core)
@@ -49,7 +53,7 @@
 # Idempotent: generated values are kept across runs, and every object is applied.
 set -euo pipefail
 
-PHASE="${1:?usage: $0 <pre-core|post-core|broker-tokens|data-plane-keys>}"
+PHASE="${1:?usage: $0 <pre-core|post-core|broker-tokens|data-plane-keys|ops-fingerprint>}"
 CORE_CONTEXT="${CORE_CONTEXT:-core}"
 BUILD_CONTEXT="${BUILD_CONTEXT:-build}"
 CELL_CONTEXTS="${CELL_CONTEXTS:-cell-0 cell-1}"
@@ -198,7 +202,7 @@ registry_writer_kubeconfig() {
 loop_runtime_ops() {
   local bin="$WORK/loop-runtime-ops"
   if [[ ! -x "$bin" ]]; then
-    (cd "$REPO_ROOT/cmd/loop-runtime-ops" && GOWORK=off go build -buildvcs=false -o "$bin" .)
+    (cd "$REPO_ROOT/cmd/loop-runtime-ops" && GOWORK=off go build -buildvcs=false -trimpath -o "$bin" .)
   fi
   CORE_CONTEXT="$CORE_CONTEXT" "$bin" "$@"
 }
@@ -297,9 +301,13 @@ case "$PHASE" in
   pre-core) pre_core ;;
   post-core) post_core ;;
   broker-tokens) broker_tokens ;;
+  ops-fingerprint)
+    (cd "$REPO_ROOT/cmd/loop-runtime-ops" && GOWORK=off go build -buildvcs=false -trimpath -o "$WORK/loop-runtime-ops" .)
+    sha256sum "$WORK/loop-runtime-ops" | cut -d' ' -f1
+    ;;
   data-plane-keys)
     loop_runtime_ops seed data-plane-admin-keys
     loop_runtime_ops seed loopprompt-span-export
     ;;
-  *) log "unknown phase: $PHASE (pre-core|post-core|broker-tokens|data-plane-keys)"; exit 1 ;;
+  *) log "unknown phase: $PHASE (pre-core|post-core|broker-tokens|data-plane-keys|ops-fingerprint)"; exit 1 ;;
 esac
