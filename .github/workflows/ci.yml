@@ -565,6 +565,8 @@ jobs:
 
       # -v prints each top-level test's time, which -update-ci-shards reads to split the list
       # again; the slowest are listed after the run.
+      # awk, not head, takes the first 15: head stops reading, sort dies of SIGPIPE, and
+      # pipefail fails a green shard (run 52503817298, infra-unit-0).
       - name: Test this shard of the infra unit tests
         if: startsWith(matrix.shard, 'infra-unit-')
         working-directory: loop-runtime/infra/tests
@@ -583,7 +585,7 @@ jobs:
           go test -count=1 -v -run "^(${tests})\$" ./unit/ >"${log}" 2>&1 || rc=$?
           grep -vE '^(=== (RUN|PAUSE|CONT)|    --- PASS: )' "${log}"
           echo "The slowest tests of shard ${UNIT_SHARD}:"
-          sed -nE 's/^--- (PASS|FAIL): (Test[^/ ]+) \(([0-9.]+)s\)$/\3 \2/p' "${log}" | sort -rn | head -15
+          sed -nE 's/^--- (PASS|FAIL): (Test[^/ ]+) \(([0-9.]+)s\)$/\3 \2/p' "${log}" | sort -rn | awk 'NR <= 15'
           exit "${rc}"
 
       - name: Save the third-party charts
