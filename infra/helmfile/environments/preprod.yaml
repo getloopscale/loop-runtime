@@ -146,27 +146,27 @@ loadBalancers:
 platformImages:
   registry: "697741969364.dkr.ecr.us-east-1.amazonaws.com/"
   tags:
-    loopruntime-api: "0c18e01e80dd4155e4198f2c6d0365299c4e8161"
-    loopruntime-tenant-operator: "3f2324bddb59567db1673bce9e1224e866f50217"
-    loopruntime-app-operator: "3f2324bddb59567db1673bce9e1224e866f50217"
-    loopruntime-preview-operator: "3f2324bddb59567db1673bce9e1224e866f50217"
-    loopruntime-platform-operator: "3f2324bddb59567db1673bce9e1224e866f50217"
+    loopruntime-api: "5a67899f93e4476e942657548bfa40a3455395b7"
+    loopruntime-tenant-operator: "cae107153922e1d60408aacbc9827e4e43eff49d"
+    loopruntime-app-operator: "cae107153922e1d60408aacbc9827e4e43eff49d"
+    loopruntime-preview-operator: "cae107153922e1d60408aacbc9827e4e43eff49d"
+    loopruntime-platform-operator: "cae107153922e1d60408aacbc9827e4e43eff49d"
     loopruntime-minio: "e275056059a9eb5f7a59c5b9748291810305e5a1"
     loopruntime-clone-runner: "a5eac13e6b016071257dae13f23de6e2b5ccc6e4"
     loopruntime-syft-scanner: "e275056059a9eb5f7a59c5b9748291810305e5a1"
     loopruntime-cosign-signer: "e275056059a9eb5f7a59c5b9748291810305e5a1"
-    loopruntime-ops: "0c18e01e80dd4155e4198f2c6d0365299c4e8161"
-    loopruntime-registry-token-minter: "3f2324bddb59567db1673bce9e1224e866f50217"
+    loopruntime-ops: "50d8f14b963b1a79367dde36b4a6bbca1ef553a9"
+    loopruntime-registry-token-minter: "cae107153922e1d60408aacbc9827e4e43eff49d"
     loopedge: "900057917d6ca79e88172f3eefffec8cfce1a821"
     loopconsole: "b2dbc6f97b60564c520b08fcb4d6758ea8a52dbb"
     loopconsole-dashboard: "b5e291ed8dbe52bdac63f1f89b6de979fd48cf7c"
     looptrace: "f83fa740d171bba0f495bebced2034431b8de1bd"
     loopmem: "657089bcc7c75f34b24a61cb6298e401032b4d70"
-    looprag: "28c110fc1be033e17e500bb05509f424f5a4d309"
+    looprag: "509267c9e169fc617dd66144ed3628b09b179da5"
     loopguardrails: "763d9c530812643a5bafd9e7c715d3a44a5dcfbc"
     loopprompt: "fde512ecea3edc61b6de5c72c8ab0a6d9acf9aae"
     loopstore: "6250a3c9efab30523c2117ec87359e79a59a7154"
-    loopskills: "f5ca6938bcf14bce198aa304590b5eb4d06f3118"
+    loopskills: "7e0eec51ce149c0fb125bcbb26c75c5f29dbc572"
     loopdatabases: "d601c507ceba53c0fdf5375f50b6d0e731fb26ff"
     # loopsandbox-firecracker, the files its microVMs boot from, has the same tag, so image and
     # assets move together: the API refuses an image, its guest agent answers a missing program
@@ -223,13 +223,31 @@ platformPostgres:
     - name: loopstore
       owner: loopstore
       passwordSecret: loopstore-postgres-role
-    - name: loopskills
-      owner: loopskills
-      passwordSecret: loopskills-postgres-role
-      extensions: [vector]
     - name: loopdatabases
       owner: loopdatabases
       passwordSecret: loopdatabases-postgres-role
+
+# Data-plane services with a PostgreSQL cluster of their own, as production runs each of them
+# (docs/decisions/2026-12-01-data-plane-postgres-clusters.md), on the image and with the backup
+# settings of platformPostgres. The address of a cluster is <name>-rw and its CA <name>-ca.
+servicePostgres:
+  clusters:
+    - name: loopskills-postgres
+      instances: 3
+      storage: 20Gi
+      walStorage: 5Gi
+      cpu: 500m
+      memory: 1Gi
+      parameters:
+        shared_buffers: 256MB
+      databases:
+        - name: loopskills
+          owner: loopskills
+          passwordSecret: loopskills-postgres-role
+          extensions: [vector]
+          roles:
+            - { name: loopskills_api, passwordSecret: loopskills-api-postgres-role }
+            - { name: loopskills_worker, passwordSecret: loopskills-worker-postgres-role }
 
 # Inside the VPC the private zone db.preprod.getloopscale.app answers for the database names
 # and holds no _acme-challenge record, so through the VPC's resolver cert-manager would take
@@ -474,6 +492,7 @@ profile:
   clusterAutoscaler: true
   localRegistry: false
   secretFetchBroker: true
+  deliveryPlane: true           # builds and delivers apps: the build cluster, the cells, Gitea, Argo CD and the operators. false is an install with none of them (prod-host, #1912); the API runs with LOOP_RUNTIME_DELIVERY_PLANE=none
 
 # The secrets plane (secrets.helmfile, on the `secrets` cluster). One Raft voter: the node
 # group has one node. clientCidr is the VPC, where the core cluster's loop-runtime-api

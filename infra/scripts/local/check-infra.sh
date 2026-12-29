@@ -118,7 +118,7 @@ build_kc=$(kubectl --context "$MGMT_CTX" -n loop-runtime-system get secret loop-
   -o go-template='{{index .data "build.kubeconfig" | base64decode}}' 2>/dev/null || true)
 if [[ -z "$build_kc" ]]; then
   record "C3.1" "FAIL" "loop-runtime-cluster-kubeconfigs.build.kubeconfig MISSING"
-elif printf '%s' "$build_kc" | grep -q "kubernetes.default.svc"; then
+elif grep -q "kubernetes.default.svc" <<<"$build_kc"; then
   record "C3.1" "FAIL" "loop-runtime-cluster-kubeconfigs.build.kubeconfig holds default placeholder (kubernetes.default.svc) — run task k3d:heal"
 else
   server=$(printf '%s' "$build_kc" | grep -oE "server: https://[^ ]+" | head -1)
@@ -130,7 +130,7 @@ runtime_kc=$(kubectl --context "$MGMT_CTX" -n loop-runtime-system get secret loo
   -o go-template='{{index .data "cell-0.kubeconfig" | base64decode}}' 2>/dev/null || true)
 if [[ -z "$runtime_kc" ]]; then
   record "C3.2" "FAIL" "loop-runtime-cluster-kubeconfigs.cell-0.kubeconfig MISSING"
-elif printf '%s' "$runtime_kc" | grep -q "kubernetes.default.svc"; then
+elif grep -q "kubernetes.default.svc" <<<"$runtime_kc"; then
   record "C3.2" "FAIL" "loop-runtime-cluster-kubeconfigs.cell-0.kubeconfig holds default placeholder — run task k3d:heal"
 else
   server=$(printf '%s' "$runtime_kc" | grep -oE "server: https://[^ ]+" | head -1)
@@ -179,7 +179,7 @@ fi
 kratos_cm=$(kubectl --context "$MGMT_CTX" -n loop-runtime-auth get cm ory-kratos-config -o yaml 2>/dev/null || true)
 if [[ -z "$kratos_cm" ]]; then
   record "C3.5" "WARN" "ory-kratos-config ConfigMap not present (loop-runtime-auth namespace check)"
-elif printf '%s' "$kratos_cm" | grep -q "client_id: REPLACE_VIA_PULUMI"; then
+elif grep -q "client_id: REPLACE_VIA_PULUMI" <<<"$kratos_cm"; then
   record "C3.5" "FAIL" "Kratos OIDC client_id holds REPLACE_VIA_PULUMI — .env not exported when generate-secrets ran"
 else
   record "C3.5" "PASS" "Kratos OIDC client_id contains real value (no REPLACE_VIA_PULUMI placeholder)"
@@ -196,9 +196,10 @@ for op in loop-runtime-tenant-operator loop-runtime-app-operator loop-runtime-pl
     record "C4.${op#loop-runtime-}" "WARN" "NetworkPolicy $op not present (chart networkPolicy.enabled=false?)"
   else
     # Egress must allow port 3000 to namespace loop-runtime-system (where gitea lives)
-    if printf '%s' "$np" | grep -A6 "port: 3000" | grep -q "kubernetes.io/metadata.name: loop-runtime-system"; then
+    egress_3000=$(grep -A6 "port: 3000" <<<"$np")
+    if grep -q "kubernetes.io/metadata.name: loop-runtime-system" <<<"$egress_3000"; then
       record "C4.${op#loop-runtime-}" "PASS" "$op NetworkPolicy allows egress to loop-runtime-system:3000 (gitea)"
-    elif printf '%s' "$np" | grep -A6 "port: 3000" | grep -q "kubernetes.io/metadata.name: gitea"; then
+    elif grep -q "kubernetes.io/metadata.name: gitea" <<<"$egress_3000"; then
       record "C4.${op#loop-runtime-}" "FAIL" "$op NetworkPolicy targets ns 'gitea' but gitea is in 'loop-runtime-system' (env override missing)"
     else
       record "C4.${op#loop-runtime-}" "WARN" "$op NetworkPolicy gitea egress rule shape not recognized"

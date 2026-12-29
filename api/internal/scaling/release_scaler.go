@@ -78,6 +78,7 @@ type RenderSettings struct {
 	PrometheusAddress     string
 	ProgressiveDelivery   bool
 	LeanResources         bool
+	CanaryPausePercent    int
 }
 
 // ReleaseScaler delivers the stored scaling config of an environment to its
@@ -348,6 +349,7 @@ func (s *ReleaseScaler) releaseRenderInputWith(ctx context.Context, release *db.
 
 	manifestApps, err := deploycontracts.BuildManifestApps(ctx, deploycontracts.BuildManifestAppsInput{
 		RegistryURL: s.Render.RegistryURL,
+		ProjectRef:  naming.ProjectRef(build.ProjectRef),
 		TenantID:    tenantID,
 		ProjectID:   project,
 		Environment: env,
@@ -378,6 +380,7 @@ func (s *ReleaseScaler) releaseRenderInputWith(ctx context.Context, release *db.
 		PrometheusAddress:     s.Render.PrometheusAddress,
 		ProgressiveDelivery:   s.Render.ProgressiveDelivery,
 		LeanResources:         s.Render.LeanResources,
+		CanaryPausePercent:    s.Render.CanaryPausePercent,
 		Plan:                  plan.Name,
 		AppRequestBodyLimit:   plan.AppRequestBodyLimit,
 	}, anySaved, nil

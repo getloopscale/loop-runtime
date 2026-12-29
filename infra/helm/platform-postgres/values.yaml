@@ -91,11 +91,20 @@ pooler:
 backup:
   bucket: ""
   # The IAM role the instances assume to reach the bucket (IRSA). It trusts the service
-  # account <namespace>:<release name>. Required with a bucket.
+  # account <namespace>:<release name>. A bucket needs it or credentialsSecret, not both.
   roleArn: ""
+  # Off AWS, where no role can be assumed: the Secret in the release's namespace that holds a
+  # short-lived session under ACCESS_KEY_ID, ACCESS_SECRET_KEY and ACCESS_SESSION_TOKEN,
+  # which another process renews before it expires (prod-host, backup-credentials.sh).
+  credentialsSecret: ""
+  # The bucket's region, for its regional endpoint. Empty: the SDK resolves it.
+  region: ""
+  # The prefix in the bucket the backups go under. Empty: the bucket's root.
+  path: ""
   # The folder of this cluster in the bucket. Empty: the release name.
   serverName: ""
   # How long a base backup is kept, <n>d, <n>w or <n>m: the window a recovery can reach.
+  # Empty: the plugin deletes nothing, and the bucket's lifecycle keeps the window.
   retention: 30d
   # When a base backup is taken, as six cron fields with seconds first, in UTC.
   schedule: "0 0 3 * * *"
@@ -167,3 +176,10 @@ roleSecrets:
 #    extensions: [vector]
 #    roles:
 #      - { name: loopmem_app, passwordSecret: loopmem-app-postgres-role }
+
+# The ClusterIssuer of the server's certificate. Empty: the operator issues it from an
+# authority of its own, which only this namespace can read (platform-postgres-ca). Set where
+# clients in other namespaces verify the server (platform-postgres-trust distributes the
+# issuer's authority to them).
+serverCertificate:
+  clusterIssuer: ""

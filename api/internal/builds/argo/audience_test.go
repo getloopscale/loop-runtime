@@ -105,7 +105,7 @@ func TestBuildVolumes_NonKeyless_NoProjectedToken(t *testing.T) {
 		CosignKeyless: false,
 		Env:           "development",
 	})
-	vols, err := b.buildVolumes("tn-acme")
+	vols, err := b.buildVolumes("tn-acme", "build-001")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestBuildVolumes_Keyless_HasProjectedToken(t *testing.T) {
 		CosignKeyless: true,
 		Env:           "production",
 	})
-	vols, err := b.buildVolumes("tn-acme")
+	vols, err := b.buildVolumes("tn-acme", "build-001")
 	if err != nil {
 		t.Fatal(err)
 	}

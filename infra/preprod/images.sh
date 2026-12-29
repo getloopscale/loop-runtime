@@ -22,6 +22,11 @@
 # fails only on an image it cannot read. .github/workflows/preprod-image-pins.yml runs it after
 # every publish on develop and opens the pull request with the change.
 #
+# With PREPROD_PINS_BASE_FILE, preprod.yaml as a pull request's base branch has it, the newest-build
+# check covers only the pins the pull request moves: a newer build of an image it did not touch is
+# for the pins pull request that follows every publish, not for this one (#739). Every pin must
+# still exist.
+#
 # Needs oras and develop's whole history (.github/workflows/preprod-images.yml).
 set -euo pipefail
 
@@ -51,6 +56,24 @@ for image, commit in yaml.safe_load(open(sys.argv[1]))["platformImages"]["tags"]
 PY
 )"
 [[ -n "$pins" ]] || { log "$environment pins no image"; exit 1; }
+
+# base_pins: "<image> <commit>" per line from PREPROD_PINS_BASE_FILE, empty without it.
+base_pins=""
+if [[ -n "${PREPROD_PINS_BASE_FILE:-}" ]]; then
+  base_pins="$(python3 - "$PREPROD_PINS_BASE_FILE" <<'PY'
+import sys, yaml
+for image, commit in ((yaml.safe_load(open(sys.argv[1])) or {}).get("platformImages") or {}).get("tags", {}).items():
+    print(image, commit)
+PY
+)"
+fi
+# moved <image> <pinned sha7>: true without a base, or when the base pins the image elsewhere.
+moved() {
+  [[ -n "${PREPROD_PINS_BASE_FILE:-}" ]] || return 0
+  local commit
+  commit="$(awk -v i="$1" '$1 == i { print $2 }' <<<"$base_pins")"
+  [[ "$commit" != "$2"* ]]
+}
 
 # newest_build <image> <pinned sha7>: the newest commit that has a build of the image, or nothing
 # when the search reaches the pinned commit first. Only develop's own commits have builds, but the
@@ -106,6 +129,7 @@ while read -r image tag; do
   if failure="$(oras resolve "ghcr.io/getloopscale/$image:$tag" 2>&1 >/dev/null)"; then
     found=$((found + 1))
     [[ "$image" == loopruntime-* || "$image" == loopedge ]] || continue
+    moved "$image" "${tag#develop-}" || continue
     newest="$(newest_build "$image" "${tag#develop-}")" || { behind=$((behind + 1)); continue; }
     [[ -z "$newest" ]] || {
       paths="$(sources "$image")" && [[ -n "$paths" ]] || { log "release-artifacts.yml names no sources of $image"; behind=$((behind + 1)); continue; }

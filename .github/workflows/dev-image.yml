@@ -1,0 +1,195 @@
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+# Copyright 2025-2026 The LoopRuntime Authors
+#
+# dev-image: the image of a change before it reaches develop, for infra/staging/dev-loop.sh.
+#
+# A fix reached staging only through the whole delivery (pull request CI, merge queue,
+# artifacts, deploy and validate): two to three hours a round. This builds the images of a dev/*
+# branch from the same Dockerfiles and contexts release-artifacts.yml uses
+# (.github/scripts/dev_images.py reads its lists) and publishes them as
+# ghcr.io/getloopscale/<image>:dev-<sha7>. It is for one round on staging, which the next
+# deploy and the 06:00 rebuild undo: linux/amd64 only, no SBOM, provenance, signature, scan or
+# ECR copy. What ships is still built by release-artifacts.yml from develop.
+#
+# A push to dev/** builds the images its head commit names in a `Dev-Images:` trailer, or every
+# image whose directories changed since develop. The dispatch
+# names its components and the ref; it exists only once this file is on main, where a
+# dispatch on main shares the Go caches of every branch. Each image runs on its own runner. Its
+# Go module and build caches go into the Dockerfile's cache mounts (dev_cache.sh), so a change
+# rebuilds only its packages; they are saved once a day per image and go.sum.
+name: dev-image
+
+on:
+  push:
+    branches: ["dev/**"]
+  # The Actions cache a run saves is read by its own branch and by the branches of main's
+  # repository only from main: a new dev/* branch would start every image cold. This run, on
+  # main, builds every image that keeps Go caches, publishes nothing, and saves them there.
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The branch or commit to build.
+        required: true
+        type: string
+      components:
+        description: Images to build, by component (api, cell-operator) or image name, comma separated.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-image-${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      images: ${{ steps.select.outputs.images }}
+      sha: ${{ steps.select.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      # The merge base with develop, for the images a push changed: the history of HEAD and
+      # of develop, without their past files and without the other branches.
+      - uses: ./.github/actions/commit-history
+        timeout-minutes: 5
+        with:
+          path: .
+          blobs: "false"
+          base-branch: develop
+
+      - id: select
+        env:
+          COMPONENTS: ${{ github.event_name == 'workflow_dispatch' && inputs.components || '' }}
+        run: |
+          set -euo pipefail
+          # A push names its images in a `Dev-Images: api, cell-operator` trailer of its head
+          # commit; without one, every image whose directories changed since develop is built.
+          if [[ "${GITHUB_EVENT_NAME}" == schedule ]]; then
+            COMPONENTS=--go-cached
+          elif [[ -z "${COMPONENTS}" ]]; then
+            COMPONENTS=$(git log -1 --format='%(trailers:key=Dev-Images,valueonly,separator=%x2C)')
+          fi
+          # shellcheck disable=SC2086
+          python3 .github/scripts/dev_images.py ${COMPONENTS} >>"${GITHUB_OUTPUT}"
+          echo "sha=$(git rev-parse HEAD)" >>"${GITHUB_OUTPUT}"
+
+  image:
+    name: ${{ matrix.image }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.images) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - id: tag
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+          IMAGE: ${{ matrix.image }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          owner=$(tr '[:upper:]' '[:lower:]' <<<"${OWNER}")
+          {
+            echo "ref=ghcr.io/${owner}/${IMAGE}:dev-${SHA:0:7}"
+            echo "day=$(date -u +%Y-%m-%d)"
+          } >>"${GITHUB_OUTPUT}"
+
+      - id: buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - id: go-cache
+        name: Restore the image's Go caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dev-cache/go-mod
+            ${{ runner.temp }}/dev-cache/go-build
+          key: dev-image-go-${{ matrix.image }}-${{ hashFiles('**/go.sum') }}-${{ steps.tag.outputs.day }}
+          restore-keys: |
+            dev-image-go-${{ matrix.image }}-${{ hashFiles('**/go.sum') }}-
+            dev-image-go-${{ matrix.image }}-
+
+      # The Dockerfiles keep Go's module and build caches in cache mounts (target only, so the
+      # target is the mount's id), which live in the builder and leave nothing on the runner.
+      # These two builds copy the restored directories into those mounts and, after the image,
+      # back out (.github/scripts/dev_cache.sh).
+      - name: Hand the Go caches to the build
+        if: steps.go-cache.outputs.cache-matched-key != ''
+        env:
+          BUILDER: ${{ steps.buildx.outputs.name }}
+        run: bash .github/scripts/dev_cache.sh inject "${RUNNER_TEMP}/dev-cache" "${BUILDER}"
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          GOMOD_SSH_KEY: ${{ secrets.GOMOD_SSH_KEY }}
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: ${{ github.event_name != 'schedule' }}
+          provenance: false
+          sbom: false
+          tags: ${{ steps.tag.outputs.ref }}
+          build-args: |
+            LOOP_RUNTIME_VERSION=dev
+            LOOP_RUNTIME_COMMIT=${{ needs.plan.outputs.sha }}
+          secrets: |
+            gomod_token=${{ secrets.GOMOD_TOKEN }}
+          # A private key has several lines; `secrets:` takes one (see build-publish.yml).
+          secret-envs: |
+            gomod_ssh_key=GOMOD_SSH_KEY
+
+      - name: Name the image
+        if: github.event_name != 'schedule'
+        env:
+          REF: ${{ steps.tag.outputs.ref }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          echo "::notice::${REF}@${DIGEST}"
+          echo "\`${REF}@${DIGEST}\`" >>"${GITHUB_STEP_SUMMARY}"
+
+      - name: Take the Go caches back from the build
+        if: steps.go-cache.outputs.cache-hit != 'true'
+        env:
+          BUILDER: ${{ steps.buildx.outputs.name }}
+        run: bash .github/scripts/dev_cache.sh extract "${RUNNER_TEMP}/dev-cache" "${BUILDER}"
+
+      # Once a day per image and go.sum: the next build of the day restores the exact key and
+      # saves nothing.
+      - name: Save the image's Go caches
+        if: github.event_name != 'merge_group' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dev-cache/go-mod
+            ${{ runner.temp }}/dev-cache/go-build
+          key: dev-image-go-${{ matrix.image }}-${{ hashFiles('**/go.sum') }}-${{ steps.tag.outputs.day }}

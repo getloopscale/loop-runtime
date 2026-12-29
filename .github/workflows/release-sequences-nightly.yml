@@ -21,6 +21,7 @@ jobs:
   long-run:
     permissions:
       contents: read
+      packages: read
     uses: ./.github/workflows/operator-apply-kind.yml
     with:
       sequences: "200"

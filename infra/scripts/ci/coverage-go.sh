@@ -105,7 +105,7 @@ if [ ! -s "$OUTPUT_FILE" ]; then
   echo "mode: $COVERAGE_MODE" > "$OUTPUT_FILE"
 fi
 
-if ! head -1 "$OUTPUT_FILE" | grep -q '^mode:'; then
+if [[ "$(head -1 "$OUTPUT_FILE")" != mode:* ]]; then
   echo "[coverage-go] ERROR: output missing mode header" >&2
   exit 1
 fi

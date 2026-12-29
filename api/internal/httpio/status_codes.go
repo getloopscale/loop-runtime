@@ -52,6 +52,8 @@ var apiStatusByCode = map[string]int{
 	"APP_NAME_TOO_LONG":           http.StatusBadRequest, // builds — project and app names past a rendered name's 63 characters
 	// POST /builds: a services.json healthcheck that is not an HTTP path (#404).
 	"INVALID_HEALTHCHECK": http.StatusBadRequest, // builds/buildshttp
+	// A route that needs a cell, in an install with LOOP_RUNTIME_DELIVERY_PLANE=none (#1912).
+	"NO_DELIVERY_PLANE": http.StatusConflict, // server/no_delivery_plane.go
 }
 
 func init() {

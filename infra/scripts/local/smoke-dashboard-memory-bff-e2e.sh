@@ -143,7 +143,7 @@ list_via_bff_with_security_gate() {
     --max-time "$CURL_TIMEOUT" 2>&1) \
     || log_fatal "BFF list failed: $resp"
   # SECURITY GATE: response body MUST NOT contain "loop_runtime_live_" substring
-  if echo "$resp" | grep -q "loop_runtime_live_"; then
+  if grep -q "loop_runtime_live_" <<<"$resp"; then
     log_fatal "SECURITY GATE VIOLATION: BFF response contains loop_runtime_live_ substring"
   fi
   log_info "step 5 OK — list returned without loop_runtime_live_ leak"

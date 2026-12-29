@@ -54,6 +54,7 @@ func TestAFailedWorkflowEndsTheBuildWithACode(t *testing.T) {
 func TestAWorkflowThatCannotBeSubmittedEndsTheBuildWithACode(t *testing.T) {
 	es := &fakeEventStoreContainer{}
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		BuildRegistry: allowingBuildRegistry{}, RegistryURL: "registry.test/tenants",
 		Sources: everySourceRecorded{}, BuildStore: newFakeBuildStoreOrch(), Locker: &fakeLockerContainer{},
 		Workflow: &fakeWorkflowSubmitterOrch{submitErr: fmt.Errorf("argo unreachable")}, EventStore: es,
 	})
@@ -77,6 +78,7 @@ func TestAWorkflowThatCannotBeSubmittedEndsTheBuildWithACode(t *testing.T) {
 func TestAnActivationFailureCarriesItsCodeApartFromItsText(t *testing.T) {
 	es := &fakeEventStoreContainer{}
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		BuildRegistry: allowingBuildRegistry{}, RegistryURL: "registry.test/tenants",
 		Sources: everySourceRecorded{}, BuildStore: newFakeBuildStoreOrch(), Locker: &fakeLockerContainer{},
 		Workflow: &fakeWorkflowSubmitterOrch{}, EventStore: es,
 	})
@@ -121,6 +123,7 @@ func retryOver(es *fakeEventStoreContainer, sync *fakeSyncContainer, gitops *fak
 	build := &db.Build{ID: "bld-retry", TenantID: "tn-1", ProjectID: "proj-1", Environment: "production", Status: "RELEASING"}
 	bs.builds[build.ID] = build
 	return NewBuildOrchestrator(BuildOrchestratorDeps{
+		BuildRegistry: allowingBuildRegistry{}, RegistryURL: "registry.test/tenants",
 		Sources: everySourceRecorded{}, BuildStore: bs, ReleaseStore: rs, EnvTargetStore: ets,
 		Locker: &fakeLockerContainer{}, Workflow: &fakeWorkflowSubmitterOrch{}, EventStore: es,
 		Sync: sync, GitOps: gitops, Delivery: containerDeliveryFor(rs, ets, es, sync, gitops),

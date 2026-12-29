@@ -15,6 +15,13 @@
 # ENVTEST_DOWNLOAD=never makes a missing archive an error instead of a download: the shards of
 # ci.yml restore the archive ci.yml's envtest-cache job saved, and never download it.
 # ENVTEST_RELEASES_URL replaces the release host, for the tests.
+#
+# INSTALL_TOOLS_DOWNLOADS, when set, is the directory install-tools.sh keeps its checked
+# downloads in: an archive absent from <archive> is taken from there (under its sha512) before
+# the release host is asked, and an archive that passed its check is kept there. A kept archive
+# is checked like a download. The heavy-job image build reads that directory from the Actions
+# cache (infra/tools/fetch-downloads.sh), so an outage of the release host cannot
+# fail it (#1883).
 set -euo pipefail
 
 usage="usage: $0 <kubernetes version> <sha512> <archive> <destination>"
@@ -30,8 +37,15 @@ releases="${ENVTEST_RELEASES_URL:-https://github.com/kubernetes-sigs/controller-
 name="envtest-v${version}-linux-amd64.tar.gz"
 url="${releases}/envtest-v${version}/${name}"
 
+kept="${INSTALL_TOOLS_DOWNLOADS:+$INSTALL_TOOLS_DOWNLOADS/$sum}"
+from="$archive"
 if [[ -f "$archive" ]]; then
   printf 'install-envtest: using %s\n' "$archive" >&2
+elif [[ -n "$kept" && -f "$kept" ]]; then
+  mkdir -p "$(dirname "$archive")"
+  cp "$kept" "$archive"
+  from="the kept archive $kept"
+  printf 'install-envtest: using %s\n' "$from" >&2
 elif [[ "${ENVTEST_DOWNLOAD:-}" == never ]]; then
   die "no archive at $archive, and ENVTEST_DOWNLOAD=never: restore the one the envtest-cache job of ci.yml saved"
 else
@@ -51,7 +65,12 @@ fi
 got="$(sha512sum "$archive" | cut -d' ' -f1)"
 if [[ "$got" != "$sum" ]]; then
   rm -f "$archive"
-  die "sha512 of $archive is $got, want $sum; the archive was removed"
+  die "sha512 of $from is $got, want $sum; the archive was removed"
+fi
+if [[ -n "$kept" && ! -f "$kept" ]]; then
+  mkdir -p "$INSTALL_TOOLS_DOWNLOADS"
+  cp "$archive" "$kept.partial.$$"
+  mv "$kept.partial.$$" "$kept"
 fi
 
 work="$(mktemp -d)"

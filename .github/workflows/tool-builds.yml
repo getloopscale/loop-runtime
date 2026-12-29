@@ -52,7 +52,7 @@ jobs:
         tool: [promtool, task, helmfile]
         platform: [linux/amd64, linux/arm64]
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
         with:
           persist-credentials: false
 
@@ -81,7 +81,17 @@ jobs:
             echo '```'
           } >>"${GITHUB_STEP_SUMMARY}"
 
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
+      - name: Restore the tool downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: trivy (from infra/tools/tools.lock, SHA-256 verified)
+        env:
+          INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
         run: |
           set -euo pipefail
           lock="${RUNNER_TEMP}/trivy.lock"
@@ -106,7 +116,7 @@ jobs:
           TOOL: ${{ matrix.tool }}
           PLATFORM: ${{ matrix.platform }}
         run: echo "artifact=tool-${TOOL}-${PLATFORM#linux/}" >>"${GITHUB_OUTPUT}"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (SHA-pin)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (SHA-pin)
         with:
           name: ${{ steps.name.outputs.artifact }}
           path: ${{ runner.temp }}/build-1
@@ -129,7 +139,7 @@ jobs:
         tool: [promtool, task, helmfile]
         platform: [linux/amd64, linux/arm64]
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
         with:
           persist-credentials: false
 
@@ -139,12 +149,22 @@ jobs:
           TOOL: ${{ matrix.tool }}
           PLATFORM: ${{ matrix.platform }}
         run: echo "artifact=tool-${TOOL}-${PLATFORM#linux/}" >>"${GITHUB_OUTPUT}"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (SHA-pin)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 (SHA-pin)
         with:
           name: ${{ steps.name.outputs.artifact }}
           path: ${{ runner.temp }}/build
 
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
+      - name: Restore the tool downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: oras and cosign (from infra/tools/tools.lock, SHA-256 verified)
+        env:
+          INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
         run: |
           set -euo pipefail
           lock="${RUNNER_TEMP}/publish.lock"
@@ -191,7 +211,7 @@ jobs:
             --annotation "dev.getloopscale.tool.xnet=${xnet}" \
             --annotation "dev.getloopscale.tool.platform=${PLATFORM}" \
             --format go-template='{{.digest}}')
-          printf '%s' "${digest}" | grep -Eq '^sha256:[0-9a-f]{64}$' || { echo "::error::oras push gave no digest (got '${digest}')"; exit 1; }
+          [[ ${digest} =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::oras push gave no digest (got '${digest}')"; exit 1; }
           ref="${oci_repository}@${digest}"
           cosign sign --yes "${ref}"
           oras attach --artifact-type application/spdx+json "${ref}" "sbom.spdx.json:application/spdx+json"
@@ -223,11 +243,21 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
         with:
           persist-credentials: false
           ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
+      - name: Restore the tool downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: trivy (from infra/tools/tools.lock, SHA-256 verified)
+        env:
+          INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
         run: |
           set -euo pipefail
           lock="${RUNNER_TEMP}/trivy.lock"

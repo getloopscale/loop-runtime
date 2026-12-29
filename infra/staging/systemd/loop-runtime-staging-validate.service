@@ -11,12 +11,15 @@ Type=oneshot
 Environment=HOME=/root
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/local/go/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # The lock the deploy and the rebuild take: the platform never changes under a running round.
-# The deploy starts this unit just before it exits, so the wait is for that exit.
-ExecStart=/usr/bin/flock --wait 300 /run/loop-runtime-staging-platform.lock /usr/local/lib/loop-runtime-staging/validate-deployed.sh
+# The deploy starts this unit just before it exits, so the wait is for that exit, or for a dev
+# loop round, which holds the lock shared for up to about 20 minutes while a journey runs on a
+# dev image; 25 minutes covers one such round.
+ExecStart=/usr/bin/flock --wait 1500 /run/loop-runtime-staging-platform.lock /usr/local/lib/loop-runtime-staging/validate-deployed.sh
 # The round's budget, from infra/validate/environments/staging-journey-durations.json
-# (infra/staging/journey-plan.sh budget, two places): the slowest of the groups' total over the
-# places (7462 / 2 = 3731 s), the longest-first schedule (3813 s) and the screen pass after the
-# validation identity's groups (3626 s), plus 15%, plus the 24 s preamble: 4409 s. systemd counts
-# the wait for the lock too, and the round's deadline starts once it holds it, so the limit is
-# 4409 + 300 s, rounded up to the minute. A unit test keeps it equal to what the file gives.
-TimeoutStartSec=79min
+# (infra/staging/journey-plan.sh budget, two places, though the host's pressure may let more
+# groups in): the slowest of the groups' total over the places (8275 / 2 = 4138 s), the
+# longest-first schedule (4165 s) and the screen pass, which runs beside the groups from the
+# start (404 s), plus 15%, plus the 24 s preamble: 4814 s. systemd counts the wait for the lock
+# too, and the round's deadline starts once it holds it, so the limit is 4814 + 1500 s, rounded up
+# to the minute. A unit test keeps it equal to what the file gives.
+TimeoutStartSec=106min

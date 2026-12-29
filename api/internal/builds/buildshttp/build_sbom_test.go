@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -207,13 +208,14 @@ func TestBuildSBOMHandler_StoreError_Returns500(t *testing.T) {
 	}
 }
 
-// Apps without an SBOM (legacy releases, signing-only) are filtered out.
-// The endpoint returns only apps with SBOM data.
-func TestBuildSBOMHandler_FiltersAppsWithoutSBOM(t *testing.T) {
+// Every app of the build is listed with the status of its SBOM: a pending one is still being
+// made after the build completed, a failed one says why. Only a ready one has a download path.
+func TestBuildSBOMHandler_ListsEachAppWithTheStatusOfItsSBOM(t *testing.T) {
 	store := &fakeSBOMStore{
 		infos: []AppSBOMInfo{
-			{AppName: "api", SBOMS3Key: "key-api", SBOMFormat: "cyclonedx-json", SBOMComponentCount: 10, Signed: true},
-			{AppName: "legacy", SBOMS3Key: "", Signed: true}, // no SBOM
+			{AppName: "api", SBOMS3Key: "key-api", SBOMFormat: "cyclonedx-json", SBOMComponentCount: 10, Signed: true, Status: "ready"},
+			{AppName: "worker", Signed: true, Status: "pending"},
+			{AppName: "legacy", Signed: true, Status: "failed", Failure: "no SBOM was recorded for this image"},
 		},
 	}
 	h := NewBuildSBOMHandler(store, &fakeSBOMReader{}, "bucket", slog.Default())
@@ -228,12 +230,16 @@ func TestBuildSBOMHandler_FiltersAppsWithoutSBOM(t *testing.T) {
 		t.Fatalf("want 200, got %d", w.Code)
 	}
 	var resp BuildSBOMResponse
-	_ = json.Unmarshal(w.Body.Bytes(), &resp)
-	if len(resp.Apps) != 1 {
-		t.Fatalf("expected 1 app (filtered), got %d", len(resp.Apps))
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
 	}
-	if resp.Apps[0].AppName != "api" {
-		t.Errorf("only api should be present, got %q", resp.Apps[0].AppName)
+	want := []AppSBOMSummary{
+		{AppName: "api", Status: "ready", SBOMFormat: "cyclonedx-json", ComponentCount: 10, DownloadPath: "/api/v1/builds/build-1/sbom/api/download"},
+		{AppName: "worker", Status: "pending"},
+		{AppName: "legacy", Status: "failed", Failure: "no SBOM was recorded for this image"},
+	}
+	if !slices.Equal(resp.Apps, want) {
+		t.Errorf("apps = %+v, want %+v", resp.Apps, want)
 	}
 }
 
@@ -287,9 +293,10 @@ func downloadSBOM(h *BuildSBOMHandler, tenantID, buildID, app string) *httptest.
 }
 
 var twoAppSBOMs = []AppSBOMInfo{
-	{AppName: "api", SBOMS3Key: "sbom/tn-1/proj/abc/api.cdx.json", SBOMFormat: "cyclonedx-json"},
-	{AppName: "worker", SBOMS3Key: "sbom/tn-1/proj/abc/worker.cdx.json", SBOMFormat: "cyclonedx-json"},
-	{AppName: "legacy"},
+	{AppName: "api", SBOMS3Key: "sbom/tn-1/proj/abc/api.cdx.json", SBOMFormat: "cyclonedx-json", Status: "ready"},
+	{AppName: "worker", SBOMS3Key: "sbom/tn-1/proj/abc/worker.cdx.json", SBOMFormat: "cyclonedx-json", Status: "ready"},
+	{AppName: "legacy", Status: "failed", Failure: "no SBOM was recorded for this image"},
+	{AppName: "fresh", Status: "pending"},
 }
 
 func TestBuildSBOMDownload_StreamsTheObjectOfThatApp(t *testing.T) {
@@ -329,7 +336,8 @@ func TestBuildSBOMDownload_Refusals(t *testing.T) {
 		want   int
 	}{
 		{"an app the build does not have", &fakeSBOMStore{infos: twoAppSBOMs}, &fakeSBOMReader{objects: objects}, "tn-1", "ghost", http.StatusNotFound},
-		{"an app with no SBOM", &fakeSBOMStore{infos: twoAppSBOMs}, &fakeSBOMReader{objects: objects}, "tn-1", "legacy", http.StatusNotFound},
+		{"an app whose SBOM failed", &fakeSBOMStore{infos: twoAppSBOMs}, &fakeSBOMReader{objects: objects}, "tn-1", "legacy", http.StatusNotFound},
+		{"an app whose SBOM is still being made", &fakeSBOMStore{infos: twoAppSBOMs}, &fakeSBOMReader{objects: objects}, "tn-1", "fresh", http.StatusConflict},
 		{"a build of another tenant", &fakeSBOMStore{err: loopruntimeerrors.ErrBuildNotFound}, &fakeSBOMReader{objects: objects}, "tn-2", "api", http.StatusNotFound},
 		{"no session", &fakeSBOMStore{infos: twoAppSBOMs}, &fakeSBOMReader{objects: objects}, "", "api", http.StatusUnauthorized},
 		{"no object store in this boot", &fakeSBOMStore{infos: twoAppSBOMs}, nil, "tn-1", "api", http.StatusNotFound},
@@ -347,5 +355,19 @@ func TestBuildSBOMDownload_Refusals(t *testing.T) {
 				t.Errorf("the cause leaked to the client: %s", w.Body.String())
 			}
 		})
+	}
+}
+
+// The refusal of an SBOM that is not there says why: still being made, or the reason it
+// failed.
+func TestBuildSBOMDownload_ARefusalSaysWhyThereIsNoSBOM(t *testing.T) {
+	h := NewBuildSBOMHandler(&fakeSBOMStore{infos: twoAppSBOMs}, &fakeSBOMReader{}, "builds", slog.Default())
+	for app, want := range map[string]string{
+		"fresh":  `"sbom_status":"pending"`,
+		"legacy": "no SBOM was recorded for this image",
+	} {
+		if body := downloadSBOM(h, "tn-1", "build-1", app).Body.String(); !strings.Contains(body, want) {
+			t.Errorf("the refusal for %s is %s, want it to carry %s", app, body, want)
+		}
 	}
 }

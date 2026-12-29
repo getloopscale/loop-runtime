@@ -24,6 +24,8 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/registrycleanup"
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
+	"github.com/getloopscale/loop-runtime/api/internal/tenantregistry"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // setupCellRouter creates the DynamicRouter — the ONE router used in
@@ -54,10 +56,8 @@ func setupCellRouter(
 			"error", loadErr)
 		os.Exit(1)
 	}
-	if len(cells) == 0 {
-		logger.Error("cell router: 0 ClusterCredentials discovered — fatal, no fallback by design",
-			"hint", "create at least one ClusterCredential CR with status.connected=true in loop-runtime-system",
-			"hint_docs", "create at least one ClusterCredential CR with status.connected=true")
+	if err := cellBootRefusal(len(cells)); err != nil {
+		logger.Error("cell router: fatal, no fallback by design", "error", err)
 		os.Exit(1)
 	}
 	bgWg.Add(1)
@@ -67,6 +67,37 @@ func setupCellRouter(
 	}()
 	logger.Info("cell router: DynamicRouter active", "cells_discovered", len(cells))
 	return dynRouter
+}
+
+// bootsCellRouter reports whether the API looks for cells at boot: every install but one
+// started with LOOP_RUNTIME_DELIVERY_PLANE=none (#1912), which has no cell to look for.
+func bootsCellRouter(cfg config.Config) bool {
+	return cfg.HasDeliveryPlane()
+}
+
+// cellBootRefusal refuses to boot an install with cells that discovered none: there is
+// nowhere to place a tenant or deliver a release.
+func cellBootRefusal(discovered int) error {
+	if discovered > 0 {
+		return nil
+	}
+	return fmt.Errorf("0 ClusterCredentials discovered: create at least one ClusterCredential CR with "+
+		"status.connected=true in loop-runtime-system, or start an install that has no build cluster "+
+		"and no cell with %s=none", config.DeliveryPlaneEnv)
+}
+
+// startHousekeepingLoops runs, under the background loops lease, the loops an install
+// without a delivery plane keeps (backgroundloops.BuildHousekeeping).
+func startHousekeepingLoops(ctx context.Context, bgWg *sync.WaitGroup, bgAdapter *db.PgxAdapter, stores *StoreDeps, logger *slog.Logger) {
+	loops := backgroundloops.BuildHousekeeping(backgroundloops.Deps{WorkerPool: bgAdapter, EventStore: stores.PgEventStore}, logger)
+	bgWg.Add(len(loops))
+	for _, loop := range loops {
+		go func() {
+			defer bgWg.Done()
+			loop.Start(ctx)
+		}()
+	}
+	logger.Info("background loops: housekeeping only, the install has no delivery plane", "loops", len(loops))
 }
 
 // customDomainValidator refuses custom domains under the console's domain and under the
@@ -111,8 +142,8 @@ func setupReadinessSource(cfg config.Config, logger *slog.Logger) environments.R
 // setupImageSizeCap builds the size cap the build loop holds each pushed image
 // to (#681), and refuses to start without it when the tenant registry is ECR:
 // a build loop without the cap would release images of any size.
-func setupImageSizeCap(ctx context.Context, cfg config.Config, bgAdapter *db.PgxAdapter, logger *slog.Logger) builds.ImageSizeCap {
-	sizeCap, err := backgroundloops.NewImageSizeCap(ctx, cfg, bgAdapter, logger)
+func setupImageSizeCap(cfg config.Config, tenantRegistry *tenantregistry.AWS, bgAdapter *db.PgxAdapter, logger *slog.Logger) builds.ImageSizeCap {
+	sizeCap, err := backgroundloops.NewImageSizeCap(cfg, tenantRegistry, bgAdapter, logger)
 	if err != nil {
 		logger.Error("refusing to start", "error", err)
 		os.Exit(1)
@@ -123,8 +154,8 @@ func setupImageSizeCap(ctx context.Context, cfg config.Config, bgAdapter *db.Pgx
 // setupTenantRepositories builds the deleter of tenant image repositories, and refuses to
 // start without it when the tenant registry is ECR: deleted projects would keep their
 // images (#1018).
-func setupTenantRepositories(ctx context.Context, cfg config.Config, logger *slog.Logger) registrycleanup.Repositories {
-	repositories, err := backgroundloops.NewTenantRepositories(ctx, cfg)
+func setupTenantRepositories(cfg config.Config, tenantRegistry *tenantregistry.AWS, logger *slog.Logger) registrycleanup.Repositories {
+	repositories, err := backgroundloops.NewTenantRepositories(cfg, tenantRegistry)
 	if err != nil {
 		logger.Error("refusing to start", "error", err)
 		os.Exit(1)
@@ -173,6 +204,7 @@ func startLeaderLoops(
 	if orchDeps != nil {
 		deps.ProjectDeleter = orchDeps.ProjectDeleter
 		deps.TenantRepositories = orchDeps.TenantRepositories
+		withSBOMReconciler(cfg, &deps, orchDeps.BuildRegistry, logger)
 	}
 	if capacity != nil {
 		deps.Capacity = capacity
@@ -223,4 +255,36 @@ func waitForBackgroundGoroutines(bgWg *sync.WaitGroup, logger *slog.Logger) {
 	case <-time.After(30 * time.Second):
 		logger.Warn("background goroutines did not stop within 30s, proceeding with shutdown")
 	}
+}
+
+// setupTenantRegistry opens the ECR tenant registry clients the whole API shares (nil when the
+// tenant registry is not ECR), and refuses to start when it cannot: builds, image checks and
+// cleanup all depend on them.
+func setupTenantRegistry(ctx context.Context, cfg config.Config, logger *slog.Logger) *tenantregistry.AWS {
+	clients, err := backgroundloops.NewTenantRegistry(ctx, cfg)
+	if err != nil {
+		logger.Error("refusing to start", "error", err)
+		os.Exit(1)
+	}
+	return clients
+}
+
+// withSBOMReconciler runs the SBOM reconciler of this API. Builds complete without an SBOM
+// and leave it pending for the reconciler, so an API that cannot run it refuses to start.
+func withSBOMReconciler(cfg config.Config, deps *backgroundloops.Deps, credentials builds.BuildRegistry, logger *slog.Logger) {
+	registry, err := naming.ParseTenantRegistry(cfg.RegistryURL)
+	if err != nil {
+		logger.Error("the SBOM reconciler cannot name tenant images", "error", err)
+		os.Exit(1)
+	}
+	scans, err := backgroundloops.NewSBOMScans(cfg)
+	if err != nil {
+		logger.Error("the SBOM reconciler cannot start", "error", err)
+		os.Exit(1)
+	}
+	if credentials == nil {
+		logger.Error("the SBOM reconciler has no build registry for tenant credentials")
+		os.Exit(1)
+	}
+	deps.SBOMScans, deps.SBOMCredentials, deps.SBOMRegistry = scans, credentials, registry
 }

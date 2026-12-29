@@ -62,7 +62,7 @@ jobs:
       contents: read
       packages: read
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
         with:
           persist-credentials: false
           ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
@@ -79,10 +79,33 @@ jobs:
             fi
           done
 
-      - name: Build
-        run: docker build -f infra/images/heavy-job/Dockerfile -t heavy-job:ci .
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh), mounted by the build as its tool-downloads context:
+      # with a hit no release host is asked (#1883). Without one the directory is empty and the
+      # build downloads as before. The build checks every file against its pin again.
+      - name: Restore the image's tool downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
 
+      - name: Build
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/tool-downloads"
+          docker build -f infra/images/heavy-job/Dockerfile --build-context tool-downloads="${RUNNER_TEMP}/tool-downloads" -t heavy-job:ci .
+
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
+      - name: Restore the tool downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: trivy (from infra/tools/tools.lock, SHA-256 verified)
+        env:
+          INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
         run: |
           set -euo pipefail
           lock="${RUNNER_TEMP}/trivy.lock"
@@ -98,7 +121,7 @@ jobs:
       # dispatching this workflow on develop to publish a fresh build.
       - name: Log in to read the published image
         if: ${{ github.event_name == 'schedule' }}
-        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -150,6 +173,8 @@ jobs:
       sign: ${{ 'true' }}
       verify: ${{ 'true' }}
       trivy: ${{ 'true' }}
+      # The build reads its downloads from the cache, as the check job's does (#1883).
+      tool_downloads: ${{ 'true' }}
       trivyignores: infra/images/heavy-job/trivyignore.yaml
     # Named, not inherited: the forge credentials are the only ones build-publish.yml reads for
     # an image without private modules, and only when the variable FORGE_HOST is set.
@@ -168,7 +193,7 @@ jobs:
     permissions:
       packages: read
     steps:
-      - uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ vars.FORGE_HOST != '' && vars.FORGE_HOST || 'ghcr.io' }}
           username: ${{ vars.FORGE_HOST != '' && secrets.FORGE_USERNAME || github.actor }}
@@ -183,5 +208,5 @@ jobs:
           repository=$(printf '%s/%s/loopruntime-heavy-job' "${REGISTRY}" "${OWNER}" | tr '[:upper:]' '[:lower:]')
           tag="develop-${SHA:0:7}"
           digest=$(docker buildx imagetools inspect "${repository}:${tag}" --format '{{json .Manifest}}' | jq -r '.digest')
-          printf '%s' "${digest}" | grep -Eq '^sha256:[0-9a-f]{64}$' || { echo "::error::${repository}:${tag} did not resolve to a digest (got '${digest}')"; exit 1; }
+          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::${repository}:${tag} did not resolve to a digest (got '${digest}')"; exit 1; }
           echo "${repository}@${digest} (${tag})" | tee -a "${GITHUB_STEP_SUMMARY}"

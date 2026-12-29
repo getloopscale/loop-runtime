@@ -256,8 +256,9 @@ func Judge(m Mutant, out []byte, err error) []string {
 	}
 	// What a run printed after it hung proves nothing: only a failure before the timeout
 	// counts.
-	hung := false
+	hung, timedOut := false, ""
 	if i := strings.Index(string(out), hungMarker); i >= 0 {
+		timedOut, _, _ = strings.Cut(string(out[i+len("panic: "):]), "\n")
 		out, hung = out[:i], true
 	}
 	// A binary that exited before its first test, as when TestMain could not bring up what the
@@ -277,8 +278,13 @@ func Judge(m Mutant, out []byte, err error) []string {
 	if len(m.AnyCause) > 0 && !slices.ContainsFunc(m.AnyCause, func(c string) bool { return strings.Contains(string(out), c) }) {
 		problems = append(problems, fmt.Sprintf("the tests failed, but with none of %q:\n%s", m.AnyCause, out))
 	}
+	// A run that hung before it showed the catch proves neither the catch nor its absence:
+	// a test that is right and only slow times out the same way. It is inconclusive, never a
+	// survivor, and still fails the catalog until the tests decide before the timeout.
 	if len(problems) > 0 && hung {
-		problems = append([]string{"mutant hung: its tests ran past the mutant's timeout (Config.MutantTimeout), and a hung mutant is counted as killed only if its tests failed before it hung"}, problems...)
+		return []string{fmt.Sprintf("inconclusive: the %s before any test of %s failed for the mutant's cause, so the run shows neither the catch nor a survivor; "+
+			"make the tests fail before the timeout, or give the mutant a Config.MutantTimeout its slowest runner meets. What ran before it:\n%s",
+			timedOut, strings.Join(m.CaughtBy, ", "), out)}
 	}
 	return problems
 }

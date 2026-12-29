@@ -1,3 +1,4 @@
+{{- /* installs: cell */}}
 {{- if .Values.vaps.cellDelivery }}
 {{- $agent := printf "system:serviceaccount:loop-runtime-system:%s" .Values.cellDelivery.agentServiceAccount }}
 {{- $operator := printf "system:serviceaccount:loop-runtime-system:%s" .Values.cellDelivery.operatorServiceAccount }}
@@ -74,6 +75,23 @@ spec:
         request.operation == 'UPDATE' &&
         (has(object.metadata.finalizers) ? object.metadata.finalizers : []) !=
         (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : [])
+    # status.candidateOutcome is the delivery agent's one status field: the outcome the API
+    # gave the revision the spec names (operators/api/v1 CandidateOutcome).
+    - name: outcomeChanged
+      expression: >-
+        request.operation == 'UPDATE' &&
+        object.?status.?candidateOutcome != oldObject.?status.?candidateOutcome
+    # Every other status field, which the cell operator and other writers own.
+    - name: otherStatusChanged
+      expression: >-
+        request.operation == 'UPDATE' &&
+        (object.?status.?schemaVersion != oldObject.?status.?schemaVersion ||
+         object.?status.?observedGeneration != oldObject.?status.?observedGeneration ||
+         object.?status.?observedRevision != oldObject.?status.?observedRevision ||
+         object.?status.?intent != oldObject.?status.?intent ||
+         object.?status.?phase != oldObject.?status.?phase ||
+         object.?status.?components != oldObject.?status.?components ||
+         object.?status.?conditions != oldObject.?status.?conditions)
   validations:
     - expression: "params.spec.role == 'App'"
       message: "An EnvironmentRelease belongs in an App namespace of its environment."
@@ -116,6 +134,18 @@ spec:
       reason: Forbidden
     - expression: "request.userInfo.username != '{{ $operator }}' || !variables.specChanged"
       message: "The cell operator does not change a release spec; the delivery agent owns it."
+      reason: Forbidden
+    - expression: "request.userInfo.username == '{{ $agent }}' || !variables.outcomeChanged"
+      message: "Only the delivery agent records the outcome of a release's revision."
+      reason: Forbidden
+    - expression: >-
+        !variables.outcomeChanged || !has(object.status.candidateOutcome) ||
+        (object.status.candidateOutcome.epoch == object.spec.epoch &&
+         object.status.candidateOutcome.revision == object.spec.revision)
+      message: "The outcome a release records is of the epoch and revision its spec names."
+      reason: Invalid
+    - expression: "request.userInfo.username != '{{ $agent }}' || !variables.otherStatusChanged"
+      message: "The delivery agent changes no status field but the outcome of the release's revision."
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -191,6 +221,10 @@ spec:
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["certificates"]
+      - apiGroups: ["external-secrets.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["externalsecrets"]
       - apiGroups: ["runtime.getloopscale.com"]
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE", "DELETE"]
@@ -215,6 +249,14 @@ spec:
       expression: "has(params.spec.references.secrets) ? params.spec.references.secrets : []"
     - name: resource
       expression: "request.resource.resource"
+    # A secret version is a canonical lowercase UUID (api/internal/manifests/snapshot_secrets.go).
+    - name: secretVersion
+      expression: "'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'"
+    # The Secrets of the pinned secret versions a workload runs with are named after it:
+    # <workload>-secrets-<version>. Their ExternalSecrets hang from the same workload root.
+    - name: pinnedSecretPrefix
+      expression: >-
+        request.operation != 'DELETE' && variables.resource == 'deployments' ? object.metadata.name + '-secrets-' : ''
   validations:
     - expression: >-
         variables.labels[?'runtime.getloopscale.com/tenant-id'].orValue('') == params.spec.identity.tenantID &&
@@ -437,12 +479,36 @@ spec:
     - expression: >-
         variables.pod == null || (
           variables.containers.all(c,
-            (!has(c.envFrom) || c.envFrom.all(e, !has(e.secretRef) || e.secretRef.name in variables.secrets)) &&
+            (!has(c.envFrom) || c.envFrom.all(e, !has(e.secretRef) || e.secretRef.name in variables.secrets ||
+              (variables.pinnedSecretPrefix != '' && e.secretRef.name.startsWith(variables.pinnedSecretPrefix) &&
+                e.secretRef.name.substring(size(variables.pinnedSecretPrefix)).matches('^' + variables.secretVersion + '$')))) &&
             (!has(c.env) || c.env.all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef) ||
               e.valueFrom.secretKeyRef.name in variables.secrets))) &&
           (!has(variables.pod.volumes) || variables.pod.volumes.all(v, !has(v.secret) || v.secret.secretName in variables.secrets)) &&
           (!has(variables.pod.imagePullSecrets) || variables.pod.imagePullSecrets.all(r, r.name in variables.secrets)))
-      message: "A tenant pod loads only the Secrets the environment's registration authorizes."
+      message: "A tenant pod loads only the Secrets the environment's registration authorizes, and its workload's own pinned secret versions."
+      reason: Forbidden
+    # The ExternalSecret of a pinned secret version reads, once, each value of one version
+    # from the tenant's own path in the broker, into a Secret of its name that it owns. The
+    # broker serves every tenant placed on the cell, so the key is what keeps one tenant's
+    # release from reading another's secrets; any other store, a whole path (dataFrom), an
+    # entry from another source (sourceRef), a refresh or a template is refused.
+    - expression: >-
+        variables.resource != 'externalsecrets' || request.operation == 'DELETE' || (
+          object.spec.secretStoreRef.name == 'loop-runtime-broker' &&
+          has(object.spec.secretStoreRef.kind) && object.spec.secretStoreRef.kind == 'ClusterSecretStore' &&
+          has(object.spec.refreshPolicy) && object.spec.refreshPolicy == 'CreatedOnce' &&
+          (!has(object.spec.dataFrom) || size(object.spec.dataFrom) == 0) &&
+          has(object.spec.target) && has(object.spec.target.name) && object.spec.target.name == object.metadata.name &&
+          has(object.spec.target.creationPolicy) && object.spec.target.creationPolicy == 'Owner' &&
+          !has(object.spec.target.template) &&
+          has(object.spec.data) &&
+          object.spec.data.all(d, !has(d.sourceRef) &&
+            d.remoteRef.key == params.spec.identity.tenantID &&
+            has(d.remoteRef.property) &&
+            d.remoteRef.property.matches('^[A-Z][A-Z0-9_]*[.]' + variables.secretVersion + '$') &&
+            d.remoteRef.property.startsWith(d.secretKey + '.')))
+      message: "An ExternalSecret reads its own tenant's secret versions from loop-runtime-broker, once, into a Secret of its name that it owns."
       reason: Forbidden
     - expression: >-
         request.operation == 'DELETE' ||

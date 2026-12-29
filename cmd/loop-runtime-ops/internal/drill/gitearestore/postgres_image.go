@@ -8,4 +8,4 @@ package gitearestore
 // moves on its own (RDS upgrades minors), so infra/tools/drill-postgres-pin.sh moves this pin to
 // the newest published minor, by a pull request from .github/workflows/drill-postgres-pin.yml,
 // and checkDumpable refuses a pg_dump that fell behind the server anyway.
-const PostgresImageDefault = "postgres:16.16-alpine@sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585"
+const PostgresImageDefault = "postgres:16.16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93"

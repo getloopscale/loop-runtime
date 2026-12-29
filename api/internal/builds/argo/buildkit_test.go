@@ -205,3 +205,23 @@ func TestBuildKit_EphemeralStorageIsDeclared(t *testing.T) {
 		t.Errorf("limits.ephemeral-storage = %q, want %q", got, BuildKitEphemeralStorageLimit)
 	}
 }
+
+// BuildKit looks a registry's configuration up by host, so the insecure table of a registry
+// URL with a prefix names the host alone.
+func TestInsecureRegistryConfigNamesTheHostWithoutThePrefix(t *testing.T) {
+	script, err := buildkitEntrypointScript("/run/buildkit/buildkitd.sock", true, "k3d-loop-runtime-registry:5000/loop-runtime-tenants", metadataFileFor("api"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(script, `[registry."k3d-loop-runtime-registry:5000"]`) || strings.Contains(script, `loop-runtime-tenants"]`) {
+		t.Errorf("the insecure registry table does not name the host alone:\n%s", script)
+	}
+}
+
+// docker.io already has a table (its mirror), and TOML refuses a table declared twice, so an
+// insecure registry on docker.io is refused rather than written as a broken buildkitd.toml.
+func TestInsecureRegistryOnDockerHubIsRefused(t *testing.T) {
+	if _, err := buildkitEntrypointScript("/run/buildkit/buildkitd.sock", true, "docker.io/loop-runtime-tenants", metadataFileFor("api")); err == nil {
+		t.Error("an insecure registry on docker.io was accepted")
+	}
+}

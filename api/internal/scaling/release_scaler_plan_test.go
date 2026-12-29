@@ -38,7 +38,7 @@ func TestScalerKeepsThePaidPlansPriorityClass(t *testing.T) {
 		Plan: "pro", AppRequestBodyLimit: 32 << 20,
 		Apps: []manifests.AppManifestInput{{
 			Name: "api", Type: "server", Port: 8080, Replicas: 2,
-			ImageRef: naming.ImageDigestRef("registry.example.test", "tn-1", "shop", "api", "sha256:"+strings.Repeat("a", 64)),
+			ImageRef: naming.ImageDigestRef("registry.example.test", "tn-1", "proj-0a1b2c3d", "api", "sha256:"+strings.Repeat("a", 64)),
 		}},
 	})
 	if err != nil {

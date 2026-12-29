@@ -6,6 +6,7 @@ package builds
 import (
 	"context"
 	"fmt"
+	"github.com/getloopscale/loop-runtime/api/internal/builds/argo"
 	"strconv"
 	"strings"
 	"time"
@@ -52,7 +53,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	// Build AppRelease list for the build callback (URL computation, etc.)
 	for _, app := range apps {
 		buildApps = append(buildApps, deploycontracts.BuildAppRelease(
-			r.cfg.RegistryURL, build.TenantID, build.ProjectID, app.Name,
+			r.cfg.RegistryURL, build.TenantID, build.ProjectID, naming.ProjectRef(build.ProjectRef), app.Name,
 			build.CommitSHA, build.ID, build.Environment, r.cfg.BaseDomain, app.Type, app.Rendering,
 		))
 	}
@@ -91,6 +92,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	}
 	manifestApps, err = deploycontracts.BuildManifestApps(ctx, deploycontracts.BuildManifestAppsInput{
 		RegistryURL: r.cfg.RegistryURL,
+		ProjectRef:  naming.ProjectRef(build.ProjectRef),
 		TenantID:    build.TenantID,
 		ProjectID:   build.ProjectID,
 		Environment: build.Environment,
@@ -134,6 +136,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 		PrometheusAddress:   r.cfg.PrometheusAddress,
 		ProgressiveDelivery: r.cfg.ProgressiveDelivery,
 		LeanResources:       r.cfg.LeanResources,
+		CanaryPausePercent:  r.cfg.CanaryPausePercent,
 	}
 	renderedManifests, renderErr := manifests.Render(renderInput)
 	if renderErr != nil {
@@ -278,6 +281,9 @@ func enrichAppReleasesWithAttestation(apps []deploycontracts.AppRelease, status 
 			if dig := signOutputs["digest"]; dig != "" {
 				apps[i].ImageDigestSHA256 = dig
 			}
+		}
+		if buildOutputs, ok := status.Outputs[buildStep]; ok {
+			apps[i].CacheExportRequested = buildOutputs[argo.CacheExportOutput] == argo.CacheExportRequested
 		}
 		// Fallback: if cosign step was skipped or missing, fall back
 		// to build-image digest.

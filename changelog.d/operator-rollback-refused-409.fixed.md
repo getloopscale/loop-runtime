@@ -1,0 +1,1 @@
+A rollback of an environment that its cell's operator delivers is now refused with `409 ROLLBACK_NOT_SUPPORTED` and a message that says why, instead of a 500. The delivery outbox does not carry rollbacks yet. (#1658)

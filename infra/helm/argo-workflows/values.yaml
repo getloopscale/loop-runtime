@@ -17,6 +17,12 @@ controller:
   # These prevent 100 simultaneous builds from overwhelming the build cluster.
   workflowWorkers: 32
   podWorkers: 32
+  # A workflow is requeued this long after each update (10s by default). Each step of a build
+  # started on a multiple of 10 s, so a build of nine steps in sequence waited about a minute
+  # between them (staging, 2026-12-29).
+  extraEnv:
+    - name: DEFAULT_REQUEUE_TIME
+      value: 1s
   livenessProbe:
     httpGet:
       path: /healthz

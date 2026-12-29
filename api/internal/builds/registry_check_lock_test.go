@@ -90,6 +90,8 @@ func TestSubmitBuildAsksTheRegistryOutsideTheEnvironmentLock(t *testing.T) {
 	registry := &slowRegistry{asked: make(chan struct{}), release: make(chan struct{})}
 	locker := &contendedLocker{wait: 300 * time.Millisecond, held: map[string]chan struct{}{}}
 	orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		BuildRegistry:  allowingBuildRegistry{},
+		RegistryURL:    "registry.test/tenants",
 		Sources:        f.sources,
 		BuildStore:     f.buildStore,
 		ReleaseStore:   f.releaseStore,
@@ -104,7 +106,7 @@ func TestSubmitBuildAsksTheRegistryOutsideTheEnvironmentLock(t *testing.T) {
 			Sync: f.sync, Locker: f.locker, GitOps: f.gitops,
 		}),
 		SignedImages:  finder,
-		ImageRegistry: &imagecheck.PresentImages{Registry: imagecheck.ECR{API: registry}, RegistryURL: "registry.test/tenants"},
+		ImageRegistry: &imagecheck.PresentImages{RegistryFor: func(string) imagecheck.ECR { return imagecheck.ECR{API: registry} }, RegistryURL: "registry.test/tenants"},
 	})
 	req := defaultSubmitReq()
 	req.CommitSHA = "c1"
@@ -162,7 +164,7 @@ type heldRegistry struct {
 	err     error
 }
 
-func (r heldRegistry) HeldImages(_ context.Context, _, _ string, images map[string]db.ReusedImage) (map[string]db.ReusedImage, error) {
+func (r heldRegistry) HeldImages(_ context.Context, _ string, images map[string]db.ReusedImage) (map[string]db.ReusedImage, error) {
 	if r.err != nil {
 		return nil, r.err
 	}
@@ -177,6 +179,8 @@ func (r heldRegistry) HeldImages(_ context.Context, _, _ string, images map[stri
 
 func orchestratorWithRegistry(f *orchestratorFakes, finder builds.SignedImageFinder, registry builds.ImageRegistry) *builds.BuildOrchestrator {
 	return builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		BuildRegistry:  allowingBuildRegistry{},
+		RegistryURL:    "registry.test/tenants",
 		Sources:        f.sources,
 		BuildStore:     f.buildStore,
 		ReleaseStore:   f.releaseStore,

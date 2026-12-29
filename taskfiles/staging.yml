@@ -172,7 +172,7 @@ tasks:
         set -euo pipefail
         install_binary() { install -m 0755 "$1" "/usr/local/bin/$2"; }
         tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-        if ! caddy version 2>/dev/null | grep -q "^{{.CADDY_VERSION}}"; then
+        if ! installed="$(caddy version 2>/dev/null)" || ! grep -q "^{{.CADDY_VERSION}}" <<<"$installed"; then
           version={{.CADDY_VERSION}}
           base=https://github.com/caddyserver/caddy/releases/download/$version
           curl -fsSLo "$tmp/caddy.tgz" "$base/caddy_${version#v}_linux_amd64.tar.gz"
@@ -180,26 +180,26 @@ tasks:
           tar -xzf "$tmp/caddy.tgz" -C "$tmp" caddy && install_binary "$tmp/caddy" caddy
         fi
         version={{.LEGO_VERSION}}
-        if ! lego --version 2>/dev/null | grep -q "^lego version ${version#v} "; then
+        if ! installed="$(lego --version 2>/dev/null)" || ! grep -q "^lego version ${version#v} " <<<"$installed"; then
           base=https://github.com/go-acme/lego/releases/download/$version
           curl -fsSLo "$tmp/lego.tgz" "$base/lego_${version}_linux_amd64.tar.gz"
           echo "{{.LEGO_SHA256}}  $tmp/lego.tgz" | sha256sum --check --quiet
           tar -xzf "$tmp/lego.tgz" -C "$tmp" lego && install_binary "$tmp/lego" lego
         fi
-        if ! terraform version 2>/dev/null | grep -q "^Terraform v{{.TERRAFORM_VERSION}}$"; then
+        if ! installed="$(terraform version 2>/dev/null)" || ! grep -q "^Terraform v{{.TERRAFORM_VERSION}}$" <<<"$installed"; then
           base=https://releases.hashicorp.com/terraform/{{.TERRAFORM_VERSION}}
           curl -fsSLo "$tmp/terraform.zip" "$base/terraform_{{.TERRAFORM_VERSION}}_linux_amd64.zip"
           echo "{{.TERRAFORM_SHA256}}  $tmp/terraform.zip" | sha256sum --check --quiet
           unzip -oq "$tmp/terraform.zip" terraform -d "$tmp" && install_binary "$tmp/terraform" terraform
         fi
-        if ! terragrunt --version 2>/dev/null | grep -q "{{.TERRAGRUNT_VERSION}}$"; then
+        if ! installed="$(terragrunt --version 2>/dev/null)" || ! grep -q "{{.TERRAGRUNT_VERSION}}$" <<<"$installed"; then
           base=https://github.com/gruntwork-io/terragrunt/releases/download/{{.TERRAGRUNT_VERSION}}
           curl -fsSLo "$tmp/terragrunt" "$base/terragrunt_linux_amd64"
           echo "{{.TERRAGRUNT_SHA256}}  $tmp/terragrunt" | sha256sum --check --quiet
           install_binary "$tmp/terragrunt" terragrunt
         fi
         # STAGING_KUBECTL_EXCEPTION (#658): kubectl stays the host's own, at KUBECTL_VERSION.
-        if ! kubectl version --client 2>/dev/null | grep -q "{{.KUBECTL_VERSION}}"; then
+        if ! installed="$(kubectl version --client 2>/dev/null)" || ! grep -q "{{.KUBECTL_VERSION}}" <<<"$installed"; then
           curl -fsSLo "$tmp/kubectl" "https://dl.k8s.io/release/{{.KUBECTL_VERSION}}/bin/linux/amd64/kubectl"
           echo "{{.KUBECTL_SHA256}}  $tmp/kubectl" | sha256sum --check --quiet
           install_binary "$tmp/kubectl" kubectl
@@ -529,11 +529,11 @@ tasks:
         # open its sources, and a template that did not install stops the deploy here.
         bash infra/helmfile/scripts/clone-runner-check.sh build infra/helmfile/environments/staging.yaml ${STAGING_STATE_VALUES:+"$STAGING_STATE_VALUES"}
         if [ "$(bash infra/helmfile/scripts/build-release-present.sh build)" = yes ]; then
-          bash infra/staging/retry.sh helmfile --selector name=loop-runtime-build-cwts -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+          bash infra/staging/sync-changed.sh helmfile --selector name=loop-runtime-build-cwts -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         fi
         bash infra/helmfile/scripts/clone-runner-installed-check.sh --before-api build infra/helmfile/environments/staging.yaml ${STAGING_STATE_VALUES:+"$STAGING_STATE_VALUES"}
-        bash infra/staging/retry.sh helmfile --selector 'name!=promtail,name!=loop-edge' -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
-        bash infra/staging/retry.sh helmfile -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        bash infra/staging/sync-changed.sh helmfile --selector 'name!=promtail,name!=loop-edge' -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        bash infra/staging/sync-changed.sh helmfile -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         # The clone templates the build sync installed run the runner checked above.
         bash infra/helmfile/scripts/clone-runner-installed-check.sh build infra/helmfile/environments/staging.yaml ${STAGING_STATE_VALUES:+"$STAGING_STATE_VALUES"}
         eval "$(bash infra/staging/monitoring-addresses.sh loki --wait 600)"
@@ -544,17 +544,17 @@ tasks:
         # which the build sync above wrote into the build cluster (#56).
         bash infra/staging/tenant-signing-pubkey.sh cell-0 cell-1
         for cell in cell-0 cell-1; do
-          LOOP_RUNTIME_CELL_CONTEXT=$cell bash infra/staging/retry.sh helmfile -f infra/helmfile/cell.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+          LOOP_RUNTIME_CELL_CONTEXT=$cell bash infra/staging/sync-changed.sh helmfile -f infra/helmfile/cell.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         done
         # Every tenant route served before the deploy is still served after the cells' sync.
         bash infra/staging/route-continuity.sh check "$continuity"
         # loop-runtime-api and Grafana again, for a rebuild: their first core sync ran before
         # the Loki ALB existed, and both read Loki through it.
-        bash infra/staging/retry.sh helmfile --selector name=promtail --selector name=loop-runtime-api --selector name=grafana -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        bash infra/staging/sync-changed.sh helmfile --selector name=promtail --selector name=loop-runtime-api --selector name=grafana -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         # The secrets cluster's Promtail and Prometheus agent, which ship OpenBao's audit
         # trail and its counters (#553): after the build sync, for the Loki ALB. Then the
         # trail is proved: a marker's read reaches Loki and its value does not.
-        bash infra/staging/retry.sh helmfile --selector name=promtail --selector name=prometheus-agent -f infra/helmfile/secrets.helmfile.yaml.gotmpl --kube-context secrets -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        bash infra/staging/sync-changed.sh helmfile --selector name=promtail --selector name=prometheus-agent -f infra/helmfile/secrets.helmfile.yaml.gotmpl --kube-context secrets -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         bash infra/staging/openbao-audit-check.sh
         # The way back in when no root token is left: the recovery keys produce one (#573).
         bash infra/staging/openbao-recovery-check.sh
@@ -566,7 +566,7 @@ tasks:
         eval "$(bash infra/staging/monitoring-addresses.sh cell-origins --wait 600)"
         kubectl --context core -n loop-runtime-system create configmap loop-edge-emulator-ca \
           --from-file=ca.pem="$AWS_CA_BUNDLE" --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
-        bash infra/staging/retry.sh helmfile --selector name=loop-edge -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        bash infra/staging/sync-changed.sh helmfile --selector name=loop-edge -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         kubectl --context core -n loop-runtime-system rollout status deployment/loop-edge --timeout=180s
         # The middlewares the routes name (traefik-rate-limit, traefik-body-limit), which
         # are not a release: infra:install:cell applies the same file after its sync.
@@ -802,11 +802,17 @@ tasks:
         EDGE_APPS_DOMAIN={{.EDGE_APPS_DOMAIN}} EDGE_LEGO_DIR=/var/lib/loop-runtime-edge-certificate \
           EDGE_DNS_TOKEN_FILE=/etc/loop-runtime-edge/cloudflare-dns-token EDGE_CERT_EMAIL=ops@getloopscale.com \
           /usr/local/lib/loop-runtime-staging/apps-certificate.sh
-        # The workspace files bucket, the only one the S3 site serves (infra-live,
-        # _envcommon/storage-s3.hcl). Its name carries the account id.
+        # The buckets the S3 site serves, and no other (infra-live, _envcommon/storage-s3.hcl):
+        # the workspace files and the archives of published skills. Their names carry the
+        # account id.
         s3_bucket=$(aws s3api list-buckets --query 'Buckets[].Name' --output text | tr '\t' '\n' | grep -E -- '-workspace-files-[0-9]+$' || true)
         if [ "$(printf '%s\n' "$s3_bucket" | grep -c .)" -ne 1 ]; then
           echo "want exactly one workspace files bucket, found: ${s3_bucket:-none}" >&2
+          exit 1
+        fi
+        archives_bucket=$(aws s3api list-buckets --query 'Buckets[].Name' --output text | tr '\t' '\n' | grep -E -- '-skill-archives-[0-9]+$' || true)
+        if [ "$(printf '%s\n' "$archives_bucket" | grep -c .)" -ne 1 ]; then
+          echo "want exactly one skill archives bucket, found: ${archives_bucket:-none}" >&2
           exit 1
         fi
         kvs_arn=$(aws cloudfront describe-key-value-store --name {{.EDGE_APPS_KVS}} --query KeyValueStore.ARN --output text)
@@ -846,6 +852,7 @@ tasks:
         EDGE_CELL_ORIGINS=/etc/loop-runtime-edge/cell-origins
         EDGE_S3_HOST={{.EDGE_S3_HOST}}
         EDGE_S3_BUCKET=$s3_bucket
+        EDGE_S3_ARCHIVES_BUCKET=$archives_bucket
         EDGE_S3_CORS_ORIGIN={{.EDGE_S3_CORS_ORIGIN}}
         EDGE_S3_MAX_BODY={{.EDGE_S3_MAX_BODY}}
         EOF

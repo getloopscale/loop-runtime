@@ -193,8 +193,9 @@ func TestEveryStagingHelmfileSyncIsRetried(t *testing.T) {
 		t.Fatal("taskfiles/staging.yml runs no helmfile sync: the pattern is stale")
 	}
 	for _, sync := range syncs {
-		if !strings.Contains(sync, "infra/staging/retry.sh helmfile") {
-			t.Errorf("a helmfile sync is not run through infra/staging/retry.sh:\n%s", sync)
+		// sync-changed.sh runs its sync through retry.sh (TestSyncChangedRetriesATransientFailure).
+		if !strings.Contains(sync, "infra/staging/retry.sh helmfile") && !strings.Contains(sync, "infra/staging/sync-changed.sh helmfile") {
+			t.Errorf("a helmfile sync is not run through infra/staging/retry.sh or sync-changed.sh:\n%s", sync)
 		}
 	}
 }

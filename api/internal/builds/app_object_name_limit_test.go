@@ -20,6 +20,8 @@ func submitIn(t *testing.T, project string, progressive bool, apps ...deploycont
 	t.Helper()
 	bs := newFakeBuildStoreOrch()
 	_, err := NewBuildOrchestrator(BuildOrchestratorDeps{
+		BuildRegistry:       allowingBuildRegistry{},
+		RegistryURL:         "registry.test/tenants",
 		Sources:             everySourceRecorded{},
 		BuildStore:          bs,
 		Locker:              &fakeLockerContainer{},

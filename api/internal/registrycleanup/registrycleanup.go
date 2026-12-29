@@ -2,14 +2,13 @@
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package registrycleanup deletes the tenant image repositories of deleted projects and
-// teams (#1018). Each build pushes to <prefix>/<tenant>/<project>-<app>, and ECR creates the
-// repository on the first push; nothing deleted one, so on staging they filled the emulated
-// registry until every new account's build was refused with 413, and on AWS they would keep
-// their storage forever.
+// teams (#1018). A build's repositories are <prefix>/<tenant>/<project id>/<app>, created by
+// the API under the tenant's session before the build pushes, and ECR is the record of them:
+// the API's role lists the registry, and each tenant's session deletes its own repositories.
 //
-// A project's deletion deletes its repositories as one of its steps. Repositories of a team
-// purge, and any the sweep finds for projects the database confirms deleted, go through a
-// queue the Loop drains.
+// A project's deletion deletes its repositories as one of its steps. The sweep queues the
+// repositories whose project id no longer exists (a team purge, a deletion that never got to
+// them), and the Loop drains the queue.
 package registrycleanup
 
 import (
@@ -17,36 +16,43 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 )
 
-// RepositoryAPI is the ECR call the package makes.
-type RepositoryAPI interface {
+// ListAPI is the call the API's own role makes: listing the registry.
+type ListAPI interface {
+	DescribeRepositories(ctx context.Context, in *ecr.DescribeRepositoriesInput, opts ...func(*ecr.Options)) (*ecr.DescribeRepositoriesOutput, error)
+}
+
+// DeleteAPI is the call a tenant's session makes on its own repositories.
+type DeleteAPI interface {
 	DeleteRepository(ctx context.Context, in *ecr.DeleteRepositoryInput, opts ...func(*ecr.Options)) (*ecr.DeleteRepositoryOutput, error)
 }
 
-// ECRRepositories deletes tenant repositories of the ECR registry under Prefix.
-type ECRRepositories struct {
-	API RepositoryAPI
-	// Prefix is the registry's path (PrefixOf of LOOP_RUNTIME's REGISTRY_URL), e.g.
-	// loop-runtime-tenants; "" when the registry URL has no path.
-	Prefix string
+// Repository is one tenant repository, by its path under the registry prefix.
+type Repository struct {
+	Path       string // <tenant>/<project id>/<app>
+	TenantID   string
+	ProjectRef string
+	App        string
+	CreatedAt  time.Time
 }
 
-// NewECRFromEnvironment returns the deleter with the default AWS configuration: the pod's
-// IRSA role, AWS_REGION, and AWS_ENDPOINT_URL when it is set (the AWS emulator on staging).
-func NewECRFromEnvironment(ctx context.Context, registryURL string) (ECRRepositories, error) {
-	cfg, err := config.LoadDefaultConfig(ctx)
-	if err != nil {
-		return ECRRepositories{}, fmt.Errorf("load AWS configuration for the tenant registry: %w", err)
-	}
-	return ECRRepositories{API: ecr.NewFromConfig(cfg), Prefix: PrefixOf(registryURL)}, nil
+// ECRRepositories lists and deletes the tenant repositories of the ECR registry under Prefix.
+type ECRRepositories struct {
+	// List is the API's own client: it may list the registry and read tags, nothing more.
+	List ListAPI
+	// ClientFor returns the client of tenant's own session (tenantregistry.Sessions), the
+	// only identity that may delete that tenant's repositories.
+	ClientFor func(tenant string) DeleteAPI
+	// Prefix is the registry's path (PrefixOf of REGISTRY_URL), e.g. loop-runtime-tenants.
+	Prefix string
 }
 
 // PrefixOf is the repository path of a registry URL: what follows the host.
@@ -58,18 +64,61 @@ func PrefixOf(registryURL string) string {
 	return ""
 }
 
-// DeleteRepository deletes the repository at path (<tenant>/<project>-<app>) with its
-// images. found is false when it was already gone, which is not an error: a retry, or a
-// repository ECR never created because no push reached it.
+// Repositories lists every tenant repository of the registry, reading every page. A
+// repository under the prefix whose name is not <tenant>/<project id>/<app> is left out.
+func (e ECRRepositories) Repositories(ctx context.Context) ([]Repository, error) {
+	var out []Repository
+	var token *string
+	for {
+		page, err := e.List.DescribeRepositories(ctx, &ecr.DescribeRepositoriesInput{NextToken: token})
+		if err != nil {
+			return nil, fmt.Errorf("list the tenant repositories: %w", err)
+		}
+		for _, r := range page.Repositories {
+			name := aws.ToString(r.RepositoryName)
+			path, ok := strings.CutPrefix(name, e.Prefix+"/")
+			if !ok || checkTenantPath(path) != nil {
+				continue
+			}
+			parts := strings.Split(path, "/")
+			repo := Repository{Path: path, TenantID: parts[0], ProjectRef: parts[1], App: parts[2]}
+			if r.CreatedAt != nil {
+				repo.CreatedAt = *r.CreatedAt
+			}
+			out = append(out, repo)
+		}
+		if page.NextToken == nil || *page.NextToken == "" {
+			return out, nil
+		}
+		token = page.NextToken
+	}
+}
+
+// ProjectRepositories lists the paths of the repositories of tenant's project projectRef.
+func (e ECRRepositories) ProjectRepositories(ctx context.Context, tenant, projectRef string) ([]string, error) {
+	all, err := e.Repositories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, r := range all {
+		if r.TenantID == tenant && r.ProjectRef == projectRef {
+			out = append(out, r.Path)
+		}
+	}
+	return out, nil
+}
+
+// DeleteRepository deletes the repository at path (<tenant>/<project id>/<app>) with its
+// images, through the tenant's session. found is false when it was already gone, which is
+// not an error: a retry.
 func (e ECRRepositories) DeleteRepository(ctx context.Context, path string) (found bool, err error) {
 	if err := checkTenantPath(path); err != nil {
 		return false, err
 	}
-	name := path
-	if e.Prefix != "" {
-		name = e.Prefix + "/" + path
-	}
-	_, err = e.API.DeleteRepository(ctx, &ecr.DeleteRepositoryInput{RepositoryName: aws.String(name), Force: true})
+	tenant := strings.SplitN(path, "/", 2)[0]
+	name := e.Prefix + "/" + path
+	_, err = e.ClientFor(tenant).DeleteRepository(ctx, &ecr.DeleteRepositoryInput{RepositoryName: aws.String(name), Force: true})
 	var missing *ecrtypes.RepositoryNotFoundException
 	switch {
 	case err == nil:
@@ -81,39 +130,30 @@ func (e ECRRepositories) DeleteRepository(ctx context.Context, path string) (fou
 	}
 }
 
-// checkTenantPath refuses a path that is not exactly <tenant>/<name>, so no value read from
-// the database can name a repository outside the tenant's.
+// checkTenantPath refuses a path that is not exactly <tenant>/<project id>/<app>, so no value
+// read from the database or the registry can name a repository outside the tenant's.
 func checkTenantPath(path string) error {
 	parts := strings.Split(path, "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" || strings.Contains(path, "..") {
-		return fmt.Errorf("tenant repository path %q is not <tenant>/<project>-<app>", path)
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" || strings.Contains(path, "..") {
+		return fmt.Errorf("tenant repository path %q is not <tenant>/<project id>/<app>", path)
 	}
 	return nil
 }
 
-// ProjectRepositoryLister lists the repositories a project's builds pushed to, leaving out
-// any a build of another live project also pushed to.
-// ProjectBuildsWithoutApps counts the project's own succeeded builds that pushed to a
-// repository no path names.
-type ProjectRepositoryLister interface {
-	ProjectRegistryRepositories(ctx context.Context, tenantID, projectName, projectID string) ([]string, error)
-	ProjectBuildsWithoutApps(ctx context.Context, tenantID, projectName, projectID string) (int, error)
+// ProjectRepositories lists and deletes a project's repositories.
+type ProjectRepositories interface {
+	ProjectRepositories(ctx context.Context, tenant, projectRef string) ([]string, error)
+	DeleteRepository(ctx context.Context, path string) (found bool, err error)
 }
 
 // ProjectRegistry is the registry step of a project deletion (projects.ProjectDeleteRegistry).
 type ProjectRegistry struct {
-	Lister       ProjectRepositoryLister
-	Repositories Repositories
+	Repositories ProjectRepositories
 }
 
-// RepositoriesOf lists the project's repositories.
-func (p ProjectRegistry) RepositoriesOf(ctx context.Context, tenantID, projectName, projectID string) ([]string, error) {
-	return p.Lister.ProjectRegistryRepositories(ctx, tenantID, projectName, projectID)
-}
-
-// UnnamedPushes counts the project's own succeeded builds that pushed to a repository no path names.
-func (p ProjectRegistry) UnnamedPushes(ctx context.Context, tenantID, projectName, projectID string) (int, error) {
-	return p.Lister.ProjectBuildsWithoutApps(ctx, tenantID, projectName, projectID)
+// RepositoriesOf lists the repositories the registry holds under the project's id.
+func (p ProjectRegistry) RepositoriesOf(ctx context.Context, tenantID, projectID string) ([]string, error) {
+	return p.Repositories.ProjectRepositories(ctx, tenantID, projectID)
 }
 
 // DeleteRepository deletes one; a repository already gone counts as deleted.

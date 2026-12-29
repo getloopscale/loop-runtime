@@ -130,6 +130,7 @@ func TestOperatorMayWriteWhatItRendersAndNothingAPlatformControllerWrites(t *tes
 		}
 	}
 	probed := map[typematrix.Origin]int{}
+	sharedSeen := map[string]bool{}
 	for _, contract := range m.Contracts {
 		k, _ := m.Kind(contract.Group, contract.Kind)
 		key := groupResource(k.Group, k.Resource)
@@ -143,6 +144,14 @@ func TestOperatorMayWriteWhatItRendersAndNothingAPlatformControllerWrites(t *tes
 				t.Errorf("%s from %s is written by the operator, and the type matrix derives no create on it", key, contract.Producer)
 			}
 		case typematrix.OriginPlatformController:
+			if form, shared := heldByAdmission[key]; creates && shared && rendered(m, contract.Group, contract.Kind) {
+				// The renderer writes the same resource, so RBAC cannot keep the operator from
+				// this controller's objects: admission does, and refuses the controller's form.
+				expectPolicy(t, fmt.Sprintf("operator creates %s as %s writes it", key, contract.Producer),
+					c.operator.Create(ctx, form(ns), client.DryRunAll), writesPolicy, "reads its own tenant's secret versions")
+				sharedSeen[key] = true
+				continue
+			}
 			if creates {
 				t.Errorf("%s from %s is written by a platform controller, and the type matrix derives create on it", key, contract.Producer)
 			}
@@ -160,9 +169,50 @@ func TestOperatorMayWriteWhatItRendersAndNothingAPlatformControllerWrites(t *tes
 			t.Errorf("the operator creates %s (%s from %s): %s; the type matrix derives create %v", key, contract.Kind, contract.Producer, classify(err), creates)
 		}
 	}
+	for key := range heldByAdmission {
+		if !sharedSeen[key] {
+			t.Errorf("%s is listed as held by admission, but no served resource has both a renderer and a platform controller contract under it", key)
+		}
+	}
 	if probed[typematrix.OriginRenderer] == 0 || probed[typematrix.OriginPlatformController] == 0 {
 		t.Fatalf("wrote %v; want at least one rendered kind and one of a platform controller served by this cell", probed)
 	}
+}
+
+// heldByAdmission are the resources both the renderer and a platform controller write, each
+// with an object in the platform controller's form. The operator holds create on them for the
+// renderer's objects, and loop-runtime-cell-operator-writes is what keeps it off the others'.
+var heldByAdmission = map[string]func(ns string) *unstructured.Unstructured{
+	// The secret sync's ExternalSecret (api/internal/k8s/secretsync): it follows the current
+	// value of each secret, every 30 seconds, where a pinned version is read once.
+	"externalsecrets.external-secrets.io": func(ns string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "external-secrets.io/v1",
+			"kind":       "ExternalSecret",
+			"metadata": map[string]any{"name": "proj-shop-production-api", "namespace": ns, "labels": map[string]any{
+				"runtime.getloopscale.com/tenant-id":       tenantA.TenantID,
+				"runtime.getloopscale.com/project-id":      tenantA.ProjectID,
+				"runtime.getloopscale.com/environment-uid": tenantA.EnvironmentUID,
+			}},
+			"spec": map[string]any{
+				"refreshInterval": "30s",
+				"secretStoreRef":  map[string]any{"name": "loop-runtime-broker", "kind": "ClusterSecretStore"},
+				"target":          map[string]any{"name": "proj-shop-production-api", "creationPolicy": "Owner"},
+				"data": []any{map[string]any{"secretKey": "DATABASE_URL", "remoteRef": map[string]any{
+					"key": tenantA.TenantID, "property": "DATABASE_URL.proj-shop.production", "decodingStrategy": "Base64"}}},
+			},
+		}}
+	},
+}
+
+// rendered reports whether the renderer writes the kind.
+func rendered(m typematrix.Matrix, group, kind string) bool {
+	for _, c := range m.Contracts {
+		if c.Group == group && c.Kind == kind && c.Origin == typematrix.OriginRenderer {
+			return true
+		}
+	}
+	return false
 }
 
 // operatorRole is the operator's ClusterRole as the admission-policies chart renders it.

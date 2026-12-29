@@ -9,26 +9,72 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/mutationtest"
 )
 
-// The agent's guards of a snapshot's encoding and level, each broken in turn.
+// The negative controls of the outcome the agent records (outcome.go): each mutant breaks
+// one guard and names the tests that must fail with it (see package mutationtest).
+var mutants = []mutationtest.Mutant{
+	{Name: "a newer command replaces an admitted revision without its outcome", Edits: []mutationtest.Edit{
+		{File: "agent.go", From: "admitted(current) && !recorded(current) {", To: "admitted(current) && !recorded(current) && false {"}},
+		CaughtBy: []string{"TestAgentRecordsTheOutcomeOfTheRevisionItReplaces"},
+		Cause:    "want one defer"},
+	{Name: "the agent asks about a revision the operator never admitted", Edits: []mutationtest.Edit{
+		{File: "agent.go", From: "admitted(current) && !recorded(current) {", To: "!recorded(current) {"}},
+		CaughtBy: []string{"TestAgentReplacesARevisionTheOperatorNeverAdmitted"},
+		Cause:    "want one acknowledgement"},
+	{Name: "the agent records an outcome that is not terminal", Edits: []mutationtest.Edit{
+		{File: "agent.go", From: "\tif !terminal {\n\t\to := giveBack(", To: "\tif !terminal && false {\n\t\to := giveBack("}},
+		CaughtBy: []string{"TestAgentRecordsTheOutcomeOfTheRevisionItReplaces"},
+		Cause:    "want it to mention"},
+	{Name: "the agent replaces a release another write moved", Edits: []mutationtest.Edit{
+		{File: "agent.go", From: "case keyOf(again) != replaced || !recorded(again):", To: "case false:"}},
+		CaughtBy: []string{"TestAgentReplacesOnlyTheReleaseWhoseOutcomeItRecorded"},
+		Cause:    "want one defer"},
+	{Name: "an outcome is taken as recorded whatever its revision", Edits: []mutationtest.Edit{
+		{File: "outcome.go", From: "return out != nil && out.Epoch == rel.Spec.Epoch && out.Revision == rel.Spec.Revision", To: "return out != nil"}},
+		CaughtBy: []string{"TestAgentRecordsTheOutcomeOfTheRevisionItReplaces"},
+		Cause:    "want revision 3 and"},
+	{Name: "the reporter records no outcome", Edits: []mutationtest.Edit{
+		{File: "reporter.go", From: "\t\t\tr.record(ctx, held[i], outcomes[i])\n", To: "\t\t\t_, _ = held[i], outcomes[i]\n"}},
+		CaughtBy: []string{"TestReporterRecordsTheTerminalOutcomeOfTheRelease", "TestReporterRecordsOnlyARevisionTheOperatorAdmitted"},
+		Cause:    "want"},
+	{Name: "the reporter asks about no candidate", Edits: []mutationtest.Edit{
+		{File: "reporter.go", From: "held[i], candidates[i] = rel, candidateOf(rel)", To: "held[i] = rel"}},
+		CaughtBy: []string{"TestReporterRecordsTheTerminalOutcomeOfTheRelease"},
+		Cause:    "asked about"},
+	{Name: "the reporter records an outcome in flight", Edits: []mutationtest.Edit{
+		{File: "reporter.go", From: "\tvalue, terminal := terminalOutcome(got.Outcome)\n\tif rel == nil", To: "\tvalue, terminal := terminalOutcome(got.Outcome)\n\tif !terminal {\n\t\tvalue, terminal = loopruntimev1.CandidateFailed, true\n\t}\n\tif rel == nil"}},
+		CaughtBy: []string{"TestReporterRecordsTheTerminalOutcomeOfTheRelease"},
+		Cause:    "recorded for an operation in flight"},
+	{Name: "the reporter records a revision the operator never admitted", Edits: []mutationtest.Edit{
+		{File: "reporter.go", From: " || recorded(rel) || !admitted(rel) {", To: " || recorded(rel) {"}},
+		CaughtBy: []string{"TestReporterRecordsOnlyARevisionTheOperatorAdmitted"},
+		Cause:    "never admitted"},
+	{Name: "an intent of another revision counts as admitted", Edits: []mutationtest.Edit{
+		{File: "outcome.go", From: "return in != nil && in.Epoch == rel.Spec.Epoch && in.Revision == rel.Spec.Revision", To: "_ = in\n\treturn true"}},
+		CaughtBy: []string{"TestReporterRecordsOnlyARevisionTheOperatorAdmitted", "TestAgentReplacesARevisionTheOperatorNeverAdmitted"},
+		Cause:    "never admitted"},
+	// The agent's guards of a snapshot's encoding and level, each broken in turn.
+	{Name: "the agent hashes the snapshot as it travels", Edits: []mutationtest.Edit{{File: "agent.go",
+		From: "cellapi.SnapshotDigest(cmd.SnapshotEncoding, cmd.Snapshot)", To: "cellapi.SnapshotDigest(cellapi.SnapshotEncodingIdentity, cmd.Snapshot)"}},
+		CaughtBy: []string{"TestAgentWritesAGzipSnapshotAsItCameAndAcknowledgesItsCanonicalDigest"}, Cause: "does not match its digest"},
+	{Name: "the agent acknowledges the digest of the release as it is held", Edits: []mutationtest.Edit{{File: "agent.go",
+		From: "return cellapi.StoredSnapshotDigest(r.Spec.Snapshot)", To: "return cellapi.SnapshotDigest(cellapi.SnapshotEncodingIdentity, r.Spec.Snapshot)"}},
+		CaughtBy: []string{"TestAgentWritesAGzipSnapshotAsItCameAndAcknowledgesItsCanonicalDigest"}, Cause: "acknowledgement {"},
+	{Name: "the agent writes bytes that read in another encoding", Edits: []mutationtest.Edit{{File: "agent.go",
+		From: "case cellapi.StoredSnapshotEncoding(cmd.Snapshot) != cmd.SnapshotEncoding:", To: "case false:"}},
+		CaughtBy: []string{"TestAgentWritesAGzipSnapshotAsItCameAndAcknowledgesItsCanonicalDigest"}, Cause: "read as encoding"},
+	{Name: "the reporter reports the digest of the release as it is held", Edits: []mutationtest.Edit{{File: "reporter.go",
+		From: "held, err := releaseDigest(rel)", To: "held, err := cellapi.SnapshotDigest(cellapi.SnapshotEncodingIdentity, rel.Spec.Snapshot)"}},
+		CaughtBy: []string{"TestReporterReportsTheCanonicalDigestOfAGzipRelease"}, Cause: "want the canonical bytes'"},
+	{Name: "the agent acts on a snapshot above its operator level", Edits: []mutationtest.Edit{{File: "agent.go",
+		From: "if why := aboveOperatorLevel(cmd); why != nil {", To: "if why := aboveOperatorLevel(cmd); why != nil && false {"}},
+		CaughtBy: []string{"TestAgentFailsASnapshotAboveItsOperatorLevel"}, Cause: "want one fail"},
+	{Name: "the agent reads the level of a snapshot as it travels", Edits: []mutationtest.Edit{{File: "agent.go",
+		From: "canonical, err := cellapi.DecodeSnapshot(cmd.SnapshotEncoding, cmd.Snapshot)", To: "canonical, err := cmd.Snapshot, error(nil)"}},
+		CaughtBy: []string{"TestAgentFailsASnapshotAboveItsOperatorLevel"}, Cause: "want one fail"},
+}
+
 func TestMutationsAreCaught(t *testing.T) {
-	mutationtest.Run(t, []mutationtest.Mutant{
-		{Name: "the agent hashes the snapshot as it travels", Edits: []mutationtest.Edit{{File: "agent.go",
-			From: "cellapi.SnapshotDigest(cmd.SnapshotEncoding, cmd.Snapshot)", To: "cellapi.SnapshotDigest(cellapi.SnapshotEncodingIdentity, cmd.Snapshot)"}},
-			CaughtBy: []string{"TestAgentWritesAGzipSnapshotAsItCameAndAcknowledgesItsCanonicalDigest"}, Cause: "does not match its digest"},
-		{Name: "the agent acknowledges the digest of the release as it is held", Edits: []mutationtest.Edit{{File: "agent.go",
-			From: "return cellapi.StoredSnapshotDigest(r.Spec.Snapshot)", To: "return cellapi.SnapshotDigest(cellapi.SnapshotEncodingIdentity, r.Spec.Snapshot)"}},
-			CaughtBy: []string{"TestAgentWritesAGzipSnapshotAsItCameAndAcknowledgesItsCanonicalDigest"}, Cause: "acknowledgement {"},
-		{Name: "the agent writes bytes that read in another encoding", Edits: []mutationtest.Edit{{File: "agent.go",
-			From: "case cellapi.StoredSnapshotEncoding(cmd.Snapshot) != cmd.SnapshotEncoding:", To: "case false:"}},
-			CaughtBy: []string{"TestAgentWritesAGzipSnapshotAsItCameAndAcknowledgesItsCanonicalDigest"}, Cause: "read as encoding"},
-		{Name: "the reporter reports the digest of the release as it is held", Edits: []mutationtest.Edit{{File: "reporter.go",
-			From: "held, err := releaseDigest(rel)", To: "held, err := cellapi.SnapshotDigest(cellapi.SnapshotEncodingIdentity, rel.Spec.Snapshot)"}},
-			CaughtBy: []string{"TestReporterReportsTheCanonicalDigestOfAGzipRelease"}, Cause: "want the canonical bytes'"},
-		{Name: "the agent acts on a snapshot above its operator level", Edits: []mutationtest.Edit{{File: "agent.go",
-			From: "if why := aboveOperatorLevel(cmd); why != nil {", To: "if why := aboveOperatorLevel(cmd); why != nil && false {"}},
-			CaughtBy: []string{"TestAgentFailsASnapshotAboveItsOperatorLevel"}, Cause: "want one fail"},
-		{Name: "the agent reads the level of a snapshot as it travels", Edits: []mutationtest.Edit{{File: "agent.go",
-			From: "canonical, err := cellapi.DecodeSnapshot(cmd.SnapshotEncoding, cmd.Snapshot)", To: "canonical, err := cmd.Snapshot, error(nil)"}},
-			CaughtBy: []string{"TestAgentFailsASnapshotAboveItsOperatorLevel"}, Cause: "want one fail"},
-	})
+	// The agent's tests share one API server per run; one mutant at a time keeps the runs
+	// from competing for the runner's CPUs.
+	mutationtest.RunWith(t, mutationtest.Config{Parallel: 1}, mutants)
 }

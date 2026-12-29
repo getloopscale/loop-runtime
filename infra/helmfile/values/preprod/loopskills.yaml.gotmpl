@@ -1,9 +1,9 @@
 # preprod overlay for infra/helm/data-plane-service: loopskills, the catalog of skills an agent
 # retrieves at run time.
 #
-# Reached from inside the cluster only. Its database is `loopskills` on the platform's
-# CloudNativePG cluster (platformPostgres in environments/preprod.yaml), and both of its
-# Secrets come from the platform secret in Secrets Manager. No OPENAI_API_KEY: without one the
+# Two processes of one image: the API, and the workers that publish, embed and deliver webhooks.
+# Reached from inside the cluster only. It has a CloudNativePG cluster of its own
+# (servicePostgres in environments/preprod.yaml), and its Secrets come from the platform secret in Secrets Manager. No OPENAI_API_KEY: without one the
 # service embeds with its deterministic embedder, so preprod spends nothing on a provider.
 image:
   repository: {{ required "platformImages.registry is not set" .Values.platformImages.registry }}loopskills
@@ -14,16 +14,31 @@ healthPath: /v1/health
 # The image runs as `node`.
 runAsUser: 1000
 
-# One replica and no autoscaler: the service applies its migrations when it starts, and two
-# pods starting together would race on the schema.
-replicaCount: 1
+# Two of each process, as production: the limits and the queue are counted in the database, and
+# only the migration changes the schema, under a lock.
+replicaCount: 2
 autoscaling:
   enabled: false
+
+serviceAccount:
+  create: true
+  annotations:
+    eks.amazonaws.com/role-arn: {{ printf "arn:aws:iam::%s:role/%s-core-loopskills" .Values.aws.accountId .Values.aws.namePrefix | quote }}
+
+workers:
+  - name: worker
+    command: ["node", "packages/api/dist/server.js", "worker"]
+    port: 8080
+    healthPath: /v1/health
+migrations:
+  command: ["node", "packages/api/dist/server.js", "migrate"]
 
 existingSecret: loopskills
 env:
   PORT: "8080"
   NODE_ENV: production
+  # What a pod runs unless its command names another process.
+  LOOPSKILLS_PROCESS: api
   # Every route but /v1/health and /v1/version asks for a key. Off, the service serves any
   # caller that reaches it.
   LOOPSKILLS_AUTH_REQUIRED: "true"
@@ -32,6 +47,19 @@ env:
   # token in each window.
   LOOPSKILLS_DISTRIBUTION_QUOTA: "120"
   LOOPSKILLS_DISTRIBUTION_WINDOW_MS: "60000"
+  # Requests of one client in each window, over all the replicas. The service limits nobody
+  # unless both numbers are set.
+  LOOPSKILLS_RATE_LIMIT_READ: "600"
+  LOOPSKILLS_RATE_LIMIT_WRITE: "120"
+  LOOPSKILLS_RATE_LIMIT_WINDOW_MS: "60000"
+  # The migration grants each role the tables its process uses.
+  LOOPSKILLS_API_DB_ROLE: loopskills_api
+  LOOPSKILLS_WORKER_DB_ROLE: loopskills_worker
+  # The zips of published skills. Both processes reach the bucket with the role above
+  # (infra-live creates both), and the API signs the address a client downloads each one from.
+  LOOPSKILLS_S3_BUCKET: {{ printf "%s-skill-archives-%s" .Values.aws.namePrefix .Values.aws.accountId | quote }}
+  LOOPSKILLS_S3_REGION: {{ .Values.aws.region | default "us-east-1" | quote }}
+  LOOPSKILLS_S3_PUBLIC_ENDPOINT: {{ required "storagePublicEndpoint is not set" .Values.storagePublicEndpoint | quote }}
 secretEnv:
   # The credential loop-console presents to POST /v1/platform/keys. `loop-runtime-ops seed
   # data-plane-admin-keys` copies this same key into loop-console's Secret.
@@ -42,6 +70,8 @@ externalSecret:
   remoteKey: {{ required "aws.platformSecret is not set" .Values.aws.platformSecret | quote }}
   keys:
     postgres-password: loopskills-db-password
+    api-role-password: loopskills-api-db-password
+    worker-role-password: loopskills-worker-db-password
     platform-admin-key: loopskills-platform-admin-key
   postgresRoleSecret: loopskills-postgres-role
 
@@ -50,9 +80,14 @@ postgres:
   image: mirror.gcr.io/library/postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
   database: loopskills
   user: loopskills
-  uriEnv: LOOPSKILLS_PG_URI
+  # The owner migrates. Each process serves as a role of its own, which row level security
+  # binds to one workspace.
+  uriEnv: LOOPSKILLS_MIGRATE_PG_URI
+  roles:
+    - { name: loopskills_api, uriEnv: LOOPSKILLS_PG_URI, passwordKey: api-role-password, roleSecret: loopskills-api-postgres-role, processes: [app] }
+    - { name: loopskills_worker, uriEnv: LOOPSKILLS_PG_URI, passwordKey: worker-role-password, roleSecret: loopskills-worker-postgres-role, processes: [worker] }
   external:
-    host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local
+    host: loopskills-postgres-rw.loop-runtime-data-plane.svc.cluster.local
     port: 5432
     # The cluster refuses plaintext; this is the CA its certificate is signed by.
-    caSecret: platform-postgres-ca
+    caSecret: loopskills-postgres-ca

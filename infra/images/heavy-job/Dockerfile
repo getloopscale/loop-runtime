@@ -29,6 +29,15 @@
 #
 # It runs as root: heavy-run mounts the job's caches under /root/.cache. Nothing in it is
 # downloaded when a job runs.
+#
+# The build reads the downloads it already checked once from the build context tool-downloads,
+# which CI fills from the Actions cache (fetch-downloads.sh, heavy-job-image.yml and
+# build-publish.yml): a build whose locks did not change asks no release host, and an outage of
+# one cannot fail it (#1883). Every file is checked against its lock again here. Without that
+# context the stage below is empty and everything is downloaded.
+
+FROM scratch AS tool-downloads
+
 FROM mirror.gcr.io/library/golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3
 
 ARG ENVTEST_K8S_VERSION=1.34.1
@@ -52,18 +61,10 @@ RUN echo "patching OS packages for run ${OS_PATCH_RUN}" \
     && rm -rf /var/lib/apt/lists/* \
     && git config --system --add safe.directory /work
 
-COPY infra/tools/tools.lock infra/tools/test-tools.lock infra/tools/install-tools.sh infra/tools/install-envtest.sh /tmp/tools/
-RUN set -eux; \
-    # cosign and oras install the source builds (OCI artifacts), and stay out of the image.
-    grep -P '^(cosign|oras)\t' /tmp/tools/tools.lock > /tmp/tools/oci.lock; \
-    bash /tmp/tools/install-tools.sh /tmp/tools/oci.lock /tmp/tools/oci-bin linux/amd64; \
-    export PATH="/tmp/tools/oci-bin:${PATH}"; \
-    grep -P '^(helm|kubectl|helmfile|jq|yq)\t' /tmp/tools/tools.lock > /tmp/tools/job.lock; \
-    bash /tmp/tools/install-tools.sh /tmp/tools/job.lock /opt/tools linux/amd64; \
-    bash /tmp/tools/install-tools.sh /tmp/tools/test-tools.lock /opt/test-tools linux/amd64; \
-    assets="/opt/envtest/k8s/${ENVTEST_K8S_VERSION}-linux-amd64"; \
-    bash /tmp/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" /tmp/tools/envtest.tar.gz "${assets}"; \
-    test -x "${assets}/kube-apiserver"; test -x "${assets}/etcd"; test -x "${assets}/kubectl"; \
+COPY infra/tools/tools.lock infra/tools/test-tools.lock infra/tools/install-tools.sh infra/tools/install-envtest.sh infra/images/heavy-job/tools.sh /tmp/tools/
+RUN --mount=type=bind,from=tool-downloads,target=/tmp/tool-downloads,rw \
+    set -eux; \
+    INSTALL_TOOLS_DOWNLOADS=/tmp/tool-downloads bash /tmp/tools/tools.sh /tmp/tools / "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}"; \
     rm -rf /tmp/tools; \
     /opt/tools/helm version --short; \
     /opt/tools/kubectl version --client; \

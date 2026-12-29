@@ -1,3 +1,4 @@
+{{- /* installs: none */}}
 {{- if .Values.vaps.noRuntimeImageMutations }}
 # CHG-2026-04-30-INFRA-PARITY / T1.2 / ADR D3.
 # ValidatingAdmissionPolicy: blocks runtime mutations of the `image:` field on

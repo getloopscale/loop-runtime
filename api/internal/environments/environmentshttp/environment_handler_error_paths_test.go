@@ -136,10 +136,10 @@ func TestEnvs_Delete_MissingName(t *testing.T) {
 }
 
 func TestEnvs_Delete_ServiceError(t *testing.T) {
-	mgr := &fakeEnvMgr{removeErr: errors.New("remove failed")}
-	h := NewEnvironmentHandler(mgr)
+	mgr := &fakeEnvMgr{listErr: errors.New("list failed")}
+	h := NewEnvironmentHandler(mgr).WithDeletions(&fakeEnvironmentDeletions{})
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/environments/staging", nil)
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/environments/staging?project=web", nil)
 	req = routestest.WithAuth(req, routestest.DefaultUserContext())
 	req = routestest.WithChiParam(req, "name", "staging")
 	w := httptest.NewRecorder()

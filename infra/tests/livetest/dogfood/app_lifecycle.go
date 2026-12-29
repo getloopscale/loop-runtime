@@ -428,6 +428,20 @@ func (e *Engine) SubmitBuild(ctx context.Context, request map[string]any) (strin
 type Build struct {
 	Status string `json:"status"`
 	Error  string `json:"error"`
+	Apps   []struct {
+		Name  string `json:"name"`
+		Image string `json:"image"`
+	} `json:"apps"`
+}
+
+// AppImage is the image the build names for app, "" when it names none.
+func (b Build) AppImage(app string) string {
+	for _, a := range b.Apps {
+		if a.Name == app {
+			return a.Image
+		}
+	}
+	return ""
 }
 
 // GetBuild reads a build.
@@ -926,6 +940,31 @@ func ProbeDial(ctx context.Context, client *http.Client, appURL, host string, po
 	return answer, nil
 }
 
+// DialTarget is one host:port ProbeDials asks the probe app to open.
+type DialTarget struct {
+	Host   string
+	Port   int
+	UseTLS bool
+}
+
+// ProbeDials asks the probe app to dial every target at once and returns the answers in the
+// order of targets. A dial the network drops takes the app's whole connect timeout, 5 s, so
+// four of them one after another took 20 s of a step and side by side take 5.
+func ProbeDials(ctx context.Context, client *http.Client, appURL string, targets []DialTarget) ([]DialAnswer, error) {
+	answers := make([]DialAnswer, len(targets))
+	errs := make([]error, len(targets))
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			answers[i], errs[i] = ProbeDial(ctx, client, appURL, target.Host, target.Port, target.UseTLS)
+		}()
+	}
+	wg.Wait()
+	return answers, errors.Join(errs...)
+}
+
 // SplitHostPort reads a host:port value, such as DatabaseEntryEnv's.
 func SplitHostPort(value string) (string, int, error) {
 	host, rawPort, err := net.SplitHostPort(value)
@@ -1120,6 +1159,163 @@ func (p PodState) EvictedForDisk() bool {
 	return p.Phase == "Failed" && p.Reason == "Evicted" &&
 		(strings.Contains(p.Message, "exceeds the limit") || strings.Contains(p.Message, "ephemeral-storage") ||
 			strings.Contains(p.Message, "ephemeral local storage"))
+}
+
+// CanaryPausePercentEnv names the share of the plans' canary pauses the platform under test
+// renders (the API's LOOP_RUNTIME_CANARY_PAUSE_PERCENT): 100 on preprod, less on staging.
+const CanaryPausePercentEnv = "LOOP_RUNTIME_DOGFOOD_CANARY_PAUSE_PERCENT"
+
+// planCanaryPauses are the pauses the plans' canary steps declare at 100%
+// (api/internal/manifests canaryStepsForPlan).
+var planCanaryPauses = []time.Duration{30 * time.Second, 60 * time.Second}
+
+// CanaryStep is one step of a Rollout's canary strategy.
+type CanaryStep struct {
+	Weight   *int
+	Pause    time.Duration
+	IsPause  bool
+	Analysis bool
+}
+
+// RolloutCanarySteps reads the canary steps of a Rollout on a cell.
+func RolloutCanarySteps(ctx context.Context, kubectl Kubectl, cell, namespace, name string) ([]CanaryStep, error) {
+	out, err := kubectl(ctx, "--context", cell, "-n", namespace, "get", "rollouts.argoproj.io", name, "-o", "jsonpath={.spec.strategy.canary.steps}")
+	if err != nil {
+		return nil, err
+	}
+	return ParseCanarySteps([]byte(out))
+}
+
+// ParseCanarySteps reads the JSON of a Rollout's spec.strategy.canary.steps.
+func ParseCanarySteps(raw []byte) ([]CanaryStep, error) {
+	var steps []struct {
+		SetWeight *int `json:"setWeight"`
+		Pause     *struct {
+			Duration string `json:"duration"`
+		} `json:"pause"`
+		Analysis json.RawMessage `json:"analysis"`
+	}
+	if err := json.Unmarshal(raw, &steps); err != nil {
+		return nil, fmt.Errorf("the canary steps are not JSON: %w", err)
+	}
+	parsed := make([]CanaryStep, len(steps))
+	for i, s := range steps {
+		parsed[i] = CanaryStep{Weight: s.SetWeight, Analysis: len(s.Analysis) > 0}
+		if s.Pause != nil {
+			d, err := time.ParseDuration(s.Pause.Duration)
+			if err != nil {
+				return nil, fmt.Errorf("canary step %d pauses %q, not a duration: %w", i+1, s.Pause.Duration, err)
+			}
+			parsed[i].Pause, parsed[i].IsPause = d, true
+		}
+	}
+	return parsed, nil
+}
+
+var rolloutStepCompleted = regexp.MustCompile(`^Rollout step (\d+)/(\d+) completed`)
+
+// RolloutStepCompletions reads when Argo Rollouts recorded each step of a Rollout's canary
+// as completed, from the RolloutStepCompleted events, by step number from 1. Events before
+// since, such as those of an earlier round's Rollout of the same name, are left out.
+func RolloutStepCompletions(ctx context.Context, kubectl Kubectl, cell, namespace, name string, since time.Time) (map[int]time.Time, error) {
+	out, err := kubectl(ctx, "--context", cell, "-n", namespace, "get", "events",
+		"--field-selector", "involvedObject.kind=Rollout,involvedObject.name="+name+",reason=RolloutStepCompleted", "-o", "json")
+	if err != nil {
+		return nil, err
+	}
+	return ParseStepCompletions([]byte(out), since)
+}
+
+// ParseStepCompletions reads the RolloutStepCompleted events of a kubectl get events -o json.
+// An event Kubernetes folded several of into one carries the time of the latest; events
+// before since are left out.
+func ParseStepCompletions(raw []byte, since time.Time) (map[int]time.Time, error) {
+	var list struct {
+		Items []struct {
+			Message       string    `json:"message"`
+			LastTimestamp time.Time `json:"lastTimestamp"`
+			EventTime     time.Time `json:"eventTime"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, fmt.Errorf("the events are not JSON: %w", err)
+	}
+	completions := map[int]time.Time{}
+	for _, item := range list.Items {
+		m := rolloutStepCompleted.FindStringSubmatch(item.Message)
+		if m == nil {
+			continue
+		}
+		step, _ := strconv.Atoi(m[1])
+		at := item.LastTimestamp
+		if at.IsZero() {
+			at = item.EventTime
+		}
+		if at.Before(since) {
+			continue
+		}
+		if at.After(completions[step]) {
+			completions[step] = at
+		}
+	}
+	return completions, nil
+}
+
+// CheckCanaryPauses checks a canary paused as the platform renders it at percent of the
+// plans' pauses: each declared pause is a plan pause scaled to percent, and the time from the
+// step before a pause to the pause's own completion is that pause, give or take the
+// controller's reconcile. Every step must have completed.
+func CheckCanaryPauses(steps []CanaryStep, completions map[int]time.Time, percent int) error {
+	allowed := map[time.Duration]bool{}
+	for _, d := range planCanaryPauses {
+		seconds := max((int(d.Seconds())*percent+99)/100, 1)
+		allowed[time.Duration(seconds)*time.Second] = true
+	}
+	var problems []string
+	pauses := 0
+	for i, step := range steps {
+		n := i + 1
+		if _, ok := completions[n]; !ok {
+			problems = append(problems, fmt.Sprintf("step %d/%d has not completed", n, len(steps)))
+			continue
+		}
+		if !step.IsPause {
+			continue
+		}
+		pauses++
+		if !allowed[step.Pause] {
+			problems = append(problems, fmt.Sprintf("step %d pauses %s, not a plan pause at %d%% (%v)", n, step.Pause, percent, keys(allowed)))
+		}
+		if n == 1 {
+			continue
+		}
+		before, ok := completions[n-1]
+		if !ok {
+			continue
+		}
+		took := completions[n].Sub(before)
+		// Events carry whole seconds; the controller resumes a pause on its own requeue.
+		low, high := step.Pause-time.Second, step.Pause+10*time.Second+step.Pause/4
+		if took < low || took > high {
+			problems = append(problems, fmt.Sprintf("step %d declares a %s pause and took %s after step %d, outside %s to %s", n, step.Pause, took, n-1, low, high))
+		}
+	}
+	if pauses == 0 {
+		problems = append(problems, "the canary has no pause step")
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+func keys(set map[time.Duration]bool) []time.Duration {
+	out := make([]time.Duration, 0, len(set))
+	for d := range set {
+		out = append(out, d)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
 }
 
 // The cells' rate limit (infra/helm/traefik/middlewares.yaml): each Traefik pod admits a

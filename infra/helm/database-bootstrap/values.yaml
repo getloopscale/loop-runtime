@@ -28,3 +28,9 @@ resources:
   limits:
     cpu: 200m
     memory: 128Mi
+
+# The ConfigMap (key ca.crt) with the authority of the server's certificate, mounted at
+# /etc/postgres-ca in both containers, for an owner DSN with sslmode=verify-full and
+# sslrootcert=/etc/postgres-ca/ca.crt. Empty: nothing is mounted.
+postgresCA:
+  configMap: ""

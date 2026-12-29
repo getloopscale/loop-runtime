@@ -58,6 +58,10 @@ func (g *gitOpsDelivery) AwaitRollback(context.Context, deploycontracts.Rollback
 	return errors.New("gitOpsDelivery: no rollback in these tests")
 }
 
+func (g *gitOpsDelivery) RefuseRollback(context.Context, string, string, string) error {
+	return nil
+}
+
 func (g *gitOpsDelivery) RollbackConverged(context.Context, deploycontracts.RollbackDeliveryRequest) (bool, error) {
 	return false, errors.New("gitOpsDelivery: no rollback in these tests")
 }
@@ -521,6 +525,9 @@ func TestRollbackOfARegisteredEnvironmentIsRefusedAndNeverTakesGitOps(t *testing
 		f.registered(t, build)
 		req := deploycontracts.RollbackDeliveryRequest{TenantID: doutTenant, ProjectID: build.ProjectID, Environment: build.Environment}
 
+		if err := f.router.RefuseRollback(asTenant(doutTenant), req.TenantID, req.ProjectID, req.Environment); !errors.Is(err, ports.ErrDeliveryOperationNotSupported) {
+			t.Fatalf("refuse rollback = %v, want ErrDeliveryOperationNotSupported", err)
+		}
 		if err := f.router.Rollback(asTenant(doutTenant), req); !errors.Is(err, ports.ErrDeliveryOperationNotSupported) {
 			t.Fatalf("rollback = %v, want ErrDeliveryOperationNotSupported", err)
 		}

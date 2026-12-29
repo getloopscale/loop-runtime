@@ -69,7 +69,7 @@ func secretSource(t *testing.T, c coreV1.Container, name string) coreV1.EnvFromS
 func TestAPIBootstrapInstall_PullsTheCISentinelFromTheRegistry(t *testing.T) {
 	t.Parallel()
 	_, c := apiContainer(t, renderBootstrap(t, nil))
-	require.Equal(t, "registry.digitalocean.com/loop-runtime-system/loop-runtime-api:SET-BY-CI", c.Image,
+	require.Equal(t, "registry.digitalocean.com/loop-runtime-system/loopruntime-api:SET-BY-CI", c.Image,
 		"a forgotten tag override must fail with ImagePullBackOff naming SET-BY-CI (issue #232)")
 }
 
@@ -83,7 +83,8 @@ func TestAPIBootstrapInstall_RequiresTheDatabaseCredentialsSecret(t *testing.T) 
 	ref := envVar(t, c, "DATABASE_URL").ValueFrom.SecretKeyRef
 	require.NotNil(t, ref, "DATABASE_URL must come from a Secret key")
 	require.Equal(t, "loop-runtime-db-credentials", ref.Name)
-	require.Equal(t, "uri", ref.Key, "the credentials Secret stores the URL under `uri` (B35)")
+	require.Equal(t, "api-uri", ref.Key,
+		"the request pool connects as the non-owner loop_runtime_api role, stored under `api-uri`; `uri` is the owner's (#396)")
 }
 
 func TestAPIBootstrapInstall_TakesTheAppRoleSecretIDOnlyFromAnOptionalSecret(t *testing.T) {
@@ -165,6 +166,7 @@ func TestAPIBootstrapInstall_RoutesTheAPIHostThroughTheEdgeLimitsWithACertificat
 	var route struct {
 		Spec struct {
 			Routes []struct {
+				Match       string `json:"match"`
 				Middlewares []struct {
 					Name      string `json:"name"`
 					Namespace string `json:"namespace"`
@@ -176,12 +178,20 @@ func TestAPIBootstrapInstall_RoutesTheAPIHostThroughTheEdgeLimitsWithACertificat
 		} `json:"spec"`
 	}
 	require.NoError(t, yaml.Unmarshal([]byte(routes[0]), &route))
-	require.Len(t, route.Spec.Routes, 1)
-	var names []string
-	for _, m := range route.Spec.Routes[0].Middlewares {
-		names = append(names, m.Namespace+"/"+m.Name)
+	// The stream route comes first and leaves out body-limit: Traefik's buffering would hold
+	// an open Server-Sent Events response until it ends (loop-runtime-common's ingressRoute).
+	require.Len(t, route.Spec.Routes, 2, "a route for the streams, then one for everything else")
+	middlewares := func(i int) []string {
+		var names []string
+		for _, m := range route.Spec.Routes[i].Middlewares {
+			names = append(names, m.Namespace+"/"+m.Name)
+		}
+		return names
 	}
-	require.ElementsMatch(t, []string{"traefik/rate-limit", "traefik/body-limit"}, names,
+	require.Contains(t, route.Spec.Routes[0].Match, "PathRegexp(`/(stream|timeline)$`)")
+	require.ElementsMatch(t, []string{"traefik/rate-limit"}, middlewares(0),
+		"a stream is rate limited and never buffered")
+	require.ElementsMatch(t, []string{"traefik/rate-limit", "traefik/body-limit"}, middlewares(1),
 		"the edge is the single instance of the rate limit and the body bound (SD-04.6, SD-14.1)")
 	require.NotEmpty(t, route.Spec.TLS.SecretName, "TLS terminates at Traefik with the cert-manager certificate")
 	certs := chartrender.SplitYAMLByKind(out, "Certificate")

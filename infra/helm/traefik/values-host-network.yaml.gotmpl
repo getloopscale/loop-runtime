@@ -1,0 +1,96 @@
+# Traefik on the host's network, for an environment with one node and no load balancer
+# (traefik.hostNetwork, prod-host). The host's firewall opens 443 alone, to Cloudflare's
+# ranges and the probe (infra/prod-host/prod-host.sh firewall); Traefik listens on 443 on
+# every address and on the loopback for everything else, so no other port of the host
+# serves the network even with the firewall off.
+hostNetwork: true
+deployment:
+  replicas: 1
+  # The pod resolves cluster names, not the host's resolver's.
+  dnsPolicy: ClusterFirstWithHostNet
+# One pod holds the host's ports, so a rollout replaces it in place: a second pod could not
+# bind them.
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 1
+    maxSurge: 0
+podDisruptionBudget:
+  enabled: false
+# Nothing reaches Traefik through a Service: Cloudflare connects to the host's address.
+service:
+  enabled: false
+# Binding 443 takes CAP_NET_BIND_SERVICE, which a process gets only as root: Kubernetes
+# grants no ambient capability, and the image's binary carries no file capability. The
+# process keeps that one capability, a read-only root, and no privilege escalation.
+podSecurityContext:
+  runAsNonRoot: false
+  runAsUser: 0
+  runAsGroup: 0
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  runAsNonRoot: false
+  runAsUser: 0
+  runAsGroup: 0
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+    add:
+      - NET_BIND_SERVICE
+ports:
+  websecure:
+    port: 443
+    forwardedHeaders:
+      # Cloudflare's ranges: Traefik keeps the X-Forwarded-For they write, and the rate
+      # limit keys on the client it names (render-middlewares.sh).
+      trustedIPs: {{ .Values | get "traefik.forwardedHeadersTrustedIPs" list | toJson }}
+  # Moved off the defaults (8000, 9000, 9100), which other software on a shared host binds,
+  # and onto the loopback: the kubelet probes the traefik port from the host's network.
+  web:
+    port: 18000
+    hostIP: 127.0.0.1
+  traefik:
+    port: 19000
+    hostIP: 127.0.0.1
+  metrics:
+    port: 19100
+    hostIP: 127.0.0.1
+
+# Cloudflare is the only client: every TLS connection to 443 presents Cloudflare's
+# origin-pull certificate (Authenticated Origin Pulls), or the handshake fails before any
+# route runs. The CA is public and versioned, with its checksum
+# (infra/prod-host/cloudflare-origin-pull-ca.pem). A TLSOption named default applies to
+# every router that names no other; sniStrict refuses a client that names no host it serves.
+tlsOptions:
+  default:
+    minVersion: VersionTLS12
+    sniStrict: true
+    clientAuth:
+      secretNames:
+        - cloudflare-origin-pull-ca
+      clientAuthType: RequireAndVerifyClientCert
+# The certificate every route serves: Cloudflare Origin CA's, for the app and auth hosts,
+# which Cloudflare checks in Full (strict). prod-host.sh secrets writes the Secret from the
+# host's files; nothing issues certificates for the public hosts here.
+tlsStore:
+  default:
+    # Under sniStrict the defaultCertificate answers no SNI: Traefik serves only a store
+    # certificate whose names match. origin-tls is listed here too, so it answers app. and
+    # auth. on every route, and any other name is still refused.
+    certificates:
+      - secretName: origin-tls
+    defaultCertificate:
+      secretName: origin-tls
+extraObjects:
+  - apiVersion: v1
+    kind: Secret
+    metadata:
+      name: cloudflare-origin-pull-ca
+      namespace: traefik
+    type: Opaque
+    stringData:
+      ca.crt: {{ readFile "../../prod-host/cloudflare-origin-pull-ca.pem" | quote }}

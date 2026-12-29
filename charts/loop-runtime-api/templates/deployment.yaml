@@ -147,8 +147,18 @@ spec:
               mountPath: /etc/loop-runtime/cell-gateway
               readOnly: true
             {{- end }}
+            {{- with .Values.postgresCA.configMap }}
+            - name: postgres-ca
+              mountPath: /etc/postgres-ca
+              readOnly: true
+            {{- end }}
       volumes:
         {{- include "loop-runtime-common.tmpVolume" . | nindent 8 }}
+        {{- with .Values.postgresCA.configMap }}
+        - name: postgres-ca
+          configMap:
+            name: {{ . }}
+        {{- end }}
         {{- with .Values.kubeconfig.clusterSecret.name }}
         - name: cluster-kubeconfigs
           secret:

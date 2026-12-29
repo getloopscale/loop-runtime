@@ -1,0 +1,15 @@
+name: external-secrets
+url: https://github.com/external-secrets/external-secrets
+version: v0.18.2
+commit: bc215e807d75e1fabc55b389456cd1f02bc9a5fe
+license: Apache-2.0
+license_file: LICENSE
+notice: none (the source repository ships no NOTICE file)
+copyright: Copyright The External Secrets Authors
+
+copied:
+  external-secrets.io_externalsecrets.yaml
+    from https://raw.githubusercontent.com/external-secrets/external-secrets/v0.18.2/config/crds/bases/external-secrets.io_externalsecrets.yaml
+
+modifications: a two-line header naming the source and the license; the CRD below it is
+unmodified. Test data: the envtest of the cell delivery contract loads it, and no image ships it.

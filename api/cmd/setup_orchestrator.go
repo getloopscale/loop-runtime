@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/release/rollbackhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/status/statusadapter"
 	"github.com/getloopscale/loop-runtime/api/internal/status/statushttp"
+	"github.com/getloopscale/loop-runtime/api/internal/tenantregistry"
 
 	"github.com/getloopscale/loop-runtime/api/internal/builds"
 
@@ -137,6 +139,8 @@ type OrchestratorDeps struct {
 	ProjectDeleter      projects.Deleter
 	ProjectDeletions    projects.DeletionScheduler
 	TenantRepositories  registrycleanup.Repositories
+	// BuildRegistry gives the SBOM reconciler a pull credential of each tenant.
+	BuildRegistry       builds.BuildRegistry
 	ArgoCallbackHandler *argocdhttp.ArgoCallbackHandler
 	// ReleaseStatuses reads the deploy outcome of builds; nil when the release
 	// store cannot answer it.
@@ -214,6 +218,7 @@ func setupOrchestrator(
 	projectEnvironments projects.ProjectDeleteEnvironments,
 	projectRepositories projects.ProjectDeleteRepositories,
 	tenantRepositories registrycleanup.Repositories,
+	tenantRegistry *tenantregistry.AWS,
 ) *OrchestratorDeps {
 	// The orchestrator builds its OWN project store for the deploy-time
 	// EnsureProject path (`loopscale deploy <new-name>`). It is wired through the same
@@ -273,17 +278,17 @@ func setupOrchestrator(
 		GitOps: gitOpsDelivery,
 	}
 
-	var imageRegistry builds.ImageRegistry
-	if cfg.TenantRegistryECR {
-		// The lifecycle policy of the tenant repositories expires old images; a reused
-		// digest the registry no longer holds is built again (#73).
-		registry, err := imagecheck.NewECRFromEnvironment(context.Background())
-		if err != nil {
-			// Building without the check would reuse expired digests again: refuse to start.
-			logger.Error("the tenant registry check cannot start", "error", err)
-			os.Exit(1)
-		}
-		imageRegistry = &imagecheck.PresentImages{Registry: registry, RegistryURL: cfg.RegistryURL}
+	imageRegistry, err := imageRegistryCheck(cfg, tenantRegistry)
+	if err != nil {
+		// Building without the check would reuse expired digests again: refuse to start.
+		logger.Error("the tenant registry check cannot start", "error", err)
+		os.Exit(1)
+	}
+	// Every build ensures its repositories and gets a push credential of its own tenant.
+	buildRegistry, err := newBuildRegistry(cfg, tenantRegistry)
+	if err != nil {
+		logger.Error("the build registry cannot start", "error", err)
+		os.Exit(1)
 	}
 	// Project deletions run in the deletion worker (#1011); the orchestrator refuses a deploy
 	// to a project or environment being deleted.
@@ -291,6 +296,7 @@ func setupOrchestrator(
 	orch := builds.NewBuildOrchestrator(orchestratorDeps(cfg, builds.BuildOrchestratorDeps{
 		// A build resolves its source reference to the archive it downloads.
 		Sources:         stores.SourceArchives,
+		BuildRegistry:   buildRegistry,
 		Deletions:       projectDeletionStore,
 		BuildStore:      stores.BuildStore,
 		ReleaseStore:    stores.ReleaseStore,
@@ -324,8 +330,10 @@ func setupOrchestrator(
 	}))
 
 	buildOrchestrator := &buildsadapter.BuildOrchestratorAdapter{
-		Orch:       orch,
-		BuildStore: stores.BuildStore,
+		Orch:        orch,
+		BuildStore:  stores.BuildStore,
+		AppImages:   store.NewAppAttestationStoreSqlc(dbAdapter),
+		RegistryURL: cfg.RegistryURL,
 	}
 
 	// Build logs via Loki — uses a dedicated HTTP client with longer timeout.
@@ -385,6 +393,7 @@ func setupOrchestrator(
 				PrometheusAddress:     cfg.PrometheusAddress,
 				ProgressiveDelivery:   cfg.ProgressiveDelivery,
 				LeanResources:         cfg.LeanResources,
+				CanaryPausePercent:    cfg.CanaryPausePercent,
 			},
 		}
 		// A rollback renders the older release for the environment as it is
@@ -557,7 +566,7 @@ func setupOrchestrator(
 	// during deletion (DF-2.1).
 	var projectRegistry projects.ProjectDeleteRegistry
 	if tenantRepositories != nil {
-		projectRegistry = registrycleanup.ProjectRegistry{Lister: projectDeletionStore, Repositories: tenantRepositories}
+		projectRegistry = registrycleanup.ProjectRegistry{Repositories: tenantRepositories}
 	}
 	projectDeleter := projects.NewProjectDeleter(projects.ProjectDeleterDeps{
 		BuildStore:        stores.BuildStore,
@@ -618,6 +627,7 @@ func setupOrchestrator(
 		ProjectDeleter:      projectDeleter,
 		ProjectDeletions:    projects.DeletionScheduler{Store: projectDeletionStore, Targets: stores.EnvTargetStore},
 		TenantRepositories:  tenantRepositories,
+		BuildRegistry:       buildRegistry,
 		ArgoCallbackHandler: argoCallbackHandler,
 	}
 }
@@ -645,4 +655,18 @@ func orchestratorDeps(cfg config.Config, parts builds.BuildOrchestratorDeps) bui
 	// The deploy checks the ScaledObject name of the apps the release renders one for (#1214).
 	parts.ProgressiveDelivery = cfg.ProgressiveDelivery
 	return parts
+}
+
+// imageRegistryCheck is the check of reusable signed images. With an ECR tenant registry the
+// lifecycle policy of the tenant repositories expires old images, so a reused digest is
+// checked against the registry, through the tenant's session, and built again when the
+// registry no longer holds it (#73).
+func imageRegistryCheck(cfg config.Config, tenantRegistry *tenantregistry.AWS) (builds.ImageRegistry, error) {
+	if !cfg.TenantRegistryECR {
+		return nil, nil
+	}
+	if tenantRegistry == nil {
+		return nil, errors.New("signed image check: the tenant registry is ECR and its clients are nil")
+	}
+	return &imagecheck.PresentImages{RegistryFor: tenantRegistry.ImageCheck, RegistryURL: cfg.RegistryURL}, nil
 }

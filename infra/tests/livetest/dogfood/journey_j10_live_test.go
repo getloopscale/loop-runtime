@@ -11,6 +11,7 @@ package dogfood
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -76,6 +77,31 @@ var _ = Describe("J-10 Environments", Label("live", "dogfood", "j10"), func() {
 			// Every project is born with the two permanent environments.
 			Expect(ofTarget).To(ContainElements("production", "preview"),
 				"project %s lists environments %v", target.Name, ofTarget)
+		})
+	})
+
+	Context("Scenario C — a reserved name is refused for being reserved (#1867)", func() {
+		It("names the reserved name alone, not a format rule the name meets", func() {
+			target, err := NewEngine(env, jwt).EnsureProject(ctx, ProbeProject)
+			Expect(err).ToNot(HaveOccurred())
+
+			status, body, err := CurlJSON(ctx, env, "POST", env.CloudBaseURL+"/engine/api/v1/environments", jwt,
+				[]byte(fmt.Sprintf(`{"name":"production","project":%q}`, target.Name)))
+			Expect(err).ToNot(HaveOccurred())
+			Expect(status).To(Equal(400), "POST production in %s answered %v", target.Name, body)
+			Expect(body["code"]).To(Equal("INVALID_NAME"), "the refusal: %v", body)
+			Expect(body["message"]).To(Equal(`environment name "production" is reserved and cannot be used`), "the refusal: %v", body)
+		})
+	})
+
+	Context("Scenario D — the project metrics route answers after its project lookup (#1833)", func() {
+		It("reads a signal of the probe project", func() {
+			engine := NewEngine(env, jwt)
+			target, err := engine.EnsureProject(ctx, ProbeProject)
+			Expect(err).ToNot(HaveOccurred())
+			series, err := engine.Metric(ctx, target.Name, "uptime_24h", "7d")
+			Expect(err).ToNot(HaveOccurred(), "GET the metrics of %s", target.Name)
+			Expect(series.Status).ToNot(BeEmpty(), "the metrics of %s carry no status: %+v", target.Name, series)
 		})
 	})
 })

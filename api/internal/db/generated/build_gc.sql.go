@@ -14,7 +14,7 @@ import (
 const deleteOldWebhookDeliveries = `-- name: DeleteOldWebhookDeliveries :execrows
 
 DELETE FROM github_webhook_deliveries
-WHERE received_at < $1
+WHERE state IN ('completed', 'superseded') AND completed_at < $1
 `
 
 // queries/build_gc.sql — sqlc query definitions for the garbage-
@@ -35,8 +35,10 @@ WHERE received_at < $1
 // is admin-scoped: it tracks the (delivery_id, event_type,
 // received_at) tuple per GitHub PRIMARY KEY delivery_id, used to
 // dedupe replay events at the API webhook handler).
-func (q *Queries) DeleteOldWebhookDeliveries(ctx context.Context, db DBTX, receivedAt pgtype.Timestamptz) (int64, error) {
-	result, err := db.Exec(ctx, deleteOldWebhookDeliveries, receivedAt)
+// Only completed and superseded deliveries age out (#879): a pending one is still to be
+// processed, and a dead one stays until someone looks at it.
+func (q *Queries) DeleteOldWebhookDeliveries(ctx context.Context, db DBTX, completedAt pgtype.Timestamptz) (int64, error) {
+	result, err := db.Exec(ctx, deleteOldWebhookDeliveries, completedAt)
 	if err != nil {
 		return 0, err
 	}

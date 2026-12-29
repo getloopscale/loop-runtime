@@ -30,9 +30,9 @@
 #      by side.
 #   6. Runs the screen pass (infra/staging/screens): every console screen opened in a
 #      browser with the session of SCREENS_IDENTITY (signed out for the sign-in screens),
-#      and the main action pillars.json declares for it run there. It starts as soon as every
-#      journey group of SCREENS_IDENTITY ended, while the other groups still run, or
-#      after the journeys when none reports its end. It reports its own status,
+#      and the main action pillars.json declares for it run there. SCREENS_IDENTITY is an
+#      identity with a team of its own that no journey group acts as, so the pass starts with
+#      the journeys and runs beside them. It reports its own status,
 #      <environment>/screens, and never changes <environment>/validate (#414).
 #   7. Posts the validate status, success or failure. Any exit before that, an error in a step
 #      included, posts failure: a run never leaves the status pending.
@@ -193,8 +193,8 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     existing one with a new password), connects to the public host it hands out with
 #     sslmode=verify-full and sees the session encrypted; a client without TLS, the
 #     customer's role on tenant_template and a rotated-away password are refused. The
-#     session reads temp_file_limit 1GB, cannot lift it, and loses a transaction it leaves
-#     idle for 70 seconds (#680). Then,
+#     session reads temp_file_limit 1GB, cannot lift it, and has a transaction it leaves idle
+#     ended by PgBouncer after 60 seconds, within 70 (#680). Then,
 #     through the console, it lists only TEST-NET-1 as allowed sources and blocks public
 #     connections, and the database proxy refuses each with 28000 before the pooler sees
 #     the client; a host that names another database is refused too
@@ -223,6 +223,25 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     signature are gone, and the first release's image is whole. Deletes the project,
 #     asks for the team's deletion and deletes the account's identity. About 12 minutes,
 #     most of it the large build.
+#   build-cache-reuse: deploys the env-probe app to its own project twice, from two sources
+#     that differ only in a file the bundle's .dockerignore leaves out of the build context.
+#     The first build exports its cache to the buildcache tag of the app's repository; the
+#     second is not reused (its source is new), imports that cache, and answers every step of
+#     the build stage after FROM from it (WORKDIR, COPY . . and the install, each named at its
+#     position) in BuildKit's last attempt, read from BuildKit's progress through the API's admin
+#     log route (#1251). The first build's SBOM is pending as soon as its release is written,
+#     so the build did not wait for it, and after the second build it is ready and downloads
+#     as a CycloneDX document with as many components as the API reports (#1904). Deletes the
+#     project. About two builds.
+#   tenant-registry-isolation: asks core for a token of the API's service account, assumes the
+#     API's AWS role with it and from there the tenant-registry role for two tenants of its
+#     own, A and B. Each creates its repository with the API's request and A pushes an image
+#     to its own through the registry; then A creating or tagging a repository of B, deleting
+#     B's repository and pushing to it are each refused (AccessDenied, and the registry's 403
+#     DENIED for the push), and B's repository is whole and empty. B pushes and pulls its own
+#     image, and A reading it is refused (403 DENIED on the pull, AccessDenied on BatchGetImage
+#     and DescribeImages). Each tenant deletes its own
+#     repository at the end (#1251). A few seconds; it builds nothing.
 #   every-cell: lists the cells of the ClusterCredentials on core, every cell of
 #     CELL_CONTEXTS among them, and on each cell at the same time signs up a new account,
 #     pins its team to the cell through POST /api/v1/admin/tenants/pin on the API's service,
@@ -302,6 +321,12 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     plan with 402; j21 reads every source of the readiness score; j06, j08 and j25 read
 #     the overview, the detail and the live URL. The OAuth claim that binds the
 #     installation in the product is not among them (bind_fixture_installation).
+#   webhook-inbox: on `sample` too, pushes a commit to main and sees GitHub's delivery
+#     of it built and live over the commit live before; then sends a push delivery of
+#     that older commit, signed with the App's webhook secret ($GITHUB_APP_FILE), and
+#     sees the API's webhook worker skip it because the branch moved on, with no build
+#     and the newer release still live; the same delivery sent again is answered as a
+#     duplicate and starts no deploy (#879). One deploy and about two minutes of watching.
 # In no environment's run, because none has what they need:
 #   j26 storage: reaches /v1/storage with an API key the console screens never use, and
 #     nothing mints a storage key for it; the workspace journey covers the Workspace
@@ -310,7 +335,7 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     no deployed environment has (memory-edge and lens-judge reach memory and lens with a key
 #     minted on the console)
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || image-size-cap || every-cell || alert-signals || admission-limits || policy-probes || networkpolicy-guard || api-rbac || openbao-provisioning || plan-limits || early-access-waves || cell-identity || cell-barrier || cell-operator-deploy}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || webhook-inbox || gitops-pair || probe-failure || image-size-cap || build-cache-reuse || tenant-registry-isolation || every-cell || alert-signals || admission-limits || policy-probes || networkpolicy-guard || api-rbac || openbao-provisioning || plan-limits || early-access-waves || cell-identity || cell-barrier || cell-operator-deploy}"
 # JOURNEYS split into groups that run side by side (infra/staging/journey-groups.sh), one
 # per line as "<identity>: <label filter>"; the journeys of a group run one after another,
 # as the whole suite used to. One after another the journeys took 23 minutes, most of it
@@ -328,24 +353,32 @@ JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || 
 #   - app-lifecycle deletes its project at the end, and j10, j11 and j14 use that project;
 #   - db-entry and db-restore change the validation team's one database;
 #   - team-roles adds the member identity to the validation team.
+# probe-failure and image-size-cap each deploy for about 8 minutes, so each has a group of its
+# own; image-size-cap signs up an account of its own and never acts as the probe identity.
 # Spec times of a serial run on 31c8f3d (2026-12-11): 345 s for app-lifecycle, 290 s for the
 # sample journeys, 270 s for webhooks, 255 s for the CLI, 50 s for mcp-platform and 180 s for
 # the rest. Side by side, the first deploy of each team took 3 to 4 minutes instead of 40
 # seconds, so each deploying journey has a group of its own.
 #
-# At most JOURNEY_GROUPS_MAX_PARALLEL groups run at a time. Where the environment records how
-# long each group takes (JOURNEY_DURATIONS), they start longest first by it and the round has a
-# deadline of its own (plan_round below); elsewhere they start in this order.
-export JOURNEY_GROUPS_MAX_PARALLEL
+# At most JOURNEY_GROUPS_MAX_PARALLEL groups run at a time, all of them when it is empty, and
+# where the environment names a JOURNEY_GROUPS_PRESSURE_DIR the next group waits for the host's
+# pressure to fall under the ceilings it sets (journey-groups.sh). Where the environment records
+# how long each group takes (JOURNEY_DURATIONS), they start longest first by it and the round has
+# a deadline of its own, counted on JOURNEY_PLAN_PLACES groups at a time (plan_round below);
+# elsewhere they start in this order.
+export JOURNEY_GROUPS_MAX_PARALLEL JOURNEY_GROUPS_PRESSURE_DIR JOURNEY_GROUPS_MAX_CPU_PRESSURE \
+  JOURNEY_GROUPS_MAX_MEMORY_PRESSURE JOURNEY_GROUPS_START_GAP
 JOURNEY_GROUPS=(
-"sample: j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25"
+"sample: j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || webhook-inbox"
 "pair: gitops-pair"
 "validate: app-lifecycle || j10 || j11 || j14"
-"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || console-admin || alert-signals || admission-limits || policy-probes || networkpolicy-guard || api-rbac || openbao-provisioning || plan-limits || early-access-waves"
+"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || console-admin || alert-signals || admission-limits || policy-probes || networkpolicy-guard || api-rbac || openbao-provisioning || plan-limits || early-access-waves || tenant-registry-isolation"
 "webhooks: webhooks"
 "cli: cli"
 "mcp: mcp-platform"
-"probe: probe-failure || image-size-cap"
+"probe: probe-failure"
+"probe: image-size-cap"
+"probe: build-cache-reuse"
 "cells: every-cell"
 "cells: cell-identity || cell-barrier"
 "cells: cell-operator-deploy"
@@ -380,18 +413,31 @@ if [[ -n "$ONLY_JOURNEY" ]]; then
   JOURNEY_GROUPS=("validate: $ONLY_JOURNEY")
   TOKEN_CMD=true PLAN_CMD=true BIND_CMD=true CLEAR_CMD=true SCREENS_CMD=""
 fi
-# The identity the screen pass opens the console as: the validation identity, whose team
-# the Team screen searches and whose project app-lifecycle leaves its deploy history in.
-SCREENS_IDENTITY=validate
-# The groups of that identity change state the screens read or change too (app-lifecycle's
-# deploy history, team-roles' member), so the pass starts once every one of them ended:
-# group_ended touches SCREENS_READY_FILE when the last of them reports its end.
-export SCREENS_READY_FILE="$STATE_DIR/validate/screens-ready"
-SCREENS_GROUPS=0
+# A round of the screen pass alone (VALIDATE_SCREENS_ONLY=yes), to try a change to the pass by
+# hand: no journey group runs, no deadline is planned for them, and the round neither picks
+# groups by impact nor counts as a green or a full round.
+SCREENS_ONLY="${VALIDATE_SCREENS_ONLY:-}"
+[[ -z "$SCREENS_ONLY" || "$SCREENS_ONLY" == yes ]] || { echo "VALIDATE_SCREENS_ONLY is yes or empty, not $SCREENS_ONLY" >&2; exit 2; }
+if [[ -n "$SCREENS_ONLY" ]]; then
+  [[ -z "$ONLY_JOURNEY" && -z "${VALIDATE_JOURNEYS:-}" ]] || { echo "VALIDATE_SCREENS_ONLY runs no journey, so it takes no VALIDATE_JOURNEYS" >&2; exit 2; }
+  JOURNEY_GROUPS=()
+fi
+# declared_round: the round runs the groups this file declares, picked by the environment's
+# rules, so it plans their deadline and records what it validated.
+declared_round() { [[ -z "${VALIDATE_JOURNEYS:-}" && -z "$ONLY_JOURNEY" && -z "$SCREENS_ONLY" ]]; }
+# The identity the screen pass opens the console as, $IDENTITY-screens@getloopscale.com, with a
+# team of its own on $PLAN like every identity of the round (seed_token, set_plan). It used to
+# be the validation identity, and then the pass had to wait for every group of that identity:
+# db-entry and db-restore change the team's one database, which the Databases screens create
+# and delete, and team-roles adds the member identity the Members screen adds and removes. The
+# pass makes everything else it reads (its project, global-setup.mjs; each screen's objects,
+# pillars.json). On a team of its own it waits for no group, and its calls count against an
+# identity no journey shares. No journey group may act as it (a unit test).
+SCREENS_IDENTITY=screens
 for group in "${JOURNEY_GROUPS[@]}"; do
-  [[ "${group%%:*}" == "$SCREENS_IDENTITY" ]] && SCREENS_GROUPS=$(( SCREENS_GROUPS + 1 ))
+  [[ "${group%%:*}" != "$SCREENS_IDENTITY" ]] || { echo "the journey group \"$group\" acts as the screen pass's identity, whose team the pass changes" >&2; exit 2; }
 done
-export SCREENS_IDENTITY SCREENS_GROUPS
+export SCREENS_IDENTITY
 
 # When the round started, and the seconds it is given. A round of the declared groups, in an
 # environment that records their durations, is planned from that file (#1123): the groups start
@@ -402,18 +448,61 @@ export SCREENS_IDENTITY SCREENS_GROUPS
 # (plan_problem below), as any other failed step does.
 round_start=$(date +%s)
 round_budget="" plan_problem=""
-if [[ -n "${JOURNEY_DURATIONS:-}" && -z "${VALIDATE_JOURNEYS:-}" && -z "$ONLY_JOURNEY" ]]; then
+if [[ -n "${JOURNEY_DURATIONS:-}" ]] && declared_round; then
   JOURNEY_GROUPS_DURATIONS="${VALIDATE_JOURNEY_DURATIONS:-$VALIDATE_DIR/environments/$JOURNEY_DURATIONS}"
   JOURNEY_PLAN="$VALIDATE_DIR/../staging/journey-plan.sh"
   if ! ordered=$(bash "$JOURNEY_PLAN" order "$JOURNEY_GROUPS_DURATIONS" "${JOURNEY_GROUPS[@]}" 2>&1); then
     plan_problem=$ordered
-  elif ! round_budget=$(bash "$JOURNEY_PLAN" budget "$JOURNEY_GROUPS_DURATIONS" "${JOURNEY_GROUPS_MAX_PARALLEL:-${#JOURNEY_GROUPS[@]}}" \
-    "$SCREENS_IDENTITY" "${JOURNEY_GROUPS[@]}" 2>&1); then
+  elif ! round_budget=$(bash "$JOURNEY_PLAN" budget "$JOURNEY_GROUPS_DURATIONS" "${JOURNEY_PLAN_PLACES:-${JOURNEY_GROUPS_MAX_PARALLEL:-${#JOURNEY_GROUPS[@]}}}" \
+    "${JOURNEY_GROUPS[@]}" 2>&1); then
     plan_problem=$round_budget round_budget=""
   else
     mapfile -t JOURNEY_GROUPS <<<"$ordered"
     JOURNEY_GROUPS_DEADLINE=$(( round_start + round_budget ))
     export JOURNEY_GROUPS_DURATIONS JOURNEY_GROUPS_DEADLINE
+  fi
+fi
+
+# Which groups the round runs. Where the environment names its impact rules (JOURNEY_IMPACT), a
+# round runs the groups that the paths changed since the last green round can reach
+# (journey-impact.sh), and a full round runs every group: when no green round is recorded, when
+# IMPACT_DIR/full-requested exists, when the last full round started FULL_EVERY_SECONDS ago or
+# more, and when the change reaches every group. The groups are planned whole first, so the
+# durations file keeps describing every group, and the round keeps the full round's deadline.
+# A round that names its own journeys, or runs one journey, is neither.
+ROUND_SCOPE=full scope_note="" impact_problem=""
+IMPACT_DIR="$STATE_DIR/validate/impact"
+if [[ -n "${JOURNEY_IMPACT:-}" ]] && declared_round; then
+  mkdir -p "$IMPACT_DIR"
+  last_green=$(cat "$IMPACT_DIR/last-green" 2>/dev/null || true)
+  last_full_sha="" last_full_at=""
+  [[ ! -s "$IMPACT_DIR/last-full" ]] || read -r last_full_sha last_full_at <"$IMPACT_DIR/last-full" || true
+  if [[ "${VALIDATE_SCOPE:-}" == full ]]; then
+    scope_note="every journey group: VALIDATE_SCOPE asks for a full round"
+  elif [[ -e "$IMPACT_DIR/full-requested" ]]; then
+    rm -f "$IMPACT_DIR/full-requested"
+    scope_note="every journey group: $IMPACT_DIR/full-requested asked for a full round"
+  elif [[ ! "$last_full_at" =~ ^[0-9]+$ ]]; then
+    scope_note="every journey group: no full round is recorded"
+  elif (( round_start - last_full_at >= FULL_EVERY_SECONDS )); then
+    scope_note="every journey group: the last full round, of ${last_full_sha:0:7}, started $(( round_start - last_full_at ))s ago, and one runs every ${FULL_EVERY_SECONDS}s"
+  elif [[ -z "$last_green" ]]; then
+    scope_note="every journey group: no green round is recorded"
+  elif ! picked=$(bash "$VALIDATE_DIR/journey-impact.sh" "$VALIDATE_DIR/$JOURNEY_IMPACT" "$CHECKOUT" "$last_green" "${2:-}" \
+    "${JOURNEY_GROUPS[@]}" 2>"$IMPACT_DIR/reasons"); then
+    impact_problem="the journey groups could not be picked from the paths changed since ${last_green:0:7}: $(tail -n 1 "$IMPACT_DIR/reasons")"
+  else
+    mapfile -t picked_groups < <(grep -v -e '^screens$' -e '^$' <<<"$picked" || true)
+    screens_picked=""
+    if grep -qx screens <<<"$picked"; then screens_picked=" and the screens"; fi
+    if (( ${#picked_groups[@]} == ${#JOURNEY_GROUPS[@]} )) && [[ -n "$screens_picked" ]]; then
+      scope_note="every journey group: the paths changed since ${last_green:0:7} reach all of them"
+    else
+      ROUND_SCOPE=selective
+      scope_note="${#picked_groups[@]} of ${#JOURNEY_GROUPS[@]} journey groups$screens_picked, by the paths changed since ${last_green:0:7}"
+      JOURNEY_GROUPS=("${picked_groups[@]}")
+      [[ -n "$screens_picked" ]] || SCREENS_CMD=""
+    fi
   fi
 fi
 
@@ -432,11 +521,14 @@ fi
 # app's Rollout from the one that runs it. CLUSTER_CONTEXTS names every cluster, which the
 # policy probes journey reads. DATABASE_ENTRY is the database address customers'
 # apps connect to, empty where there is none, and POOLER_TARGET where the journey finds the
-# tenant pooler inside the network, which no app may reach.
+# tenant pooler inside the network, which no app may reach. CANARY_PAUSE_PERCENT is the share
+# of the plans' canary pauses the API renders, which the journey checks the canary takes.
+export LOOP_RUNTIME_DOGFOOD_GITHUB_APP_FILE="$GITHUB_APP_FILE"
 export LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO LOOP_RUNTIME_DOGFOOD_FIXTURE_REMOTE LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE \
   LOOP_RUNTIME_DOGFOOD_FIXTURE_PREVIEW_PR LOOP_RUNTIME_DOGFOOD_STRIPE_FILE LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN \
   LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE \
-  LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY LOOP_RUNTIME_DOGFOOD_POOLER_TARGET
+  LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY LOOP_RUNTIME_DOGFOOD_POOLER_TARGET \
+  LOOP_RUNTIME_DOGFOOD_CANARY_PAUSE_PERCENT
 
 sha="${2:-}"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "usage: $0 <staging|preprod> <sha of the deployed commit>" >&2; exit 2; }
@@ -462,6 +554,12 @@ github_token() {
 
 # status <state> <description>: the validate status of the commit.
 status() { status_of validate "$@"; }
+# full_status <state> <description>: the validate-full status of the commit, which only a round
+# of every group posts, where the environment picks the groups by impact (JOURNEY_IMPACT).
+full_status() {
+  [[ -n "${JOURNEY_IMPACT:-}" && "$ROUND_SCOPE" == full ]] && declared_round || return 0
+  status_of validate-full "$@"
+}
 
 # status_of <validate|screens> <state> <description>: a commit status of the commit, or a line
 # of the log in an environment that reports with its exit code.
@@ -519,6 +617,7 @@ on_exit() {
   keep_partial_output || log "error: the output of the stopped run could not be kept"
   if [[ -z "$reported" ]]; then
     status failure "validation of $short stopped (exit $code); see $LOG_PLACE" || true
+    full_status failure "validation of $short stopped (exit $code); see $LOG_PLACE" || true
   fi
   finish || { log "error: the run could not clean up after itself"; exit 1; }
 }
@@ -534,6 +633,15 @@ identity_dir() {
     echo "$STATE_DIR/validate"
   else
     echo "$STATE_DIR/validate/identities/$1"
+  fi
+}
+
+# identity_email <name>: the address of a group's identity in Kratos.
+identity_email() {
+  if [[ "$1" == validate ]]; then
+    echo "$LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL"
+  else
+    echo "$IDENTITY-$1@getloopscale.com"
   fi
 }
 
@@ -637,7 +745,7 @@ seed_token() {
   # and after the 06:00 rebuild no identity has a team: grant them all before the first seed.
   local granted=("$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL" "$LOOP_RUNTIME_DOGFOOD_PEER_EMAIL")
   while read -r name; do
-    if [[ "$name" == validate ]]; then granted+=("$LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL"); else granted+=("$IDENTITY-$name@getloopscale.com"); fi
+    granted+=("$(identity_email "$name")")
   done < <(identities)
   # The console account too: the rebuild empties the list, and without a grant the account
   # gets no team and the console-admin journey is refused (#706).
@@ -649,8 +757,7 @@ seed_token() {
   seed_identity "$LOOP_RUNTIME_DOGFOOD_PEER_EMAIL" "$PEER_SESSION" || return 1
   while read -r name; do
     home=$(identity_dir "$name")
-    email="$LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL"
-    [[ "$name" == validate ]] || email="$IDENTITY-$name@getloopscale.com"
+    email=$(identity_email "$name")
     mkdir -p "$home" && chmod 700 "$home" || return 1
     seed_identity "$email" "$home/session" || return 1
     exchange_token "$home" || return 1
@@ -892,20 +999,9 @@ run_group() {
   LOOP_RUNTIME_DOGFOOD_JWT_PATH="$home/jwt" LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$home/session" \
     "$DOGFOOD_SUITE" -test.v -test.count=1 -test.timeout 30m -test.run TestDogfoodLive \
     -ginkgo.label-filter="${1#*: }" -ginkgo.fail-on-empty -ginkgo.v -ginkgo.no-color || code=$?
-  group_ended "$1"
   return "$code"
 }
 
-# group_ended "<identity>: <label filter>": a group of the screen pass's identity ended; once
-# all SCREENS_GROUPS of them did, SCREENS_READY_FILE starts the pass. Two groups ending at
-# once both append before either counts, so the last count sees every end.
-group_ended() {
-  [[ "${1%%:*}" == "$SCREENS_IDENTITY" ]] || return 0
-  echo "$1" >>"$SCREENS_READY_FILE.ended"
-  if (( $(wc -l <"$SCREENS_READY_FILE.ended") >= SCREENS_GROUPS )); then
-    touch "$SCREENS_READY_FILE"
-  fi
-}
 
 # redact <from> <to> <relative path>...: each file under <from> written to <to> (the same
 # directory redacts in place) with the secrets of the environment (secret_files of
@@ -984,7 +1080,7 @@ keep_service_logs() {
 
 # run_screens: the screen pass, in the Playwright image of the version
 # infra/staging/screens/package.json pins. It shares the host's network, as the journeys
-# do, and reads the validation identity's Kratos session. Where the machine also runs the
+# do, and reads the Kratos session of SCREENS_IDENTITY. Where the machine also runs the
 # platform, the pass waits up to five minutes for the host's memory and IO pressure to drop
 # below SCREENS_MAX_MEMORY_PRESSURE and SCREENS_MAX_IO_PRESSURE (host-pressure.sh) and fails
 # plainly if they do not.
@@ -1014,20 +1110,80 @@ run_screens() {
   kube_env
   bash "$CHECKOUT/infra/staging/grant-early-access.sh" core validate "delivered+screens-$run@resend.dev" >/dev/null ||
     { echo "the screen pass's registration address was not granted early access" >&2; return 1; }
-  docker run --rm --init --ipc=host --network host \
-    --user "$(id -u):$(id -g)" -e HOME=/work \
-    -e SCREENS_RUN="$run" \
-    -v "$dir:/screens:ro" -v "$work:/work" -v "$LOOP_RUNTIME_DOGFOOD_SESSION_PATH:/session:ro" \
-    -v "$CHECKOUT/infra/tests/livetest/dogfood/fixtures/env-probe:/probe:ro" -e SCREENS_PROBE_DIR=/probe \
-    -e SCREENS_SESSION_FILE=/session -e SCREENS_BASE_URL="$LOOP_RUNTIME_DOGFOOD_APP_URL" \
-    -e SCREENS_AUTH_URL="$LOOP_RUNTIME_DOGFOOD_AUTH_URL" -e SCREENS_MCP_URL="$LOOP_RUNTIME_DOGFOOD_MCP_URL" \
-    -e SCREENS_IDENTITY_EMAIL="$LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL" -e SCREENS_MEMBER_EMAIL="$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL" \
-    -e SCREENS_REPORT_FILE=/work/report.json -w /work \
-    mcr.microsoft.com/playwright:v1.60.0-noble \
-    bash -c 'cp /screens/package.json /screens/package-lock.json /screens/pillars.json /screens/*.mjs . && npm ci --no-audit --no-fund && npx playwright test'
+  local image=mcr.microsoft.com/playwright:v1.66.1-noble
+  local pass='cp /screens/package.json /screens/package-lock.json /screens/pillars.json /screens/*.mjs . && npm ci --no-audit --no-fund && npx playwright test'
+  local env=(-e HOME=/work -e SCREENS_RUN="$run"
+    -e SCREENS_PROBE_DIR=/probe -e SCREENS_SESSION_FILE=/session -e SCREENS_BASE_URL="$LOOP_RUNTIME_DOGFOOD_APP_URL"
+    -e SCREENS_AUTH_URL="$LOOP_RUNTIME_DOGFOOD_AUTH_URL" -e SCREENS_MCP_URL="$LOOP_RUNTIME_DOGFOOD_MCP_URL"
+    -e SCREENS_IDENTITY_EMAIL="$(identity_email "$SCREENS_IDENTITY")" -e SCREENS_MEMBER_EMAIL="$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL"
+    -e SCREENS_REPORT_FILE=/work/report.json -e SCREENS_WORKERS="${SCREENS_WORKERS:-1}")
+  if [[ -z "${SCREENS_DOCKER_ZONE:-}" ]]; then
+    docker run --rm --init --ipc=host --network host --user "$(id -u):$(id -g)" \
+      -v "$dir:/screens:ro" -v "$work:/work" -v "$LOOP_RUNTIME_DOGFOOD_SESSION_PATH:/session:ro" \
+      -v "$CHECKOUT/infra/tests/livetest/dogfood/fixtures/env-probe:/probe:ro" \
+      "${env[@]}" -w /work "$image" bash -c "$pass"
+    return
+  fi
+  run_screens_on_zone_host "$run" "$image" "$pass" "${env[@]}"
 }
 
-status pending "validating $short"
+# run_screens_on_zone_host <run> <image> <pass> <docker -e flags>...: the screen pass in a
+# container on the Docker of the zone host of SCREENS_DOCKER_ZONE, read from
+# SCREENS_DOCKER_HOSTS_FILE, so the browser takes no CPU from the host that runs the
+# platform. A daemon on another host cannot bind this host's files, so the pass's files, the
+# session and the probe app are copied into the container before it starts, and its report
+# is copied back; the container is removed on every exit, so the session, a credential, never
+# stays on the zone host. A zone host that cannot be reached fails the pass: it never runs on
+# this host instead. The pressure gate above still reads this host, where the API and Kratos
+# answer the pass, and where every 5xx it met came with memory and IO stalls (#1113).
+# A SIGKILL (systemd past its stop timeout) runs no trap, so every container of the pass carries
+# SCREENS_LABEL, and the containers an earlier killed pass left are removed before this one is
+# created.
+# It exports DOCKER_HOST and sets traps, so it runs only in the subshell of the screen pass: in
+# the main shell, it would send the journeys' containers to the zone host too.
+SCREENS_LABEL=loop-runtime.screens=1
+run_screens_on_zone_host() {
+  local run=$1 image=$2 pass=$3 docker_host code=0
+  shift 3
+  docker_host=$(jq -er --arg zone "$SCREENS_DOCKER_ZONE" '.zones[$zone].docker_host // empty' "$SCREENS_DOCKER_HOSTS_FILE") ||
+    { echo "no Docker host is recorded for zone $SCREENS_DOCKER_ZONE in $SCREENS_DOCKER_HOSTS_FILE; the screen pass did not run" >&2; return 1; }
+  export DOCKER_HOST=$docker_host
+  SCREENS_CONTAINER="screens-$run"
+  # shellcheck disable=SC2317 # run by the traps
+  remove_screens_container() {
+    [[ -n "${SCREENS_CONTAINER:-}" ]] || return 0
+    docker rm -f "$SCREENS_CONTAINER" >/dev/null ||
+      echo "error: the screen pass's container $SCREENS_CONTAINER could not be removed from $DOCKER_HOST" >&2
+    SCREENS_CONTAINER=""
+  }
+  trap remove_screens_container EXIT
+  trap 'exit 143' TERM INT
+  local stale
+  stale=$(docker ps -aq --filter "label=$SCREENS_LABEL") ||
+    { echo "the containers earlier screen passes left on $DOCKER_HOST could not be listed" >&2; return 1; }
+  if [[ -n "$stale" ]]; then
+    # shellcheck disable=SC2086 # one container id per word
+    docker rm -f $stale >/dev/null ||
+      { echo "the containers earlier screen passes left on $DOCKER_HOST could not be removed" >&2; return 1; }
+    echo "removed $(wc -w <<<"$stale") container(s) an earlier screen pass left on $DOCKER_HOST"
+  fi
+  docker create --name "$SCREENS_CONTAINER" --label "$SCREENS_LABEL" --init --ipc=host --network host "$@" -w /work "$image" bash -c "$pass" >/dev/null ||
+    { echo "the screen pass's container could not be created on $DOCKER_HOST (zone $SCREENS_DOCKER_ZONE)" >&2; return 1; }
+  docker cp -q "$CHECKOUT/infra/staging/screens/." "$SCREENS_CONTAINER:/screens" &&
+    docker cp -q "$CHECKOUT/infra/tests/livetest/dogfood/fixtures/env-probe/." "$SCREENS_CONTAINER:/probe" &&
+    docker cp -q "$LOOP_RUNTIME_DOGFOOD_SESSION_PATH" "$SCREENS_CONTAINER:/session" ||
+    { echo "the screen pass's files could not be copied into its container on $DOCKER_HOST" >&2; return 1; }
+  docker start -a "$SCREENS_CONTAINER" || code=$?
+  if ! docker cp -q "$SCREENS_CONTAINER:/work/report.json" "$STATE_DIR/screens/report.json"; then
+    echo "the screen pass left no report.json in its container on $DOCKER_HOST" >&2
+    (( code != 0 )) || code=1
+  fi
+  remove_screens_container
+  return "$code"
+}
+
+status pending "validating $short${scope_note:+: $scope_note}"
+full_status pending "validating every journey group on $short"
 mkdir -p "$STATE_DIR/validate" && chmod 700 "$STATE_DIR/validate"
 log "validating $short (log: $log_file)"
 : >"$log_file"
@@ -1038,6 +1194,25 @@ if [[ -n "$plan_problem" ]]; then
   reported=yes
   status failure "the journey groups of $short could not be planned from $JOURNEY_DURATIONS; see $LOG_PLACE"
   fail "$short: the journey groups could not be planned from $JOURNEY_GROUPS_DURATIONS"
+fi
+if [[ -n "$impact_problem" ]]; then
+  echo "$impact_problem" | tee -a "$log_file"
+  cat "$IMPACT_DIR/reasons" >>"$log_file" 2>/dev/null || true
+  reported=yes
+  status failure "the journey groups of $short could not be picked by impact; see $LOG_PLACE"
+  full_status failure "the journey groups of $short could not be picked by impact; see $LOG_PLACE"
+  fail "$short: $impact_problem"
+fi
+if [[ -n "$scope_note" ]]; then
+  echo "this round runs $scope_note" | tee -a "$log_file"
+  if [[ "$ROUND_SCOPE" == selective ]]; then
+    sed 's/^/  /' "$IMPACT_DIR/reasons" >>"$log_file"
+    for group in "${JOURNEY_GROUPS[@]}"; do echo "  runs $group"; done | tee -a "$log_file"
+  fi
+fi
+# A selective round whose paths reach no group builds no suite: the screens, if picked, still run.
+if (( ${#JOURNEY_GROUPS[@]} == 0 )); then
+  SUITE_CMD=true
 fi
 if [[ -n "$round_budget" ]]; then
   echo "the journey groups start longest first by $JOURNEY_DURATIONS; the round is given ${round_budget}s, until $(date -u -d "@$JOURNEY_GROUPS_DEADLINE" +%FT%TZ)" | tee -a "$log_file"
@@ -1068,14 +1243,10 @@ if ! (cd "$CHECKOUT" && $CLEAR_CMD) >>"$log_file" 2>&1; then
   fail "$short: the projects an earlier round left could not be deleted; see $log_file"
 fi
 
-# The journeys and the screen pass run side by side: the pass waits for SCREENS_READY_FILE,
-# which group_ended touches once every group of the pass's identity ended, or for the
-# journeys to end. Each writes its own
-# file, joined into the log in that order, so neither's lines land in the middle of the
-# other's. The pass runs whatever the journeys did: a failed journey says nothing about the
-# screens of the other pillars.
-rm -f "$SCREENS_READY_FILE" "$SCREENS_READY_FILE.ended"
-export -f group_ended
+# The journeys and the screen pass run side by side, from the start: the pass acts as an
+# identity no group shares. Each writes its own file, joined into the log in that order, so
+# neither's lines land in the middle of the other's. The pass runs whatever the journeys did:
+# a failed journey says nothing about the screens of the other pillars.
 rm -rf "$JOURNEY_GROUPS_WORK_DIR" && mkdir -p "$JOURNEY_GROUPS_WORK_DIR"
 suite_out=$(mktemp "$STATE_DIR/validate/suite.XXXXXX")
 screens_out=$(mktemp "$STATE_DIR/validate/screens.XXXXXX")
@@ -1083,9 +1254,6 @@ screens_out=$(mktemp "$STATE_DIR/validate/screens.XXXXXX")
 suite_pid=$!
 (
   [[ -n "$SCREENS_CMD" ]] || exit 0
-  while [[ ! -e "$SCREENS_READY_FILE" ]] && kill -0 "$suite_pid" 2>/dev/null; do
-    sleep 2
-  done
   status_of screens pending "opening the console screens and running their actions on $short" || true
   cd "$CHECKOUT" && LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$(identity_dir "$SCREENS_IDENTITY")/session" $SCREENS_CMD
 ) >"$screens_out" 2>&1 &
@@ -1108,11 +1276,21 @@ else
 fi
 rm -rf "$suite_out" "$screens_out" "$JOURNEY_GROUPS_WORK_DIR"
 suite_out="" screens_out=""
-rm -f "$SCREENS_READY_FILE" "$SCREENS_READY_FILE.ended"
 
 if (( suite_code == 0 )); then
   reported=yes
-  status success "$ENVIRONMENT ${ONLY_JOURNEY:-journeys} passed on $short"
+  if [[ -n "$SCREENS_ONLY" ]]; then
+    status success "no $ENVIRONMENT journey ran on $short: a round of the screen pass alone"
+  elif [[ "$ROUND_SCOPE" == selective ]]; then
+    status success "$ENVIRONMENT journeys passed on $short: $scope_note"
+  else
+    status success "$ENVIRONMENT ${ONLY_JOURNEY:-journeys} passed on $short"
+  fi
+  full_status success "every $ENVIRONMENT journey group passed on $short"
+  if [[ -n "${JOURNEY_IMPACT:-}" ]] && declared_round; then
+    echo "$sha" >"$IMPACT_DIR/last-green"
+    [[ "$ROUND_SCOPE" == full ]] && echo "$sha $round_start" >"$IMPACT_DIR/last-full"
+  fi
   log "$short validated"
 else
   code=$suite_code
@@ -1121,6 +1299,7 @@ else
   what="the $ENVIRONMENT journeys exited $code"
   (( failed > 0 )) && what="$failed $ENVIRONMENT journey specs failed"
   status failure "$what on $short; see $LOG_PLACE"
+  full_status failure "$what on $short; see $LOG_PLACE"
   fail "$short: the $ENVIRONMENT journeys failed (exit $code); see $log_file"
 fi
 # With no status of its own, a failed screen pass fails the run.

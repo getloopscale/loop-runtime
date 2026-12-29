@@ -26,7 +26,14 @@ name: CI
 
 on:
   workflow_call:
-  workflow_dispatch: {}
+  # reuse_audit: the run without reuse that checks the merge queue's reuse of job verdicts
+  # (ci-reuse-audit.yml dispatches it every night on develop). prior-verdict only reports there.
+  workflow_dispatch:
+    inputs:
+      reuse_audit:
+        description: Report what prior-verdict would reuse, run everything, and open an issue where a reused verdict would have been wrong.
+        type: boolean
+        default: false
   push:
     branches: [develop, main]
     paths-ignore:
@@ -74,7 +81,7 @@ jobs:
       operator_kind: ${{ steps.filter.outputs.operator_kind }}
     steps:
       - id: filter
-        uses: dorny/paths-filter@d1c1ffe0248fe513906c8e24db8ea791d46f8590 # v3 (SHA-pin; issue #233)
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3 (SHA-pin; issue #233)
         with:
           filters: |
             formal:
@@ -114,26 +121,41 @@ jobs:
   #           2026-12-27, 24 of 26 develop pushes in 24 hours were merge-group commits. The jobs
   #           that save develop's caches (go, race, public-checks, envtest-cache) still run:
   #           pull requests restore what develop saves.
-  #   formal  formal/, formal.yml and this file. A merge group that does not touch them proves
-  #           what develop's head proved: 44 of 45 merge groups that day, about 22 of the
-  #           run's 52 jobs and half its runner minutes.
+  #   formal  formal/, formal.yml, and of this file the formal-models job and the lines above
+  #           `jobs:`, comments left out. A merge group that does not touch them proves what
+  #           develop's head proved: 44 of 45 merge groups that day, about 22 of the run's 52 jobs
+  #           and half its runner minutes.
   # Every doubt (an API error, no green full-tier gate on the candidate, one differing object)
   # answers "run". Not on a pull request, whose tier is narrower and whose head moves.
+  #
+  # Per job, in a merge group: tenant-isolation, operator-admission and operator-kind record in
+  # an artifact what they read (.github/scripts/ci_job_inputs.py), and their verdict is reused
+  # from the newest run where they passed with every recorded input unchanged. That skips a
+  # job only while the repository variable CI_JOB_REUSE is `on`. Otherwise the answers, keyed
+  # on what the job read and on what ci_job_inputs.DECLARED says it reads, are only reported,
+  # and reuse-audit opens an issue where a job the answer would have skipped failed.
   prior-verdict:
     name: prior verdict
-    if: github.event_name == 'push' || github.event_name == 'merge_group'
+    if: github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.reuse_audit)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       tree: ${{ steps.verdict.outputs.tree }}
       formal: ${{ steps.verdict.outputs.formal }}
       reference: ${{ steps.verdict.outputs.reference }}
       reference_run: ${{ steps.verdict.outputs.reference_run }}
+      tenant_isolation: ${{ steps.verdict.outputs.tenant_isolation }}
+      operator_admission: ${{ steps.verdict.outputs.operator_admission }}
+      operator_kind: ${{ steps.verdict.outputs.operator_kind }}
+      shadow_tenant_isolation: ${{ steps.verdict.outputs.shadow_tenant_isolation }}
+      shadow_operator_admission: ${{ steps.verdict.outputs.shadow_operator_admission }}
+      shadow_operator_kind: ${{ steps.verdict.outputs.shadow_operator_kind }}
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -142,7 +164,9 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
-          sparse-checkout: .github/scripts
+          # The workflows and actions whose blocks the job verdicts compare; every tree of the
+          # commit comes with the clone.
+          sparse-checkout: .github
       # A push compares with its own commit, a merge group with its parent and with the head
       # of the branch it merges into, in that order.
       - id: verdict
@@ -150,6 +174,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.sha }}
           CANDIDATES: ${{ github.event_name == 'merge_group' && format('{0} {1}', github.event.merge_group.base_sha, github.event.merge_group.base_ref) || github.sha }}
+          MERGE_GROUP_HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          JOB_REUSE: ${{ vars.CI_JOB_REUSE }}
+          REPO_DIR: .
         run: python3 .github/scripts/ci_prior_verdict.py >> "$GITHUB_OUTPUT"
 
   # A pull request that changes preprod's image pins: each public image exists and this
@@ -224,27 +251,49 @@ jobs:
             fetch-depth: 1
             cache-scope: infra
             cache-save: true
-          # infra/tests/unit, split by measured time: it reached go test's 10 minute timeout
-          # in the infra shard (#1899). Each shard runs the tests infra/tests/unit/testdata/ci-shards.tsv
-          # gives it (unit.TestEveryUnitTestRunsInExactlyOneCIShard). They restore the infra
-          # shard's Go cache and save none, so the repository's cache gets no new entry.
+          # infra/tests/unit and infra/tests/charts, each split by measured time: unit reached
+          # go test's 10 minute timeout in the infra shard (#1899), and charts took 376 s of it.
+          # Each shard runs the tests <test-package>/testdata/ci-shards.tsv gives it
+          # (infra/tests/internal/cishards). They restore the infra shard's Go cache and save
+          # none, so the repository's cache gets no new entry.
           - shard: infra-unit-0
-            unit-shard: 0
+            test-package: unit
+            package-shard: 0
             fetch-depth: 1
             cache-scope: infra
             cache-save: false
           - shard: infra-unit-1
-            unit-shard: 1
+            test-package: unit
+            package-shard: 1
             fetch-depth: 1
             cache-scope: infra
             cache-save: false
           - shard: infra-unit-2
-            unit-shard: 2
+            test-package: unit
+            package-shard: 2
+            fetch-depth: 1
+            cache-scope: infra
+            cache-save: false
+          - shard: infra-charts-0
+            test-package: charts
+            package-shard: 0
+            fetch-depth: 1
+            cache-scope: infra
+            cache-save: false
+          - shard: infra-charts-1
+            test-package: charts
+            package-shard: 1
+            fetch-depth: 1
+            cache-scope: infra
+            cache-save: false
+          - shard: infra-charts-2
+            test-package: charts
+            package-shard: 2
             fetch-depth: 1
             cache-scope: infra
             cache-save: false
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -322,11 +371,8 @@ jobs:
         working-directory: loop-runtime
         run: |
           set -euo pipefail
-          for tag in live helm_render kind envtest awsemulator matrixissues; do
-            echo "::group::go vet -tags ${tag}"
-            go vet -tags "${tag}" ./pkg/... ./api/... ./operators/... ./cmd/loop-runtime-ops/... ./infra/scripts/... ./infra/tests/...
-            echo "::endgroup::"
-          done
+          bash .github/scripts/vet_tags.sh live,helm_render,kind,envtest,awsemulator,matrixissues \
+            ./pkg/... ./api/... ./operators/... ./cmd/loop-runtime-ops/... ./infra/scripts/... ./infra/tests/...
 
       # On a pull request into develop, only the packages the change can break; every package
       # everywhere else (.github/scripts/affected_packages.py).
@@ -354,9 +400,20 @@ jobs:
       # bootstrap values and applied to an envtest API server, and the API's own Kubernetes
       # adapters run as its ServiceAccount. Same envtest archive and pins as
       # operator-admission; helm from infra/tools/tools.lock.
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
+      - name: Restore the tool downloads
+        if: matrix.shard == 'api'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: helm (from infra/tools/tools.lock, SHA-256 verified)
         if: matrix.shard == 'api'
         working-directory: loop-runtime
+        env:
+          INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
         run: |
           set -euo pipefail
           lock="${RUNNER_TEMP}/helm.lock"
@@ -367,7 +424,7 @@ jobs:
 
       - name: envtest archive (from the envtest-cache job)
         if: matrix.shard == 'api'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (SHA-pin)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 (SHA-pin)
         with:
           name: envtest-archive
           path: ${{ runner.temp }}/envtest-archive
@@ -450,9 +507,20 @@ jobs:
       # Helmfile with helmfile; 17 had broken while no workflow ran them (#80).
       # helmfile at the version infra/tools/tools.lock pins, the one staging and preprod sync
       # with (#647, #659); 1.5.1 refused the releases' continueOnError.
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
+      - name: Restore the tool downloads
+        if: startsWith(matrix.shard, 'infra')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: helmfile (from infra/tools/tools.lock, SHA-256 verified)
         if: startsWith(matrix.shard, 'infra')
         working-directory: loop-runtime
+        env:
+          INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
         run: |
           set -euo pipefail
           lock="${RUNNER_TEMP}/helmfile.lock"
@@ -465,9 +533,20 @@ jobs:
       # The chart tests run the cells' recording rules and the canary analysis query through
       # promtool. The canary analysis test fails without it; the recording-rule tests fail
       # without it when CI is set.
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
+      - name: Restore the tool downloads
+        if: startsWith(matrix.shard, 'infra')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: promtool (from infra/tools/test-tools.lock, SHA-256 verified)
         if: startsWith(matrix.shard, 'infra')
         working-directory: loop-runtime
+        env:
+          INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
         run: |
           set -euo pipefail
           lock="${RUNNER_TEMP}/promtool.lock"
@@ -555,37 +634,57 @@ jobs:
         working-directory: loop-runtime/infra/tests
         run: go vet -tags live ./livetest/...
 
-      - name: Test the charts, the load clients and the journeys' offline tests
+      # Every package of infra/tests with tests runs in a go test line of a workflow, or is in
+      # infraPackagesOutsideCI with the reason it stays out (infra_packages_in_ci_test.go).
+      # 27 packages ran nowhere and drifted behind what they test (#1516). The unit package
+      # and the charts package run in the infra-unit and infra-charts shards below.
+      - name: Test the load clients, the journeys' offline tests and the other infra packages
         if: matrix.shard == 'infra'
         working-directory: loop-runtime/infra/tests
         run: |
           set -euo pipefail
           export LOOP_RUNTIME_CHART_CACHE="${HOME}/.cache/third-party-charts"
-          go test -count=1 ./charts/ ./testimages/ ./livetest/alertsignals/ ./livetest/dogfood/ ./livetest/platformcapacity/ ./performance/load/ ./performance/capacity/
+          go test -count=1 ./internal/... ./testimages/ ./config/ ./e2e/ ./scripts/ ./secrets/ ./livetest/alertsignals/ ./livetest/chaos/ ./livetest/cleanroom/ ./livetest/counterproof/ ./livetest/dogfood/ ./livetest/platformcapacity/ ./performance/load/ ./performance/capacity/
+
+      # The render tests of the charts, behind the helm_render build tag (taskfiles/helm.yml,
+      # helm:test). No workflow ran them, and a chart change that broke one merged green
+      # (#1076). -p 1: each package runs `helm dep update`, and helm processes run side by side
+      # contend for helm's cache.
+      - name: Render the charts
+        if: matrix.shard == 'infra'
+        working-directory: loop-runtime/infra/tests
+        run: go test -tags helm_render -count=1 -p 1 ./helm/...
 
       # -v prints each top-level test's time, which -update-ci-shards reads to split the list
-      # again; the slowest are listed after the run.
-      # awk, not head, takes the first 15: head stops reading, sort dies of SIGPIPE, and
-      # pipefail fails a green shard (run 52503817298, infra-unit-0).
-      - name: Test this shard of the infra unit tests
-        if: startsWith(matrix.shard, 'infra-unit-')
+      # again (.github/scripts/package_shard.sh). One step per package, so each go test line
+      # names its package (infra_packages_in_ci_test.go).
+      - name: Test this shard of infra/tests/unit
+        if: matrix.test-package == 'unit'
         working-directory: loop-runtime/infra/tests
         env:
-          UNIT_SHARD: ${{ matrix.unit-shard }}
+          PACKAGE_SHARD: ${{ matrix.package-shard }}
         run: |
           set -euo pipefail
           export LOOP_RUNTIME_CHART_CACHE="${HOME}/.cache/third-party-charts"
-          tests="$(awk -F '\t' -v shard="${UNIT_SHARD}" '!/^#/ && $1 == shard { printf "%s%s", sep, $2; sep = "|" }' unit/testdata/ci-shards.tsv)"
-          if [ -z "${tests}" ]; then
-            echo "::error::unit/testdata/ci-shards.tsv gives shard ${UNIT_SHARD} no test"
-            exit 1
-          fi
-          log="${RUNNER_TEMP}/unit-shard.log"
+          tests="$(bash ../../.github/scripts/package_shard.sh tests unit/testdata/ci-shards.tsv "${PACKAGE_SHARD}")"
+          log="${RUNNER_TEMP}/package-shard.log"
           rc=0
-          go test -count=1 -v -run "^(${tests})\$" ./unit/ >"${log}" 2>&1 || rc=$?
-          grep -vE '^(=== (RUN|PAUSE|CONT)|    --- PASS: )' "${log}"
-          echo "The slowest tests of shard ${UNIT_SHARD}:"
-          sed -nE 's/^--- (PASS|FAIL): (Test[^/ ]+) \(([0-9.]+)s\)$/\3 \2/p' "${log}" | sort -rn | awk 'NR <= 15'
+          go test -count=1 -v -run "${tests}" ./unit/ >"${log}" 2>&1 || rc=$?
+          bash ../../.github/scripts/package_shard.sh report "${log}" "unit shard ${PACKAGE_SHARD}"
+          exit "${rc}"
+      - name: Test this shard of infra/tests/charts
+        if: matrix.test-package == 'charts'
+        working-directory: loop-runtime/infra/tests
+        env:
+          PACKAGE_SHARD: ${{ matrix.package-shard }}
+        run: |
+          set -euo pipefail
+          export LOOP_RUNTIME_CHART_CACHE="${HOME}/.cache/third-party-charts"
+          tests="$(bash ../../.github/scripts/package_shard.sh tests charts/testdata/ci-shards.tsv "${PACKAGE_SHARD}")"
+          log="${RUNNER_TEMP}/package-shard.log"
+          rc=0
+          go test -count=1 -v -run "${tests}" ./charts/ >"${log}" 2>&1 || rc=$?
+          bash ../../.github/scripts/package_shard.sh report "${log}" "charts shard ${PACKAGE_SHARD}"
           exit "${rc}"
 
       - name: Save the third-party charts
@@ -618,7 +717,7 @@ jobs:
     env:
       GOPRIVATE: github.com/getloopscale/contracts
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -667,7 +766,7 @@ jobs:
   tenant-isolation:
     needs: prior-verdict
     if: >-
-      github.event.pull_request.draft != true && (!cancelled() && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.base_ref == 'main'))
+      github.event.pull_request.draft != true && (!cancelled() && needs.prior-verdict.outputs.tree != 'reused' && needs.prior-verdict.outputs.tenant_isolation != 'reused' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.base_ref == 'main'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -705,7 +804,7 @@ jobs:
           --health-retries 24
 
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -714,6 +813,11 @@ jobs:
         with:
           persist-credentials: false
           path: loop-runtime
+
+      # What the job reads from here on, for the merge queue's reuse of its verdict
+      # (.github/scripts/ci_job_inputs.py). A watch that cannot start leaves no reusable record.
+      - name: Watch what the job reads
+        run: python3 loop-runtime/.github/scripts/ci_job_inputs.py start "${GITHUB_WORKSPACE}/loop-runtime" "${RUNNER_TEMP}/inputs/observed"
 
       - uses: ./loop-runtime/.github/actions/private-go-workspace
         with:
@@ -844,6 +948,25 @@ jobs:
           set -euo pipefail
           go test -count=1 ./internal/gitops/
 
+      # Only after every test passed: a record says what a passing run read.
+      - name: Record what the job read
+        working-directory: loop-runtime
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/ci_job_inputs.py stop "${RUNNER_TEMP}/inputs/observed"
+          python3 .github/scripts/ci_job_inputs.py record --job tenant-isolation --check-name tenant-isolation \
+            --root . --observed "${RUNNER_TEMP}/inputs/observed" --out "${RUNNER_TEMP}/inputs/record.json" \
+            --go 'api|on||./tests/integration/ ./internal/db/... ./internal/lock/... ./internal/gitops/' \
+            --go 'cmd/loop-runtime-ops|on||.'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (SHA-pin)
+        with:
+          name: ci-inputs-tenant-isolation--main
+          path: ${{ runner.temp }}/inputs/record.json
+          if-no-files-found: error
+          retention-days: 7
+
   # ---------------------------------------------------------------------------
   # The gate an outside contributor meets. It uses no secret, by construction: of the
   # modules in go.work only `api` and `pkg` need the private contracts module, and the
@@ -858,7 +981,7 @@ jobs:
       GOWORK: "off"
 
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -883,7 +1006,6 @@ jobs:
       - id: go
         uses: ./loop-runtime/.github/actions/setup-go-cached
         with:
-          go-version-file: cmd/loop-runtime-ops/go.mod
           scope: public
 
       # On a same-repository pull request into develop the `go` job covers this: the
@@ -1050,7 +1172,7 @@ jobs:
       sha512: ${{ steps.pins.outputs.sha512 }}
       key: ${{ steps.pins.outputs.key }}
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -1082,7 +1204,7 @@ jobs:
           bash loop-runtime/infra/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" "${RUNNER_TEMP}/envtest-archive/envtest.tar.gz" "${RUNNER_TEMP}/envtest"
 
       - name: Hand the archive to the envtest jobs
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (SHA-pin)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (SHA-pin)
         with:
           name: envtest-archive
           path: ${{ runner.temp }}/envtest-archive/envtest.tar.gz
@@ -1097,11 +1219,56 @@ jobs:
           path: ${{ runner.temp }}/envtest-archive/envtest.tar.gz
           key: ${{ steps.pins.outputs.key }}
 
+  # The downloads every job installs tools from, kept in the Actions cache under one key: the
+  # hash of the tool locks, the kind cell's kubectl.lock and the heavy-job Dockerfile's envtest
+  # pins (infra/tools/fetch-downloads.sh). This job is the only one that fills and saves it, and
+  # only on a push to develop or main (on a pull request or a merge group it only looks the
+  # entry up): a pull request reads its base branch's entry, so the cache holds
+  # one entry of about 420 MB per pin hash and branch rather than one per job, pull request and
+  # merge group, next to the Go caches its 10 GB also hold (#1883). Every other job restores
+  # the entry and checks each file against its lock; without it they download as before. With
+  # the entry already saved it reads nothing (lookup-only). Nothing waits on it.
+  tool-downloads:
+    name: Tool downloads (cache)
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
+        # A stalled clone fails here, not at the job timeout (#1603).
+        timeout-minutes: 5
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
+        with:
+          persist-credentials: false
+
+      - id: cache
+        name: Look the entry up
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
+          lookup-only: true
+
+      - name: Download and check every pinned tool
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        run: bash infra/tools/fetch-downloads.sh "${RUNNER_TEMP}/tool-downloads"
+
+      - name: Save the tool downloads
+        if: github.event_name != 'merge_group' && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
+
   operator-admission:
     name: Operator admission (envtest, ${{ matrix.shard }})
     needs: [envtest-cache, prior-verdict]
     if: >-
-      github.event.pull_request.draft != true && (!cancelled() && needs.envtest-cache.result == 'success' && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || github.base_ref == 'main'))
+      github.event.pull_request.draft != true && (!cancelled() && needs.envtest-cache.result == 'success' && needs.prior-verdict.outputs.tree != 'reused' && needs.prior-verdict.outputs.operator_admission != 'reused' && (github.event_name != 'pull_request' || github.base_ref == 'main'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1189,7 +1356,7 @@ jobs:
       ENVTEST_K8S_VERSION: ${{ needs.envtest-cache.outputs.version }}
       ENVTEST_ARCHIVE_SHA512: ${{ needs.envtest-cache.outputs.sha512 }}
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -1202,15 +1369,29 @@ jobs:
           # (TestStatusSchemaFollowsThePublishedReleases); one commit of each tag is enough.
           fetch-tags: true
 
+      # What the job reads from here on, for the merge queue's reuse of its verdict
+      # (.github/scripts/ci_job_inputs.py). A watch that cannot start leaves no reusable record.
+      - name: Watch what the job reads
+        run: python3 loop-runtime/.github/scripts/ci_job_inputs.py start "${GITHUB_WORKSPACE}/loop-runtime" "${RUNNER_TEMP}/inputs/observed"
+
       - id: go
         uses: ./loop-runtime/.github/actions/setup-go-cached
         with:
-          go-version-file: operators/go.mod
           # Restore only: public-checks owns this scope and builds operators with GOWORK=off too.
           scope: public
 
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
+      - name: Restore the tool downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: helm (from infra/tools/tools.lock, SHA-256 verified)
         working-directory: loop-runtime
+        env:
+          INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
         run: |
           set -euo pipefail
           lock="${RUNNER_TEMP}/helm.lock"
@@ -1222,7 +1403,7 @@ jobs:
       # The archive envtest-cache uploaded; install-envtest.sh checks its SHA-512 again and
       # downloads nothing.
       - name: envtest archive (from the envtest-cache job)
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (SHA-pin)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 (SHA-pin)
         with:
           name: envtest-archive
           path: ${{ runner.temp }}/envtest-archive
@@ -1254,6 +1435,25 @@ jobs:
           read -ra packages <<<"${PACKAGES}"
           go test -count=1 -v ${RUN:+-run "${RUN}"} "${packages[@]}"
 
+      - name: Record what the job read
+        working-directory: loop-runtime
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PACKAGES: ${{ matrix.packages }}
+          CHECK_NAME: Operator admission (envtest, ${{ matrix.shard }})
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/ci_job_inputs.py stop "${RUNNER_TEMP}/inputs/observed"
+          python3 .github/scripts/ci_job_inputs.py record --job operator-admission --check-name "${CHECK_NAME}" \
+            --root . --observed "${RUNNER_TEMP}/inputs/observed" --out "${RUNNER_TEMP}/inputs/record.json" \
+            --go "operators|off||${PACKAGES}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (SHA-pin)
+        with:
+          name: ci-inputs-operator-admission--${{ matrix.shard }}
+          path: ${{ runner.temp }}/inputs/record.json
+          if-no-files-found: error
+          retention-days: 7
+
       - id: passed
         name: Report the shard passed
         env:
@@ -1278,7 +1478,7 @@ jobs:
       ENVTEST_K8S_VERSION: ${{ needs.envtest-cache.outputs.version }}
       ENVTEST_ARCHIVE_SHA512: ${{ needs.envtest-cache.outputs.sha512 }}
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -1296,8 +1496,18 @@ jobs:
           ssh-key: ${{ secrets.GOMOD_SSH_KEY }}
           cache-scope: build
 
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
+      - name: Restore the tool downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: helm (from infra/tools/tools.lock, SHA-256 verified)
         working-directory: loop-runtime
+        env:
+          INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
         run: |
           set -euo pipefail
           lock="${RUNNER_TEMP}/helm.lock"
@@ -1307,7 +1517,7 @@ jobs:
           "${RUNNER_TEMP}/tools/helm" version --short
 
       - name: envtest archive (from the envtest-cache job)
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (SHA-pin)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 (SHA-pin)
         with:
           name: envtest-archive
           path: ${{ runner.temp }}/envtest-archive
@@ -1358,7 +1568,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 3
         env:
@@ -1378,7 +1588,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -1407,7 +1617,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -1438,7 +1648,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -1567,9 +1777,11 @@ jobs:
   operator-kind:
     needs: [changes, prior-verdict]
     if: >-
-      github.event.pull_request.draft != true && (always() && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.operator_kind == 'true')))
+      github.event.pull_request.draft != true && (always() && needs.prior-verdict.outputs.tree != 'reused' && needs.prior-verdict.outputs.operator_kind != 'reused' && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.operator_kind == 'true')))
     permissions:
       contents: read
+      # The node image of the kind cell, private on GHCR (operator-apply-kind.yml).
+      packages: read
     uses: ./.github/workflows/operator-apply-kind.yml
 
   # Every proof the failure matrix (infra/tests/failure-matrix.yaml) still owes cites an issue,
@@ -1589,7 +1801,7 @@ jobs:
     env:
       GOPRIVATE: github.com/getloopscale/contracts
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
         timeout-minutes: 5
         env:
@@ -1612,6 +1824,64 @@ jobs:
         run: |
           set -euo pipefail
           go test -count=1 -tags matrixissues -run '^TestFailureMatrixOwedProofsCiteOpenIssues$' ./unit/
+
+  # Whether the job verdicts prior-verdict would reuse were right: in a merge group with
+  # CI_JOB_REUSE off (shadow mode) and in the nightly dispatch without reuse
+  # (ci-reuse-audit.yml), every job runs, so each answer can be held to the job's own result. A
+  # job the answer would have skipped that failed opens an issue, or comments on the open one.
+  # It blocks nothing: the jobs it reads already decided CI gate. The summary lines
+  # (`reuse-shadow ...`) are what the shadow numbers are counted from.
+  reuse-audit:
+    name: reuse audit
+    needs: [prior-verdict, tenant-isolation, operator-admission, operator-kind]
+    if: >-
+      github.event.pull_request.draft != true && (always() && needs.prior-verdict.result == 'success' &&
+      (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Hold each answer to the job's result
+        env:
+          TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+          ANSWERS: |
+            tenant-isolation|${{ needs.prior-verdict.outputs.tenant_isolation }}|${{ needs.tenant-isolation.result }}|${{ needs.prior-verdict.outputs.shadow_tenant_isolation }}
+            operator-admission|${{ needs.prior-verdict.outputs.operator_admission }}|${{ needs.operator-admission.result }}|${{ needs.prior-verdict.outputs.shadow_operator_admission }}
+            operator-kind|${{ needs.prior-verdict.outputs.operator_kind }}|${{ needs.operator-kind.result }}|${{ needs.prior-verdict.outputs.shadow_operator_kind }}
+        run: |
+          set -euo pipefail
+          wrong=()
+          while IFS='|' read -r job applied result shadow; do
+            [ -n "$job" ] || continue
+            echo "reuse-shadow event=${EVENT} job=${job} applied=${applied} result=${result} ${shadow}"
+            echo "| ${job} | ${result} | ${shadow} | ${applied} |" >>"$GITHUB_STEP_SUMMARY"
+            # A skipped job proves nothing either way, and the nightly run without reuse checks
+            # what was applied.
+            [ "$result" = failure ] || continue
+            for variant in recorded declared; do
+              case " $shadow " in
+                *" ${variant}:reused "*) wrong+=("${job} failed where its ${variant} inputs said its verdict was known (${shadow})") ;;
+              esac
+            done
+          done <<<"$ANSWERS"
+          [ "${#wrong[@]}" -gt 0 ] || { echo "every reuse answer agrees with the job's result"; exit 0; }
+          printf '::error::%s\n' "${wrong[@]}"
+          api() { curl -fsS --retry 3 -H "Authorization: Bearer ${TOKEN}" -H "Accept: application/vnd.github+json" "$@"; }
+          title="A reused CI job verdict disagreed with the job's own run"
+          body="Run: ${RUN_URL} (${EVENT}, commit ${GITHUB_SHA}).
+          $(printf -- '- %s\n' "${wrong[@]}")
+          The inputs prior-verdict compared missed something the job reads (.github/scripts/ci_job_inputs.py). Keep CI_JOB_REUSE off until the record covers it."
+          number=$(api "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/issues?state=open&per_page=100" |
+            jq -r --arg t "$title" 'map(select(.title == $t and (.pull_request | not)))[0].number // empty')
+          if [ -n "$number" ]; then
+            jq -n --arg b "$body" '{body: $b}' | api -X POST "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/issues/${number}/comments" -d @- >/dev/null
+            echo "commented on #${number}"
+          else
+            jq -n --arg t "$title" --arg b "$body" '{title: $t, body: $b}' | api -X POST "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/issues" -d @- | jq -r '"opened #\(.number)"'
+          fi
 
   # ---------------------------------------------------------------------------
   # ONE required check. A required check that is SKIPPED reports as passing, so this job
@@ -1636,6 +1906,12 @@ jobs:
           PRIOR_VERDICT: ${{ needs.prior-verdict.result }}
           TREE_REUSED: ${{ needs.prior-verdict.outputs.tree }}
           FORMAL_REUSED: ${{ needs.prior-verdict.outputs.formal }}
+          TENANT_JOB_REUSED: ${{ needs.prior-verdict.outputs.tenant_isolation }}
+          OPERATOR_ADMISSION_JOB_REUSED: ${{ needs.prior-verdict.outputs.operator_admission }}
+          OPERATOR_KIND_JOB_REUSED: ${{ needs.prior-verdict.outputs.operator_kind }}
+          SHADOW_TENANT: ${{ needs.prior-verdict.outputs.shadow_tenant_isolation }}
+          SHADOW_OPERATOR_ADMISSION: ${{ needs.prior-verdict.outputs.shadow_operator_admission }}
+          SHADOW_OPERATOR_KIND: ${{ needs.prior-verdict.outputs.shadow_operator_kind }}
           PRIOR_REFERENCE: ${{ needs.prior-verdict.outputs.reference }}
           PRIOR_REFERENCE_RUN: ${{ needs.prior-verdict.outputs.reference_run }}
           CHANGELOG_FRAGMENTS: ${{ needs.changelog-fragments.result }}
@@ -1685,22 +1961,47 @@ jobs:
             exit 1
           fi
 
-          # prior-verdict runs on every full-tier event but a dispatch, and never on a pull
-          # request. A group it reports "reused" was verified on $PRIOR_REFERENCE, and each job of
-          # that group must then be skipped; any other answer must be "run".
-          if [ "$IS_PR" = true ] || [ "$EVENT" = workflow_dispatch ]; then
+          # prior-verdict runs on a push and a merge group, and on a dispatch only to report
+          # (reuse_audit), never on a pull request. A group it reports "reused" was verified on
+          # $PRIOR_REFERENCE, and each job of that group must then be skipped; any other answer
+          # must be "run". A job verdict is reused only in a merge group.
+          if [ "$IS_PR" = true ]; then
             [ "$PRIOR_VERDICT" = skipped ] || bad "prior-verdict is $PRIOR_VERDICT where it must not run"
-            [ -z "$TREE_REUSED$FORMAL_REUSED" ] || bad "prior-verdict reported a reuse where it must not run"
+            [ -z "$TREE_REUSED$FORMAL_REUSED$TENANT_JOB_REUSED$OPERATOR_ADMISSION_JOB_REUSED$OPERATOR_KIND_JOB_REUSED" ] || bad "prior-verdict reported a reuse where it must not run"
+            TREE_REUSED=run FORMAL_REUSED=run
+          elif [ "$EVENT" = workflow_dispatch ]; then
+            case "$PRIOR_VERDICT" in success|skipped) ;; *) bad "prior-verdict is $PRIOR_VERDICT" ;; esac
+            for answer in "$TREE_REUSED" "$FORMAL_REUSED" "$TENANT_JOB_REUSED" "$OPERATOR_ADMISSION_JOB_REUSED" "$OPERATOR_KIND_JOB_REUSED"; do
+              case "$answer" in ''|run) ;; *) bad "prior-verdict reused a result on a dispatch, which runs everything" ;; esac
+            done
             TREE_REUSED=run FORMAL_REUSED=run
           else
             [ "$PRIOR_VERDICT" = success ] || bad "prior-verdict is $PRIOR_VERDICT"
           fi
-          for answer in "tree=$TREE_REUSED" "formal=$FORMAL_REUSED"; do
+          TENANT_JOB_REUSED=${TENANT_JOB_REUSED:-run} OPERATOR_ADMISSION_JOB_REUSED=${OPERATOR_ADMISSION_JOB_REUSED:-run} OPERATOR_KIND_JOB_REUSED=${OPERATOR_KIND_JOB_REUSED:-run}
+          for answer in "tree=$TREE_REUSED" "formal=$FORMAL_REUSED" "tenant-isolation=$TENANT_JOB_REUSED" \
+            "operator-admission=$OPERATOR_ADMISSION_JOB_REUSED" "operator-kind=$OPERATOR_KIND_JOB_REUSED"; do
             case "${answer#*=}" in
               reused|run) ;;
               *) bad "prior-verdict answered '${answer#*=}' for ${answer%%=*}, want reused or run"; TREE_REUSED=run FORMAL_REUSED=run ;;
             esac
           done
+          # A job verdict reused anywhere but a merge group, or without the run it came from.
+          for answer in "tenant-isolation=$TENANT_JOB_REUSED=$SHADOW_TENANT" "operator-admission=$OPERATOR_ADMISSION_JOB_REUSED=$SHADOW_OPERATOR_ADMISSION" \
+            "operator-kind=$OPERATOR_KIND_JOB_REUSED=$SHADOW_OPERATOR_KIND"; do
+            IFS='=' read -r job reused shadow <<<"$answer"
+            [ "$reused" = reused ] || continue
+            [ "$EVENT" = merge_group ] || bad "prior-verdict reused the verdict of $job on a $EVENT"
+            case "$shadow" in
+              "recorded:reused "*"reference:https://"*) echo "::notice::$job: verdict reused ($shadow)" ;;
+              *) bad "prior-verdict reused the verdict of $job without naming the run it came from: $shadow" ;;
+            esac
+          done
+          if [ "$TREE_REUSED" = reused ]; then
+            TENANT_REUSED=reused OPERATOR_ADMISSION_REUSED=reused OPERATOR_KIND_REUSED=reused
+          else
+            TENANT_REUSED=$TENANT_JOB_REUSED OPERATOR_ADMISSION_REUSED=$OPERATOR_ADMISSION_JOB_REUSED OPERATOR_KIND_REUSED=$OPERATOR_KIND_JOB_REUSED
+          fi
           if [ "$TREE_REUSED" = reused ] && [ "$FORMAL_REUSED" != reused ]; then
             bad "prior-verdict reuses the tree but not the formal models, which it contains"
           fi
@@ -1740,13 +2041,13 @@ jobs:
           }
           full_tier_job clone-runner-image "$CLONE_RUNNER" "$TREE_REUSED"
           full_tier_job source-images "$SOURCE_IMAGES" "$TREE_REUSED" fork-ok
-          full_tier_job tenant-isolation "$TENANT" "$TREE_REUSED" fork-ok
+          full_tier_job tenant-isolation "$TENANT" "$TENANT_REUSED" fork-ok
           full_tier_job matrix-issues "$MATRIX_ISSUES" "$TREE_REUSED" fork-ok
           full_tier_job race "$RACE" run fork-ok
-          full_tier_job operator-admission "$OPERATOR_ADMISSION" "$TREE_REUSED"
+          full_tier_job operator-admission "$OPERATOR_ADMISSION" "$OPERATOR_ADMISSION_REUSED"
           # Each shard reports itself: the result of a matrix job aggregates its shards, and a shard
           # that never ran must not pass for one that did.
-          if [ "$FULL_TIER" = true ] && [ "$TREE_REUSED" != reused ]; then
+          if [ "$FULL_TIER" = true ] && [ "$OPERATOR_ADMISSION_REUSED" != reused ]; then
             for shard in "admission=$OPERATOR_ADMISSION_ADMISSION" "deliveryadmission-0=$OPERATOR_ADMISSION_DELIVERYADMISSION_0" \
               "deliveryadmission-1=$OPERATOR_ADMISSION_DELIVERYADMISSION_1" "deliveryadmission-2=$OPERATOR_ADMISSION_DELIVERYADMISSION_2" \
               "barrier-0=$OPERATOR_ADMISSION_BARRIER_0" \
@@ -1773,7 +2074,7 @@ jobs:
           # The operator guards in kind: required where a pull request changes what they
           # cover, skipped where it does not, required on a push. They need no secret.
           # Only an explicit "false" from the classification lets it skip.
-          if [ "$TREE_REUSED" = reused ]; then
+          if [ "$OPERATOR_KIND_REUSED" = reused ]; then
             reused_skip operator-kind "$OPERATOR_KIND"
           elif [ "$IS_PR" = true ] && [ "$OPERATOR_KIND_CHANGED" != false ]; then
             [ "$OPERATOR_KIND" = success ] || bad "operator-kind is $OPERATOR_KIND on a pull request that changes what it covers, or was not classified"

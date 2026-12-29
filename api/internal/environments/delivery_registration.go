@@ -5,6 +5,7 @@ package environments
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
@@ -44,6 +45,12 @@ type EnvironmentEntryWriter interface {
 	AuthorizeDeliveryRoutes(ctx context.Context, tenantID, project, envName string, hosts, secrets []string) (bool, error)
 }
 
+// ActiveDomainLister lists the custom domains of an app the renderer routes: those active or
+// being provisioned (store.PostgresDomainStore).
+type ActiveDomainLister interface {
+	ListActiveByApp(ctx context.Context, tenantID, project, app, env string) ([]ports.CustomDomain, error)
+}
+
 // DeliveryRegistration creates environments. In a cell that delivers through GitOps it adds
 // the entry as before. In a cell that delivers by operator it registers the environment in
 // the delivery outbox first, so the environment has its UUID and placement before any build
@@ -58,8 +65,14 @@ type DeliveryRegistration struct {
 	// delivers by operator is then refused.
 	Registrar DeliveryEnvironmentRegistrar
 	Plans     PlanLimitReader
+	// Domains are the custom domains the renderer gives each app a route for
+	// (deploycontracts.BuildManifestApps reads the same).
+	Domains ActiveDomainLister
 	// BaseDomain is the domain the renderer gives app hostnames under (config.Config.BaseDomain).
 	BaseDomain string
+	// CustomDomainTLSAtEdge is the renderer's (config.Config.CustomDomainTLSAtEdge): where
+	// loop-edge terminates a custom domain's TLS, the cell issues no certificate for it.
+	CustomDomainTLSAtEdge bool
 	// LeanResources is the renderer's (config.Config.LeanResources): the container limits
 	// it writes must fit inside the environment's bounds.
 	LeanResources bool
@@ -132,16 +145,18 @@ func (d *DeliveryRegistration) CreateEnvironment(ctx context.Context, tenantID, 
 
 // AuthorizeAppRoutes adds what the apps' routes name to the delivery record of the
 // environment, before a release of those apps is built: the host the renderer routes each
-// app at and the Secret its certificate is written to (manifests.AuthorizationOf). A cell
-// that delivers by operator admits routes and certificates only for the hosts and Secrets of
-// the environment's registration, and the names come from the environment's own project and
-// apps. A worker has no route and adds none. An environment without a delivery record is left
-// as it is.
+// app at, each custom domain it gives the app a route for, and the Secrets their
+// certificates are written to (manifests.AuthorizationOf, from the same input the renderer
+// reads). A cell that delivers by operator admits routes and certificates only for the hosts
+// and Secrets of the environment's registration, and the names come from the environment's
+// own project, apps and domains. A worker has no route and adds none. An environment without
+// a delivery record is left as it is, and its custom domains are not read.
 func (d *DeliveryRegistration) AuthorizeAppRoutes(ctx context.Context, tenantID, project, envName string, apps []ports.DeployedApp) error {
 	if d.BaseDomain == "" {
 		return fmt.Errorf("environment %s/%s: no base domain to name the apps' hosts under", project, envName)
 	}
-	input := manifests.RenderInput{TenantID: tenantID, ProjectID: project, Environment: envName, BaseDomain: d.BaseDomain}
+	input := manifests.RenderInput{TenantID: tenantID, ProjectID: project, Environment: envName,
+		BaseDomain: d.BaseDomain, CustomDomainTLSAtEdge: d.CustomDomainTLSAtEdge}
 	for _, app := range apps {
 		input.Apps = append(input.Apps, manifests.AppManifestInput{Name: app.Name, Type: app.Type})
 	}
@@ -152,10 +167,52 @@ func (d *DeliveryRegistration) AuthorizeAppRoutes(ctx context.Context, tenantID,
 	if len(auth.Hosts) == 0 && len(auth.Secrets) == 0 {
 		return nil
 	}
-	if _, err := d.Entries.AuthorizeDeliveryRoutes(ctx, tenantID, project, envName, auth.Hosts, auth.Secrets); err != nil {
+	delivered, err := d.Entries.AuthorizeDeliveryRoutes(ctx, tenantID, project, envName, auth.Hosts, auth.Secrets)
+	if err != nil {
 		return fmt.Errorf("environment %s/%s: authorize the apps' routes: %w", project, envName, err)
 	}
+	if !delivered {
+		return nil
+	}
+	withDomains, found, err := d.withCustomDomains(ctx, input)
+	if err != nil {
+		return fmt.Errorf("environment %s/%s: %w", project, envName, err)
+	}
+	if !found {
+		return nil
+	}
+	if auth, err = manifests.AuthorizationOf(withDomains); err != nil {
+		return fmt.Errorf("environment %s/%s: %w", project, envName, err)
+	}
+	if _, err := d.Entries.AuthorizeDeliveryRoutes(ctx, tenantID, project, envName, auth.Hosts, auth.Secrets); err != nil {
+		return fmt.Errorf("environment %s/%s: authorize the apps' custom domains: %w", project, envName, err)
+	}
 	return nil
+}
+
+// withCustomDomains is input with each app's custom domains as the renderer receives them
+// (deploycontracts.BuildManifestApps), and whether any app has one. AuthorizationOf leaves
+// out the domains of an app it gives no route.
+func (d *DeliveryRegistration) withCustomDomains(ctx context.Context, input manifests.RenderInput) (manifests.RenderInput, bool, error) {
+	if d.Domains == nil {
+		return input, false, errors.New("no domain store to read the apps' custom domains from")
+	}
+	found := false
+	input.Apps = append([]manifests.AppManifestInput(nil), input.Apps...)
+	for i := range input.Apps {
+		app := &input.Apps[i]
+		domains, err := d.Domains.ListActiveByApp(ctx, input.TenantID, input.ProjectID, app.Name, input.Environment)
+		if err != nil {
+			return input, false, fmt.Errorf("read the custom domains of app %s: %w", app.Name, err)
+		}
+		for _, domain := range domains {
+			app.CustomDomains = append(app.CustomDomains, manifests.CustomDomainInput{
+				Domain: domain.Domain, ID: domain.ID, CFManaged: domain.IsCFManaged(),
+			})
+			found = true
+		}
+	}
+	return input, found, nil
 }
 
 // limits are the bounds the cell holds the environment's workloads to, from the plan's caps

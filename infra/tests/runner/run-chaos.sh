@@ -119,12 +119,12 @@ echo "  $PROM_RESULT"
 echo
 
 # The result is a JSON object; we care whether `data.result` is non-empty.
-if echo "$PROM_RESULT" | grep -q '"result":\[\]'; then
+if grep -q '"result":\[\]' <<<"$PROM_RESULT"; then
   echo "❌ SLO VIOLATED: query returned empty result — hypothesis FAILED"
   exit 1
 fi
 
-if ! echo "$PROM_RESULT" | grep -q '"status":"success"'; then
+if ! grep -q '"status":"success"' <<<"$PROM_RESULT"; then
   echo "⚠ Prometheus query failed (non-success status)"
   exit 2
 fi

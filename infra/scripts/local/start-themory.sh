@@ -65,7 +65,9 @@ check_idempotent_pid() {
 }
 
 ensure_db_exists() {
-  if psql "$PGURL" -lqt 2>/dev/null | cut -d \| -f 1 | grep -qw themory_dev; then
+  local databases
+  # psql -lqt prints one database a line, its name in the first column.
+  if databases="$(psql "$PGURL" -lqt 2>/dev/null)" && grep -qE '^[[:space:]]*themory_dev[[:space:]]*(\||$)' <<<"$databases"; then
     log_info "Database themory_dev already exists"
     return 0
   fi

@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -80,7 +81,7 @@ func startCell(t *testing.T) *cell {
 
 // thirdPartyCRDs are the CRDs of the controllers a cell runs beside the
 // operator, at the versions the cells install: Argo Rollouts v1.7.2, KEDA
-// 2.21.2, the KEDA HTTP add-on 0.16.1 and cert-manager v1.21.4 (vendored in
+// 2.21.2, the KEDA HTTP add-on 0.16.1, cert-manager v1.21.4 and External Secrets v0.18.2 (vendored in
 // testdata/crds, one directory per project with its license), and Traefik's from the
 // traefik-crds chart the cells install.
 var thirdPartyCRDs = []string{
@@ -88,6 +89,7 @@ var thirdPartyCRDs = []string{
 	filepath.Join("testdata", "crds", "keda"),
 	filepath.Join("testdata", "crds", "keda-http-add-on"),
 	filepath.Join("testdata", "crds", "cert-manager"),
+	filepath.Join("testdata", "crds", "external-secrets"),
 	filepath.Join(celltest.RepoRoot(), "infra", "helm", "traefik-crds", "files"),
 }
 
@@ -625,6 +627,19 @@ func TestDeliveryIdentitiesHoldOnlyTheirAuthority(t *testing.T) {
 	r = get("r1")
 	r.Status.ObservedRevision = 2
 	expectRBAC(t, "agent writes the release status", c.agent.Status().Update(ctx, r))
+	// The outcome of the spec's revision is the one status field the agent writes, by patch.
+	statusPatch := func(doc string) client.Patch { return client.RawPatch(types.MergePatchType, []byte(doc)) }
+	expectAllowed(t, "agent records the outcome of the spec's revision",
+		c.agent.Status().Patch(ctx, get("r1"), statusPatch(`{"status":{"candidateOutcome":{"epoch":1,"revision":2,"outcome":"Succeeded"}}}`)))
+	expectPolicy(t, "agent records the outcome of another revision",
+		c.agent.Status().Patch(ctx, get("r1"), statusPatch(`{"status":{"candidateOutcome":{"epoch":1,"revision":1,"outcome":"Failed"}}}`)),
+		releasePolicy, "of the epoch and revision its spec names")
+	expectPolicy(t, "agent writes another status field with the outcome",
+		c.agent.Status().Patch(ctx, get("r1"), statusPatch(`{"status":{"observedRevision":2,"candidateOutcome":{"epoch":1,"revision":2,"outcome":"Failed"}}}`)),
+		releasePolicy, "changes no status field but")
+	expectPolicy(t, "operator records an outcome",
+		c.operator.Status().Patch(ctx, get("r1"), statusPatch(`{"status":{"candidateOutcome":{"epoch":1,"revision":2,"outcome":"Failed"}}}`)),
+		releasePolicy, "Only the delivery agent")
 	r = get("r1")
 	r.Finalizers = []string{finalizer}
 	expectPolicy(t, "agent adds a finalizer", c.agent.Update(ctx, r), releasePolicy, "does not change finalizers")

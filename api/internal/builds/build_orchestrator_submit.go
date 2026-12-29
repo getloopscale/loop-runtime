@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"log/slog"
 	"time"
 
@@ -55,6 +56,10 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		))
 	defer span.End()
 
+	if o.buildRegistry == nil {
+		return nil, errors.New("builds: the orchestrator has no build registry: it cannot create a build's repositories or mint its push credential")
+	}
+
 	// The reference is resolved before anything is reserved, so one with no
 	// archive is refused with no build row behind it. The build row records the
 	// archive it resolves to; the archive the build downloads is the one the
@@ -82,6 +87,7 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 
 	// Phase 1 (INSIDE lock): reserve build slot as QUEUED
 	var buildID string
+	var projectRef naming.ProjectRef
 	// reusedImages holds, per app, the signed image an earlier build of this
 	// commit already pushed; those apps are not rebuilt.
 	var reusedImages map[string]db.ReusedImage
@@ -155,6 +161,32 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 			return wrapSubmitBuildError(StageFindSignedImages, err)
 		}
 
+		// Step 2.7: ensure project exists in projects table (idempotent).
+		// After `loopscale project delete` + redeploy, the build succeeds but the
+		// project doesn't appear in `loopscale project list` because it was hard-deleted.
+		//
+		// After every check on purpose: adding a NEW project takes the account's
+		// advisory lock until this transaction commits, so every other deploy of
+		// the account that adds a project waits for it. Only the build insert and
+		// its app specs, both writes of this transaction, run after it, and the
+		// registry check runs before the lock (#820, #1424). The insert comes after
+		// it because it takes builds.project_ref from this row, and that id names
+		// the repositories the build pushes to.
+		if o.projectStore != nil {
+			ensureCtx, ensureSpan := otel.Tracer("loop-runtime-api").Start(ctx, "loop-runtime.api.project.ensure",
+				trace.WithAttributes(
+					attribute.String("loop-runtime.tenant", req.TenantID),
+					attribute.String("loop-runtime.project", req.ProjectID),
+				))
+			if err := o.projectStore.EnsureProject(ensureCtx, tx, req.TenantID, req.ProjectID, req.CreatedBy); err != nil {
+				ensureSpan.RecordError(err)
+				ensureSpan.SetStatus(codes.Error, err.Error())
+				ensureSpan.End()
+				return wrapSubmitBuildError(StageEnsureProject, err)
+			}
+			ensureSpan.End()
+		}
+
 		// Step 3: create Build (QUEUED)
 		build := &db.Build{
 			TenantID:      req.TenantID,
@@ -170,6 +202,7 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 			return wrapSubmitBuildError(StageCreateBuild, err)
 		}
 		buildID = build.ID
+		projectRef = naming.ProjectRef(build.ProjectRef)
 
 		// C-01 fix: Persist app specs so the reconcile loop can generate
 		// manifests and compute image references when the workflow completes.
@@ -185,7 +218,7 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 				Build:     a.Build,   // T0.2: persist build mode
 				Runtime:   a.Runtime, // T0.1 (F-dom-2 wiring): persist services.json runtime
 				// #404: the probe path every render of this build's release uses.
-				HealthPath: a.HealthPath,
+				HealthPath:     a.HealthPath,
 				Secrets:        a.Secrets,
 				Replicas:       a.Replicas,
 				TimeoutSeconds: a.TimeoutSeconds,
@@ -205,29 +238,6 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		}
 		if err := o.buildStore.SetAppsSpec(ctx, tx, build.ID, appsSpec); err != nil {
 			return wrapSubmitBuildError(StageSetAppsSpec, err)
-		}
-
-		// Step 4: ensure project exists in projects table (idempotent).
-		// After `loopscale project delete` + redeploy, the build succeeds but the
-		// project doesn't appear in `loopscale project list` because it was hard-deleted.
-		//
-		// Last on purpose: adding a NEW project takes the account's advisory lock
-		// until this transaction commits, so every other deploy of the account
-		// that adds a project waits for it. Nothing slow, such as the registry
-		// check of Step 2.6, may run after it (#1424).
-		if o.projectStore != nil {
-			ensureCtx, ensureSpan := otel.Tracer("loop-runtime-api").Start(ctx, "loop-runtime.api.project.ensure",
-				trace.WithAttributes(
-					attribute.String("loop-runtime.tenant", req.TenantID),
-					attribute.String("loop-runtime.project", req.ProjectID),
-				))
-			if err := o.projectStore.EnsureProject(ensureCtx, tx, req.TenantID, req.ProjectID, req.CreatedBy); err != nil {
-				ensureSpan.RecordError(err)
-				ensureSpan.SetStatus(codes.Error, err.Error())
-				ensureSpan.End()
-				return wrapSubmitBuildError(StageEnsureProject, err)
-			}
-			ensureSpan.End()
 		}
 
 		return nil
@@ -286,11 +296,28 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		}
 		units = append(units, unit)
 	}
-	plan := deploycontracts.CreateBuildPlan(units, req.TenantID, req.ProjectID, req.CommitSHA, buildID, o.registryURL)
+	// The build pushes to the repositories of the project row it was recorded
+	// under, named by that row's id; config.Validate guarantees the registry URL.
+	registry, err := naming.ParseTenantRegistry(o.registryURL)
+	if err != nil {
+		o.failQueuedBuild(ctx, buildID, req.TenantID, events.FailureBuildSubmit, fmt.Sprintf("tenant registry: %v", err))
+		return nil, wrapSubmitBuildError(StageNormalizeApp, err)
+	}
+	plan, err := deploycontracts.CreateBuildPlan(units, registry, req.TenantID, projectRef, req.CommitSHA, buildID)
+	if err != nil {
+		o.failQueuedBuild(ctx, buildID, req.TenantID, events.FailureBuildSubmit, fmt.Sprintf("build plan: %v", err))
+		return nil, wrapSubmitBuildError(StageNormalizeApp, err)
+	}
 	for i := range plan.Apps {
 		if img, ok := reusedImages[plan.Apps[i].AppName]; ok {
 			plan.Apps[i].ReusedDigest = img.Digest
 		}
+	}
+
+	registryConfig, err := o.prepareRegistry(ctx, req.TenantID, projectRef, plan)
+	if err != nil {
+		o.failQueuedBuild(ctx, buildID, req.TenantID, events.FailureBuildSubmit, fmt.Sprintf("registry: %v", err))
+		return nil, wrapSubmitBuildError(StagePrepareRegistry, err)
 	}
 
 	wfSpec := deploycontracts.WorkflowSpec{
@@ -307,6 +334,7 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		Plan:           &plan,
 		CorrelationID:  req.CorrelationID,
 		Namespace:      "argo",
+		RegistryConfig: registryConfig,
 	}
 	workflowID, submitErr := o.workflow.Submit(ctx, wfSpec)
 	if submitErr != nil {
@@ -407,7 +435,7 @@ func (o *BuildOrchestrator) heldSignedImages(ctx context.Context, req deploycont
 	if len(recorded) == 0 {
 		return nil, nil
 	}
-	held, err := o.imageRegistry.HeldImages(ctx, req.TenantID, req.ProjectID, recorded)
+	held, err := o.imageRegistry.HeldImages(ctx, req.TenantID, recorded)
 	if err != nil {
 		return nil, wrapSubmitBuildError(StageCheckImageRegistry, fmt.Errorf("check the signed images of commit %s in the tenant registry: %w", req.CommitSHA, err))
 	}
@@ -431,7 +459,7 @@ func (o *BuildOrchestrator) findSignedImages(ctx context.Context, tx db.DBTX, re
 		return images, nil
 	}
 	for app, img := range images {
-		if h, ok := held[app]; !ok || h.Digest != img.Digest {
+		if h, ok := held[app]; !ok || h.Digest != img.Digest || h.ProjectRef != img.ProjectRef {
 			delete(images, app)
 		}
 	}
@@ -637,4 +665,22 @@ func sourceFailureCode(err error) events.FailureReason {
 		return events.FailureSourceUnavailable
 	}
 	return events.FailurePlatform
+}
+
+// prepareRegistry creates the repository of every app of the build, when missing, and
+// mints the build's push credential. A reused app's repository is ensured too: the call
+// is idempotent and confirms the repository is still the tenant's. Both run
+// under the tenant's identity, so a build cannot create or write another tenant's
+// repository; and nothing relies on the registry creating a repository on push.
+func (o *BuildOrchestrator) prepareRegistry(ctx context.Context, tenant string, projectRef naming.ProjectRef, plan deploycontracts.BuildPlan) ([]byte, error) {
+	for _, app := range plan.Apps {
+		if err := o.buildRegistry.EnsureRepository(ctx, tenant, projectRef, app.AppName); err != nil {
+			return nil, fmt.Errorf("the repository of app %q: %w", app.AppName, err)
+		}
+	}
+	config, err := o.buildRegistry.PushCredential(ctx, tenant)
+	if err != nil {
+		return nil, fmt.Errorf("the push credential: %w", err)
+	}
+	return config, nil
 }

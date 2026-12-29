@@ -66,7 +66,8 @@ func TestCloudBootstrapInstall_MapsDatabaseURLFromTheCredentialsSecretURIKey(t *
 	ref := envVar(t, c, "DATABASE_URL").ValueFrom.SecretKeyRef
 	require.NotNil(t, ref, "DATABASE_URL must come from a Secret key")
 	require.Equal(t, "loop-runtime-db-credentials", ref.Name)
-	require.Equal(t, "uri", ref.Key, "the credentials Secret stores the URL under `uri` (B35)")
+	require.Equal(t, "cloud-uri", ref.Key,
+		"loop-console connects as the non-owner loop_console role, stored under `cloud-uri`; `uri` is the owner's (#438)")
 }
 
 func TestCloudBootstrapInstall_PodsKeepTheLegacyAppLabelOutsideTheSelector(t *testing.T) {

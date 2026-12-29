@@ -12,10 +12,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 
@@ -35,16 +33,6 @@ type RegistryAPI interface {
 // ECR answers questions about the images in the repositories of the tenant registry.
 type ECR struct {
 	API RegistryAPI
-}
-
-// NewECRFromEnvironment returns the check with the default AWS configuration: the pod's
-// IRSA role, AWS_REGION, and AWS_ENDPOINT_URL when it is set (the AWS emulator on staging).
-func NewECRFromEnvironment(ctx context.Context) (ECR, error) {
-	cfg, err := config.LoadDefaultConfig(ctx)
-	if err != nil {
-		return ECR{}, fmt.Errorf("load AWS configuration for the tenant registry: %w", err)
-	}
-	return ECR{API: ecr.NewFromConfig(cfg)}, nil
 }
 
 // Holds reports whether repository holds digest. A missing image or repository is false;
@@ -73,16 +61,28 @@ func (e ECR) Holds(ctx context.Context, repository, digest string) (bool, error)
 // It asks the registry over the network, so the orchestrator calls it before it takes the
 // environment lock and checks the answer against the database under the lock (#820).
 type PresentImages struct {
-	Registry    ECR
+	// RegistryFor is the registry of a tenant's session: the API reads a tenant repository
+	// only as that tenant.
+	RegistryFor func(tenant string) ECR
 	RegistryURL string // REGISTRY_URL: "<host>/<repository prefix>"
 }
 
 // HeldImages satisfies builds.ImageRegistry: it returns the images of images that the
-// registry still holds, keyed by app name. images is not changed.
-func (p *PresentImages) HeldImages(ctx context.Context, tenantID, projectID string, images map[string]db.ReusedImage) (map[string]db.ReusedImage, error) {
+// registry still holds, keyed by app name. images is not changed. Each image is looked up
+// in the repository of the project id its build was recorded under (ReusedImage.ProjectRef):
+// an image a deleted project of the same name pushed is not there, and is built again.
+func (p *PresentImages) HeldImages(ctx context.Context, tenantID string, images map[string]db.ReusedImage) (map[string]db.ReusedImage, error) {
+	registry, err := naming.ParseTenantRegistry(p.RegistryURL)
+	if err != nil {
+		return nil, err
+	}
 	held := make(map[string]db.ReusedImage, len(images))
 	for app, img := range images {
-		ok, err := p.Registry.Holds(ctx, repositoryName(p.RegistryURL, tenantID, projectID, app), img.Digest)
+		image, err := registry.Image(tenantID, naming.ProjectRef(img.ProjectRef), app)
+		if err != nil {
+			return nil, err
+		}
+		ok, err := p.RegistryFor(tenantID).Holds(ctx, image.Repository, img.Digest)
 		if err != nil {
 			return nil, err
 		}
@@ -91,15 +91,4 @@ func (p *PresentImages) HeldImages(ctx context.Context, tenantID, projectID stri
 		}
 	}
 	return held, nil
-}
-
-// repositoryName is the repository of an app's image as the build pushes it
-// (naming.ImageTag), without the registry host and the tag.
-func repositoryName(registryURL, tenantID, projectID, app string) string {
-	ref := naming.ImageTag(strings.TrimSuffix(registryURL, "/"), tenantID, projectID, app, "tag")
-	ref = strings.TrimSuffix(ref, ":tag")
-	if i := strings.Index(ref, "/"); i >= 0 {
-		return ref[i+1:]
-	}
-	return ref
 }

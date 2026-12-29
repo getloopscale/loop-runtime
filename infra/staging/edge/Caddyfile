@@ -79,10 +79,11 @@ Disallow: /
 }
 
 # Workspace files, which the browser sends to and reads from the bucket through URLs that
-# loopstore presigns. The emulator answers every AWS API on one port, Secrets Manager and
+# loopstore presigns, and published skills, downloaded through URLs that loopskills presigns.
+# The emulator answers every AWS API on one port, Secrets Manager and
 # STS included, and serves a presigned request without asking any policy, so this site is
-# the only filter: it passes a presigned GET, PUT or HEAD of an object in the workspace
-# files bucket, answers the console's CORS preflight itself (the emulator answers OPTIONS
+# the only filter: it passes a presigned GET, PUT or HEAD of an object in those two
+# buckets, answers the console's CORS preflight itself (the emulator answers OPTIONS
 # 501), and answers everything else 404. The journey of
 # infra/tests/livetest/dogfood/journey_s3_edge_live_test.go proves the refusals.
 #
@@ -112,7 +113,7 @@ Disallow: /
 	}
 	@presigned {
 		method GET PUT HEAD
-		path /{$EDGE_S3_BUCKET}/*
+		path /{$EDGE_S3_BUCKET}/* /{$EDGE_S3_ARCHIVES_BUCKET}/*
 		not header Authorization *
 		expression `{query.X-Amz-Signature} != "" && {query.X-Amz-Credential}.endsWith("/us-east-1/s3/aws4_request")`
 	}
@@ -140,7 +141,7 @@ Disallow: /
 		reverse_proxy {$EDGE_ORIGIN} {
 			# The emulator refuses a request that carries Origin or Sec-Fetch-Site: cross-site,
 			# and the console is another site, so every upload and download from it failed
-			# (#314). Only presigned object requests of the workspace bucket get here, and none
+			# (#314). Only presigned object requests of the two buckets get here, and none
 			# of these headers is signed; the CORS answer is this site's, set above.
 			header_up -Origin
 			header_up -Referer

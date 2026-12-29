@@ -214,7 +214,7 @@ func (b *WorkflowBuilder) Build(spec deploycontracts.WorkflowSpec) (*forge.Workf
 	if err != nil {
 		return nil, err
 	}
-	volumes, err := b.buildVolumes(spec.TenantID)
+	volumes, err := b.buildVolumes(spec.TenantID, spec.BuildID)
 	if err != nil {
 		return nil, err
 	}
@@ -259,19 +259,11 @@ func (b *WorkflowBuilder) workflowTemplates(spec deploycontracts.WorkflowSpec, g
 	if err != nil {
 		return nil, "", fmt.Errorf("build main DAG: %w", err)
 	}
-	// The onExit DAG saves caches per language; Argo requires >= 1 task per
-	// DAG, so it is absent when no language caches.
-	onExitDAG, err := b.buildOnExitDAG(spec, groups)
-	if err != nil {
-		return nil, "", fmt.Errorf("build onExit DAG: %w", err)
-	}
-
+	// No onExit: the API completes a build when its Workflow ends, so a step after the DAG
+	// delayed every build (by 13 to 17 s for the cache save it held). The cache is saved
+	// inside the DAG (languageTasks).
 	templates := []forge.Templatable{mainDAG}
 	onExitName := ""
-	if onExitDAG != nil {
-		templates = append(templates, onExitDAG)
-		onExitName = onExitDAGName
-	}
 	// totalApps stays the whole plan: it decides the Dockerfile path
 	// (Dockerfile vs Dockerfile.<app>), which CreateBuildPlan resolved from it.
 	templates = append(templates, languageTemplates(groups, len(spec.Plan.Apps))...)
@@ -305,8 +297,8 @@ func languageTemplates(groups []languageGroup, totalApps int) []forge.Templatabl
 }
 
 // appDeliveryTemplates emits one app's delivery templates: the BuildKit build,
-// the cosign signature, the SBOM (non-fatal at the DAG level, see
-// appDeliveryTasks) and the SLSA attestation when enabled. Every app is
+// the cosign signature and, when attestation is enabled, the SBOM and the SLSA
+// attestation (see appDeliveryTasks). Every app is
 // delivered as a container image.
 func (b *WorkflowBuilder) appDeliveryTemplates(spec deploycontracts.WorkflowSpec, appPlan deploycontracts.AppBuildPlan) ([]forge.Templatable, error) {
 	buildkit, err := b.buildkitTemplateFromPlan(spec, appPlan)
@@ -325,13 +317,14 @@ func (b *WorkflowBuilder) appDeliveryTemplates(spec deploycontracts.WorkflowSpec
 			InsecureSkipSCT:  b.infraParams.CosignInsecureSkipSCT, // T1.2 CR-1 fix
 			SignerImage:      b.infraParams.CosignImage,
 		}),
-		syftScanTemplate(spec.TenantID, spec.ProjectID, spec.CommitSHA, spec.BuildID,
-			appPlan.AppName, appPlan.ImageTag, b.infraParams.RegistryInsecure, b.infraParams.SyftImage,
-			b.infraParams.objectStore()),
 	}
-	// T2.1 of plan 2026-05-27-tenant-build-pipeline-gaps-closure.
+	// Without an attestation the build makes no SBOM: the SBOM reconciler scans each release
+	// image after the build completed (internal/builds/sbom). The attestation needs the SBOM
+	// inside the build, and ADR D1 makes its failure fail the build.
 	if b.infraParams.CosignAttestEnabled {
-		templates = append(templates, cosignAttestTemplate(CosignAttestParams{
+		templates = append(templates, syftScanTemplate(spec.TenantID, spec.ProjectID, spec.CommitSHA, spec.BuildID,
+			appPlan.AppName, appPlan.ImageTag, b.infraParams.RegistryInsecure, b.infraParams.SyftImage,
+			b.infraParams.objectStore()), cosignAttestTemplate(CosignAttestParams{
 			AppName:          appPlan.AppName,
 			ImageTag:         appPlan.ImageTag,
 			SBOMLocalPath:    fmt.Sprintf("%s/sbom-%s.cdx.json", sbomLocalDir, appPlan.AppName),
@@ -500,69 +493,62 @@ func languageTasks(spec deploycontracts.WorkflowSpec, g languageGroup) []*forge.
 	// collapsed in T2.2 (B-068, B-157), and
 	// `TestEveryStrategyEmitsTheSameDockerfileStepName` fails if it returns.
 	dockerfileName := dockerfileStepTemplate + suffix
-	return append(tasks,
+	tasks = append(tasks,
 		inlineTask(validateName, validateName, []string{"clone-repo"}),
 		inlineTask(installName, installName, []string{restoreName, validateName}),
 		inlineTask(scanName, scanName, []string{installName}),
 		inlineTask(buildName, buildName, []string{installName}),
 		inlineTask(dockerfileName, dockerfileName, []string{buildName, scanName}),
 	)
+	if g.Strategy.CacheKey() == "" {
+		return tasks
+	}
+	// The cache is saved once the Dockerfile step is done, after every step that writes the
+	// workspace, and beside the image build, which only reads it. Best effort: its failure is
+	// tolerated (continueOn, and bestEffortStepPrefixes for the build's outcome) and no step
+	// waits for it.
+	//
+	// A build that fails before the Dockerfile step saves no cache. The onExit it replaced
+	// saved one after every build, failed or not, but that cache held a workspace the build
+	// had not finished writing.
+	saveCache := cwtTask("save-cache"+suffix, "loop-runtime-cache-save", "save-cache", []string{dockerfileName}, map[string]string{
+		"tenant-id":  spec.TenantID,
+		"project-id": spec.ProjectID,
+		"cache-key":  g.Strategy.CacheKey(),
+		"cache-dirs": strings.Join(g.Strategy.CacheDirs(), ","),
+	})
+	saveCache.ContinueOn = &model.ContinueOn{Failed: true}
+	return append(tasks, saveCache)
 }
 
 // appDeliveryTasks wires one app's delivery tasks after its language group's
-// steps: build-image, sign-image, the SBOM and the attestation when enabled.
+// steps: build-image, sign-image and, when attestation is enabled, the SBOM and the
+// attestation.
 func (b *WorkflowBuilder) appDeliveryTasks(spec deploycontracts.WorkflowSpec, groups []languageGroup, appPlan deploycontracts.AppBuildPlan) []*forge.Task {
 	suffix := suffixForStrategy(groups, ResolveStrategyForApp(appSpecFromPlan(appPlan)).Name())
 
 	buildTaskName := naming.BuildImageStepName(appPlan.AppName)
 	signTaskName := naming.SignStepName(appPlan.AppName)
-	sbomTaskName := naming.SBOMStepName(appPlan.AppName)
-	// Sprint 6 / T1.1: the SBOM runs after the signature with
-	// continueOn.failed — best-effort observability, not a hard gate.
-	sbomTask := inlineTask(sbomTaskName, sbomTaskName, []string{signTaskName})
-	sbomTask.ContinueOn = &model.ContinueOn{Failed: true}
 	tasks := []*forge.Task{
 		inlineTask(buildTaskName, buildTaskName, []string{dockerfileStepTemplate + suffix}),
 		inlineTask(signTaskName, signTaskName, []string{buildTaskName}),
-		sbomTask,
 	}
-
+	if !b.infraParams.CosignAttestEnabled {
+		// The SBOM reconciler makes the SBOM after the build completed.
+		return tasks
+	}
+	// The SBOM the attestation carries is best effort on its own (continueOn.failed): a
+	// release whose SBOM step failed stays pending, and the reconciler scans it. It scans the
+	// digest BuildKit wrote, which the signature does not change, so it runs beside the
+	// signature.
+	sbomTaskName := naming.SBOMStepName(appPlan.AppName)
+	sbomTask := inlineTask(sbomTaskName, sbomTaskName, []string{buildTaskName})
+	sbomTask.ContinueOn = &model.ContinueOn{Failed: true}
 	// v1.1 EC-NEW-5: attest depends on BOTH sign and sbom — SLSA L3 needs the
 	// attestation linked to a signature already in Rekor. No continueOn: per
 	// ADR D1 an attestation failure FAILS the build.
-	if b.infraParams.CosignAttestEnabled {
-		attestTaskName := naming.AttestStepName(appPlan.AppName)
-		tasks = append(tasks, inlineTask(attestTaskName, attestTaskName, []string{signTaskName, sbomTaskName}))
-	}
-	return tasks
-}
-
-// buildOnExitDAG constructs the finalize DAG (always runs, even on failure).
-// REVIEW-AP-3: saves cache per-language (each language has different cache dirs).
-func (b *WorkflowBuilder) buildOnExitDAG(spec deploycontracts.WorkflowSpec, groups []languageGroup) (*forge.DAG, error) {
-	dag := &forge.DAG{Name: onExitDAGName}
-
-	var tasks []*forge.Task
-
-	for _, g := range groups {
-		if g.Strategy.CacheKey() != "" {
-			taskName := "save-cache" + g.Suffix
-			tasks = append(tasks, cwtTask(taskName, "loop-runtime-cache-save", "save-cache", nil, map[string]string{
-				"tenant-id":  spec.TenantID,
-				"project-id": spec.ProjectID,
-				"cache-key":  g.Strategy.CacheKey(),
-				"cache-dirs": strings.Join(g.Strategy.CacheDirs(), ","),
-			}))
-		}
-	}
-
-	if len(tasks) == 0 {
-		return nil, nil // No cache to save — skip onExit DAG entirely
-	}
-	if err := dag.AddTasks(tasks...); err != nil {
-		return nil, err
-	}
-	return dag, nil
+	attestTaskName := naming.AttestStepName(appPlan.AppName)
+	return append(tasks, sbomTask, inlineTask(attestTaskName, attestTaskName, []string{signTaskName, sbomTaskName}))
 }
 
 // buildVolumes returns the workflow-level volumes for the BuildKit build engine.
@@ -583,10 +569,11 @@ func (b *WorkflowBuilder) buildOnExitDAG(spec deploycontracts.WorkflowSpec, grou
 // D4 dev-fallback: in development the Fulcio config has not yet been
 // upgraded to accept per-tenant audiences, so we keep the legacy shared
 // "sigstore" audience. Staging + production use the per-tenant form.
-func (b *WorkflowBuilder) buildVolumes(tenantID string) ([]forge.VolumeBuilder, error) {
+func (b *WorkflowBuilder) buildVolumes(tenantID, buildID string) ([]forge.VolumeBuilder, error) {
 	vols := []forge.VolumeBuilder{
-		// Registry credentials for BuildKit push — mounted at /home/user/.docker/ in each build container.
-		&forge.SecretVolume{BaseVolume: forge.BaseVolume{Name: secretRegistryConfig}, SecretName: secretRegistryConfig},
+		// The build's own registry credential, its tenant's (naming.RegistrySecretName),
+		// mounted at /home/user/.docker/ in each registry step.
+		&forge.SecretVolume{BaseVolume: forge.BaseVolume{Name: secretRegistryConfig}, SecretName: naming.RegistrySecretName(buildID)},
 		// Sprint 6: cosign signing key for image signing after build.
 		&forge.SecretVolume{BaseVolume: forge.BaseVolume{Name: secretCosignKey}, SecretName: secretCosignKey},
 	}

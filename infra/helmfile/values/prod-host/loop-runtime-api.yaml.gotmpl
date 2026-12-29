@@ -1,0 +1,52 @@
+# prod-host overlay for loop-runtime-api: the control plane without a delivery plane
+# (#1912). It answers the console's account, key and observability calls, and every route
+# that needs a cell answers 409 NO_DELIVERY_PLANE. Its Secrets are written before the sync
+# by infra/prod-host/prod-host.sh secrets (infra/prod-host/secrets.json).
+global:
+  registry: {{ required "platformImages.registry is not set" .Values.platformImages.registry | trimSuffix "/" }}
+
+image:
+  repository: loopruntime-api
+  tag: {{ required "platformImages.tags.loopruntime-api is not set" (index .Values.platformImages.tags "loopruntime-api") | quote }}
+  pullPolicy: IfNotPresent
+
+# Every image here answers an anonymous pull.
+imagePullSecrets: []
+
+config:
+  deliveryPlane: none
+  loopRuntimeEnv: "production"
+  loopRuntimeAdminApi: "true"
+  loopRuntimeTrustedProxyCidrs: {{ .Values.traefik.forwardedHeadersTrustedIPs | join "," | quote }}
+  # loop-console signs every call it makes (ADR 2026-05-13); the API trusts its public key
+  # from loop-runtime-service-auth-ed25519-pub (the chart's keyRefs).
+  loopRuntimeServiceAuthRequireSignatureV2: "true"
+  baseDomain: {{ .Values.domain | quote }}
+  corsAllowedOrigin: {{ .Values.dashboardOrigin | quote }}
+  jwtIssuer: {{ printf "%s/" (.Values.publicAuthUrl | trimSuffix "/") | quote }}
+  jwksUrl: "http://ory-hydra-public.loop-runtime-auth.svc.cluster.local:4444/.well-known/jwks.json"
+  minioEndpoint: ""
+  # No Argo CD, no Gitea and no Loki run here: the API calls none of them.
+  argocdUrl: ""
+  giteaUrl: ""
+  lokiUrl: ""
+  mgmtKubeContext: "in-cluster"
+  buildKubeContext: "in-cluster"
+  runtimeKubeContext: "in-cluster"
+
+# Nothing polls the cells' metrics: there is no cell.
+dataPlanePoller:
+  enabled: false
+
+secretFetchLoadBalancer:
+  enabled: false
+
+# public-routes serves the API on the app host, under /engine: the API has no host of its own,
+# so no route and no certificate of its own either.
+ingressRoute:
+  enabled: false
+
+# No Prometheus Operator, so no ServiceMonitor CRD, runs here.
+metrics:
+  serviceMonitor:
+    enabled: false

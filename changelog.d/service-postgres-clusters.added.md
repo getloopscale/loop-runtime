@@ -1,0 +1,1 @@
+`servicePostgres.clusters` gives a data-plane service a PostgreSQL cluster of its own, as the ADR of 2026-12-01 decided for production, with its archive under its own name in the bucket of the platform's backups. loopskills is the first, on preprod, as `loopskills-postgres`: three instances, and a database that a restore brings back without touching the other services (#1868)

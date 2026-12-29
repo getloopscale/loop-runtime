@@ -74,8 +74,8 @@ func (g *commandGateway) Observe(context.Context, cellapi.Observation) (string, 
 func (g *commandGateway) ReportStatus(context.Context, cellapi.Status) (bool, error) {
 	return false, nil
 }
-func (g *commandGateway) StatusVersions(_ context.Context, uids []string) ([]int64, error) {
-	return make([]int64, len(uids)), nil
+func (g *commandGateway) StatusVersions(_ context.Context, uids []string, _ []cellapi.CandidateRef) ([]int64, []cellapi.CandidateOutcome, error) {
+	return make([]int64, len(uids)), noOutcomes(len(uids)), nil
 }
 
 // replies is what the agent answered for its commands.

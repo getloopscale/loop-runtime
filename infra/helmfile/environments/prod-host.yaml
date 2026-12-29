@@ -1,0 +1,196 @@
+# Helmfile environment: prod-host
+#
+# The first production (#1910): one k3s node on the second staging host, apart from
+# staging's Docker engine (infra/prod-host/prod-host.sh installs k3s, its firewall and the
+# Secrets). It serves app.getloopscale.com and auth.getloopscale.com behind Cloudflare,
+# which alone reaches it (Authenticated Origin Pulls). Its tenant is the factory, which uses LoopTrace through the console.
+#
+# No delivery plane (profile.deliveryPlane: false): no build cluster, no cell, no Gitea,
+# no Argo CD and no operator. loop-runtime-api runs with LOOP_RUNTIME_DELIVERY_PLANE=none
+# (#1912). Only core.helmfile is synced here, and only the releases
+# infra/prod-host/core-selectors.txt selects.
+#
+# No secret store: every Secret a release reads by name is written before the sync from
+# the files in /etc/loopscale-prod/secrets (infra/prod-host/prod-host.sh secrets, the list
+# in infra/prod-host/secrets.tsv). Nothing secret is a helmfile value.
+
+domain: getloopscale.com
+dnsZone: getloopscale.com
+vaultEnabled: false
+clusterRole: prod-host
+clusterTopology: single-cluster
+
+replicas:
+  api: 1
+
+resources:
+  default:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+# The images, ours and the services', in the public registry: every one of them answers an
+# anonymous pull, so no pull Secret exists here. Each pin names one build and its digest.
+platformImages:
+  registry: "ghcr.io/getloopscale/"
+  tags:
+    # TODO(#1912): the first develop build with LOOP_RUNTIME_DELIVERY_PLANE, once 8d01a3a86
+    # merges; the build below exits at boot without a cell.
+    loopruntime-api: "develop-1d588e4"
+    loopconsole: "3.3.2@sha256:e3aab86b6589a902efceafc71e51d488edebc796ffd89e5942e362b83abc2899"
+    loopconsole-dashboard: "3.3.2@sha256:71e83ff3abe50c316cba3f736fb6563a2a59229353469ade568edabfc341ef2d"
+    # develop fff0776 of loop-trace: the decisions API and the per-workspace judge keys.
+    looptrace: "develop-fff0776@sha256:a84e2f28fc1afa513e29f4a688ef1c49a8834c98fb33bf649d86983587dc8af8"
+
+# The control plane's database and the data-plane services' share one CloudNativePG cluster
+# of one instance: the machine is one node. Its volumes are k3s's local-path, under
+# /var/lib/loopscale-prod/storage.
+platformPostgres:
+  enabled: true
+  image: "ghcr.io/cloudnative-pg/postgresql:19.0-standard-trixie@sha256:6f17393bf934a41fec47439306a17e087c5c2f419ddd5bf4b8dc0241da4bceb0"
+  instances: 1
+  storage: 20Gi
+  walStorage: 5Gi
+  cpu: 500m
+  memory: 1Gi
+  # WAL and base backups go to S3 in the production account, under the one prefix the
+  # session may write. That session (Roles Anywhere, one hour, renewed every 20 minutes by
+  # infra/prod-host/backup-credentials.sh) may delete nothing, so the plugin keeps no
+  # retention: the bucket's Object Lock holds each object 30 days and expires it at 31.
+  backup:
+    bucket: loop-runtime-prod-host-postgres-backups-303316376572
+    path: platform-postgres
+    region: us-east-1
+    credentialsSecret: platform-postgres-backup-credentials
+    retention: ""
+  databases:
+    # loop-runtime-api's schema. database-bootstrap migrates it as the owner and creates the
+    # roles the API, its background pool and loop-console connect as
+    # (../scripts/production/provision-db-roles.sql).
+    - name: loop_runtime
+      owner: loop_runtime
+      passwordSecret: loop-runtime-owner-postgres-role
+      ownerCreaterole: true
+    - name: kratos
+      owner: kratos
+      passwordSecret: kratos-postgres-role
+    - name: hydra
+      owner: hydra
+      passwordSecret: hydra-postgres-role
+    - name: looptrace
+      owner: looptrace
+      passwordSecret: looptrace-postgres-role
+      roles:
+        - { name: looptrace_worker, passwordSecret: looptrace-worker-postgres-role, inRoles: [looptrace] }
+  # The clients outside loop-runtime-data-plane verify the server (sslmode=verify-full):
+  # cert-manager issues its certificate from the authority platform-postgres-trust keeps,
+  # and trust-manager copies that authority into these namespaces.
+  verifiedClientNamespaces:
+    - loop-runtime-auth
+    - loop-runtime-system
+  # The clients outside loop-runtime-data-plane, by release: every pod of one (Kratos's
+  # courier and migrations too) carries app.kubernetes.io/instance with its name.
+  directClients:
+    - namespace: loop-runtime-system
+      podLabels: { app.kubernetes.io/instance: loop-runtime-api }
+    - namespace: loop-runtime-system
+      podLabels: { app.kubernetes.io/instance: database-bootstrap }
+    - namespace: loop-runtime-system
+      podLabels: { app.kubernetes.io/instance: loop-console }
+    - namespace: loop-runtime-auth
+      podLabels: { app.kubernetes.io/instance: ory-kratos }
+    - namespace: loop-runtime-auth
+      podLabels: { app.kubernetes.io/instance: ory-hydra }
+
+# database-bootstrap without a secret store: platform-postgres creates every database, so
+# the Job creates none, and its credentials Secret comes from prod-host.sh secrets.
+databaseBootstrap:
+  enabled: true
+  databases: []
+
+dataPlane:
+  services:
+    # LoopTrace alone: the console runs without loopmem (its /v1/memory routes exist only
+    # where LOOPMEM_BASE_URL is set), and the factory reads traces, not memories.
+    - looptrace
+
+inClusterPostgres: false
+underlyingStorageClass: ""
+cells: []
+dynamicRouter: false
+
+uiBaseUrl: "https://app.getloopscale.com"
+# The console's server answers on the app host (public-routes), so the browser's origin
+# for the API and Hydra's login and consent pages is the app host too.
+dashboardOrigin: "https://app.getloopscale.com"
+publicAuthUrl: "https://auth.getloopscale.com"
+cookieDomain: "getloopscale.com"
+corsAllowedOrigins:
+  - "https://app.getloopscale.com"
+allowedReturnUrls:
+  - "https://app.getloopscale.com"
+  - "https://app.getloopscale.com/"
+
+# The routes serve the default certificate of Traefik's TLS store, Cloudflare Origin CA's
+# (../helm/traefik/values-host-network.yaml.gotmpl): no ACME issuer and no DNS token here.
+publicRoutes:
+  enabled: true
+  certIssuer: CFManaged
+
+dashboardRoute:
+  login: /login
+  register: /register
+  recovery: /recovery
+  verification: /verification
+  settings: /settings
+  error: /login
+
+profile:
+  highAvailability: false       # multi-replica Gitea on NFS (values-ha.yaml), distributed MinIO, KEDA HA overlays
+  managedRedis: false           # Gitea uses a managed Redis; the in-cluster gitea-redis release is not installed
+  kedaHttpAddon: false          # install the KEDA HTTP add-on on the cells
+  staticAssets: false           # install the static-assets server on the cells
+  loopRuntimeCloud: true        # install the control plane (loop-console), unless clusterRole is standalone
+  smokeTest: false              # run the post-install smoke-test release
+  localObjectStore: false       # in-cluster MinIO is the object store: deterministic dev root password, Velero waits for it
+  inClusterObjectStore: false   # the in-cluster MinIO release is the object store (false: the buckets are managed S3)
+  awsSecretsManager: false      # secrets come from AWS Secrets Manager through External Secrets with IRSA; also bootstraps the managed database
+  localSecrets: false           # false reads every secret from a Kubernetes Secret, written by prod-host.sh secrets
+  awsLoadBalancerController: false  # install the AWS Load Balancer Controller and publish the edge through an ALB
+  clusterAutoscaler: false      # install Karpenter and the node pools infra-live hands the install (LOOP_RUNTIME_AUTOSCALING)
+  localRegistry: false          # cells admit images from the local k3d registry (k3d-loop-runtime-registry:5000)
+  secretFetchBroker: false      # install the ESO secret-fetch broker (loop-runtime-broker) on the cells
+  deliveryPlane: false          # no build cluster, no cell, no Gitea, Argo CD or operator (#1912)
+
+traefik:
+  # Traefik binds the host's 443 (../helm/traefik/values-host-network.yaml.gotmpl).
+  hostNetwork: true
+  nodeSpread: preferred
+  # Cloudflare's ranges, the only peers that reach 443 (infra/prod-host/cloudflare-ips.txt,
+  # the firewall's list; a test holds the two equal).
+  forwardedHeadersTrustedIPs:
+    - 173.245.48.0/20
+    - 103.21.244.0/22
+    - 103.22.200.0/22
+    - 103.31.4.0/22
+    - 141.101.64.0/18
+    - 108.162.192.0/18
+    - 190.93.240.0/20
+    - 188.114.96.0/20
+    - 197.234.240.0/22
+    - 198.41.128.0/17
+    - 162.158.0.0/15
+    - 104.16.0.0/13
+    - 104.24.0.0/14
+    - 172.64.0.0/13
+    - 131.0.72.0/22
+    - 2400:cb00::/32
+    - 2606:4700::/32
+    - 2803:f800::/32
+    - 2405:b500::/32
+    - 2405:8100::/32
+    - 2a06:98c0::/29
+    - 2c0f:f248::/32

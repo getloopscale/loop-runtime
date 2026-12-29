@@ -464,6 +464,61 @@ BEGIN
 END
 $$;
 
+-- Name: delivery_candidate_outcomes(text, uuid[], bigint[], bigint[]); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_candidate_outcomes(p_cell_id text, p_environment_uids uuid[], p_placement_epochs bigint[], p_revisions bigint[]) RETURNS TABLE(outcome text, active_revision bigint)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+BEGIN
+    PERFORM public.delivery_worker_call_alone('delivery_candidate_outcomes');
+    IF num_nulls(p_cell_id, p_environment_uids, p_placement_epochs, p_revisions) > 0
+       OR array_position(p_environment_uids, NULL) IS NOT NULL
+       OR array_position(p_placement_epochs, NULL) IS NOT NULL
+       OR array_position(p_revisions, NULL) IS NOT NULL THEN
+        RAISE EXCEPTION 'delivery_candidate_outcomes takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    IF cardinality(p_placement_epochs) <> cardinality(p_environment_uids)
+       OR cardinality(p_revisions) <> cardinality(p_environment_uids) THEN
+        RAISE EXCEPTION 'delivery_candidate_outcomes: % environments, % epochs and % revisions',
+            cardinality(p_environment_uids), cardinality(p_placement_epochs), cardinality(p_revisions)
+            USING ERRCODE = 'LD006';
+    END IF;
+    IF cardinality(p_environment_uids) > 1000 THEN
+        RAISE EXCEPTION 'delivery_candidate_outcomes: % environments, above 1000', cardinality(p_environment_uids)
+            USING ERRCODE = 'LD006';
+    END IF;
+    IF EXISTS (SELECT 1 FROM unnest(p_placement_epochs, p_revisions) AS c(epoch, revision)
+               WHERE c.epoch < 0 OR c.revision < 0) THEN
+        RAISE EXCEPTION 'delivery_candidate_outcomes: an epoch or a revision below 0' USING ERRCODE = 'LD006';
+    END IF;
+    RETURN QUERY
+    SELECT CASE
+               WHEN r.environment_uid IS NULL THEN 'none'
+               WHEN r.placement_epoch <> u.epoch THEN 'superseded'
+               -- A revision recorded without an operation (000092) ends by its settlement,
+               -- which activates nothing: in flight until then, superseded once a later
+               -- revision of the environment is recorded, and none in between.
+               WHEN o.environment_uid IS NULL AND e.inflight_operation_id = r.operation_id THEN 'in_flight'
+               WHEN o.environment_uid IS NULL AND EXISTS (
+                   SELECT 1 FROM public.delivery_revisions later
+                   WHERE later.environment_uid = r.environment_uid AND later.revision > r.revision) THEN 'superseded'
+               WHEN o.environment_uid IS NULL THEN 'none'
+               ELSE o.state
+           END::text,
+           CASE WHEN r.environment_uid IS NULL THEN 0 ELSE COALESCE(e.active_revision, 0) END::bigint
+    FROM unnest(p_environment_uids, p_placement_epochs, p_revisions) WITH ORDINALITY AS u(environment_uid, epoch, revision, n)
+    LEFT JOIN public.delivery_revisions r
+      ON r.environment_uid = u.environment_uid AND r.revision = u.revision AND r.cell_id = p_cell_id
+    LEFT JOIN public.delivery_operations o
+      ON o.environment_uid = r.environment_uid AND o.operation_id = r.operation_id
+    LEFT JOIN public.delivery_environments e
+      ON e.environment_uid = r.environment_uid
+    ORDER BY u.n;
+END
+$$;
+
 -- Name: delivery_claim_commands(text, double precision, integer); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.delivery_claim_commands(p_cell_id text, p_lease_seconds double precision, p_batch integer) RETURNS TABLE(id uuid, tenant_id text, environment_uid uuid, cell_id text, placement_epoch bigint, revision bigint, kind text, snapshot_digest text, claim_id uuid, claim_expires_at timestamp with time zone, attempts integer, operation_id uuid, operation_kind text, snapshot bytea)
@@ -1985,6 +2040,18 @@ CREATE FUNCTION public.metering_split_head(expected timestamp with time zone, ma
 CREATE FUNCTION public.metering_split_tail(expected timestamp with time zone, max_delta interval) RETURNS interval
     LANGUAGE sql STABLE PARALLEL SAFE
     AS $$ SELECT GREATEST(LEAST(metering_period_end(expected), LEAST(now(), expected + max_delta)) - expected, interval '0') $$;
+
+-- Name: platform_events_stamp_event_id(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.platform_events_stamp_event_id() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+    NEW.payload := NEW.payload || jsonb_build_object('event_id', NEW.id::text);
+    RETURN NEW;
+END;
+$$;
 
 -- Name: populate_cell_id_from_tenant(); Type: FUNCTION; Schema: public; Owner: -
 
@@ -3768,7 +3835,33 @@ ALTER TABLE ONLY public.github_installations FORCE ROW LEVEL SECURITY;
 CREATE TABLE public.github_webhook_deliveries (
     delivery_id text NOT NULL,
     event_type text NOT NULL,
-    received_at timestamp with time zone DEFAULT now() NOT NULL
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
+    payload bytea,
+    state text DEFAULT 'pending'::text NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    lease_until timestamp with time zone,
+    lease_token uuid,
+    last_error text DEFAULT ''::text NOT NULL,
+    completed_at timestamp with time zone,
+    subject text,
+    seq bigint NOT NULL,
+    CONSTRAINT github_webhook_deliveries_completed_at_check CHECK (((state = ANY (ARRAY['completed'::text, 'superseded'::text])) = (completed_at IS NOT NULL))),
+    CONSTRAINT github_webhook_deliveries_last_error_size_check CHECK ((octet_length(last_error) <= 4096)),
+    CONSTRAINT github_webhook_deliveries_payload_size_check CHECK (((payload IS NULL) OR (octet_length(payload) <= 10485760))),
+    CONSTRAINT github_webhook_deliveries_pending_payload_check CHECK (((state <> 'pending'::text) OR (payload IS NOT NULL))),
+    CONSTRAINT github_webhook_deliveries_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'completed'::text, 'dead'::text, 'superseded'::text])))
+);
+
+-- Name: github_webhook_deliveries_seq_seq; Type: SEQUENCE; Schema: public; Owner: -
+
+ALTER TABLE public.github_webhook_deliveries ALTER COLUMN seq ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.github_webhook_deliveries_seq_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
 );
 
 -- Name: idempotency_keys; Type: TABLE; Schema: public; Owner: -
@@ -4188,10 +4281,17 @@ CREATE TABLE public.release_app_attestations (
     cell_id text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    sbom_status text DEFAULT 'pending'::text NOT NULL,
+    sbom_failure text,
+    sbom_attempts integer DEFAULT 0 NOT NULL,
     CONSTRAINT release_app_attestations_digest_format CHECK ((image_digest ~~ 'sha256:%'::text)),
     CONSTRAINT release_app_attestations_id_format CHECK ((id ~~ 'raa-%'::text)),
+    CONSTRAINT release_app_attestations_sbom_attempts_nonneg CHECK ((sbom_attempts >= 0)),
     CONSTRAINT release_app_attestations_sbom_count_nonneg CHECK (((sbom_component_count IS NULL) OR (sbom_component_count >= 0))),
-    CONSTRAINT release_app_attestations_sbom_format_value CHECK (((sbom_format IS NULL) OR (sbom_format = ANY (ARRAY['cyclonedx-json'::text, 'spdx-json'::text]))))
+    CONSTRAINT release_app_attestations_sbom_failed_says_why CHECK (((sbom_status <> 'failed'::text) OR (sbom_failure IS NOT NULL))),
+    CONSTRAINT release_app_attestations_sbom_format_value CHECK (((sbom_format IS NULL) OR (sbom_format = ANY (ARRAY['cyclonedx-json'::text, 'spdx-json'::text])))),
+    CONSTRAINT release_app_attestations_sbom_ready_named CHECK (((sbom_status <> 'ready'::text) OR (sbom_s3_key IS NOT NULL))),
+    CONSTRAINT release_app_attestations_sbom_status_value CHECK ((sbom_status = ANY (ARRAY['pending'::text, 'ready'::text, 'failed'::text])))
 );
 
 ALTER TABLE ONLY public.release_app_attestations FORCE ROW LEVEL SECURITY;
@@ -5618,6 +5718,10 @@ CREATE INDEX idx_registry_repository_deletions_due ON public.registry_repository
 
 CREATE INDEX idx_release_app_attestations_release ON public.release_app_attestations USING btree (release_id);
 
+-- Name: idx_release_app_attestations_sbom_pending; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_release_app_attestations_sbom_pending ON public.release_app_attestations USING btree (tenant_id, image_digest) WHERE (sbom_status = 'pending'::text);
+
 -- Name: idx_release_app_attestations_signed; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_release_app_attestations_signed ON public.release_app_attestations USING btree (tenant_id, signed_at) WHERE (signed_at IS NOT NULL);
@@ -5766,9 +5870,21 @@ CREATE UNIQUE INDEX idx_users_github_id_unique ON public.users USING btree (gith
 
 CREATE UNIQUE INDEX idx_users_username_unique ON public.users USING btree (username);
 
+-- Name: idx_webhook_deliveries_completed; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_webhook_deliveries_completed ON public.github_webhook_deliveries USING btree (completed_at) WHERE (state = ANY (ARRAY['completed'::text, 'superseded'::text]));
+
+-- Name: idx_webhook_deliveries_due; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_webhook_deliveries_due ON public.github_webhook_deliveries USING btree (next_attempt_at) WHERE (state = 'pending'::text);
+
 -- Name: idx_webhook_deliveries_received; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_webhook_deliveries_received ON public.github_webhook_deliveries USING btree (received_at);
+
+-- Name: idx_webhook_deliveries_subject; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_webhook_deliveries_subject ON public.github_webhook_deliveries USING btree (subject, seq) WHERE (subject IS NOT NULL);
 
 -- Name: idx_webhook_events_type; Type: INDEX; Schema: public; Owner: -
 
@@ -5893,6 +6009,10 @@ CREATE CONSTRAINT TRIGGER delivery_operations_name_a_release AFTER INSERT ON pub
 -- Name: delivery_revisions delivery_revisions_operation_guard; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE TRIGGER delivery_revisions_operation_guard BEFORE INSERT ON public.delivery_revisions FOR EACH ROW EXECUTE FUNCTION public.delivery_revisions_operation_guard();
+
+-- Name: platform_events platform_events_event_id; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER platform_events_event_id BEFORE INSERT OR UPDATE OF id, payload ON public.platform_events FOR EACH ROW EXECUTE FUNCTION public.platform_events_stamp_event_id();
 
 -- Name: releases releases_attestation_url_audit; Type: TRIGGER; Schema: public; Owner: -
 

@@ -153,6 +153,8 @@ kubeconfig*
 !.env.example
 Taskfile.local.yml
 *.pem
+# Cloudflare's public origin-pull CA, which prod-host's Traefik verifies Cloudflare with.
+!infra/prod-host/cloudflare-origin-pull-ca.pem
 *.key
 credentials.json
 secrets.yaml

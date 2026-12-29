@@ -81,7 +81,8 @@ func TestJourneyPlanRefusesGroupsTheFileDoesNotRecord(t *testing.T) {
 }
 
 // The budget is the slowest of the bounds a round can end by (the groups' total over the
-// places, the longest-first schedule, and the screen pass after the groups of its identity),
+// places, the longest-first schedule, and the screen pass, which runs beside the groups from the
+// start),
 // plus 15%, plus the preamble before the first group.
 func TestJourneyPlanBudgetTakesTheSlowestBound(t *testing.T) {
 	cases := []struct {
@@ -89,12 +90,10 @@ func TestJourneyPlanBudgetTakesTheSlowestBound(t *testing.T) {
 		groups map[string]int
 		want   int
 	}{
-		// The screen pass waits for validate's group (0 to 100) and runs 300 s: it ends last.
-		{"screens", map[string]int{"validate: v": 100, "a: x": 100, "b: y": 100}, int(math.Ceil(400*1.15)) + 10},
+		// The screen pass runs 300 s from the start, past the groups' 200 s on two places.
+		{"screens", map[string]int{"validate: v": 100, "a: x": 100, "b: y": 100}, int(math.Ceil(300*1.15)) + 10},
 		// The longest-first schedule: 400 on one place, 100 + 100 + 100 on the other.
 		{"schedule", map[string]int{"validate: v": 100, "a: x": 400, "b: y": 100, "c: z": 100}, int(math.Ceil(400*1.15)) + 10},
-		// No group of the pass's identity: the pass starts once every group ended.
-		{"no identity", map[string]int{"a: x": 100, "b: y": 100, "c: z": 100}, int(math.Ceil(500*1.15)) + 10},
 	}
 	for _, c := range cases {
 		durations := writeDurations(t, c.groups, 300, 10)
@@ -104,7 +103,7 @@ func TestJourneyPlanBudgetTakesTheSlowestBound(t *testing.T) {
 		slices.SortStableFunc(names, func(a, b string) int {
 			return cmp.Compare(boolInt(!strings.HasPrefix(a, "validate:")), boolInt(!strings.HasPrefix(b, "validate:")))
 		})
-		args := append([]string{"budget", durations, "2", "validate"}, names...)
+		args := append([]string{"budget", durations, "2"}, names...)
 		out, err := journeyPlan(t, args...)
 		if err != nil {
 			t.Fatalf("%s: journey-plan.sh budget failed: %v\n%s", c.name, err, out)
@@ -115,7 +114,7 @@ func TestJourneyPlanBudgetTakesTheSlowestBound(t *testing.T) {
 	}
 	// The total over the places bounds a round whose groups cannot share them evenly.
 	durations := writeDurations(t, map[string]int{"a: x": 300, "b: y": 300, "c: z": 300}, 0, 0)
-	out, err := journeyPlan(t, "budget", durations, "3", "validate", "a: x", "b: y", "c: z")
+	out, err := journeyPlan(t, "budget", durations, "3", "a: x", "b: y", "c: z")
 	if err != nil || strings.TrimSpace(out) != strconv.Itoa(int(math.Ceil(300*1.15))) {
 		t.Errorf("three equal groups on three places: budget %q (%v), want %d", out, err, int(math.Ceil(300*1.15)))
 	}
@@ -189,11 +188,11 @@ func TestStagingValidateRunsTheLongestGroupsFirst(t *testing.T) {
 		t.Fatalf("the deadline %q is no time: %v", plan[0], err)
 	}
 	settings := readRepoFile(t, "infra", "validate", "environments", "staging.sh")
-	slots := regexp.MustCompile(`(?m)^JOURNEY_GROUPS_MAX_PARALLEL=(\d+)$`).FindStringSubmatch(settings)
+	slots := regexp.MustCompile(`(?m)^JOURNEY_PLAN_PLACES=(\d+)$`).FindStringSubmatch(settings)
 	if slots == nil {
-		t.Fatal("staging sets no JOURNEY_GROUPS_MAX_PARALLEL")
+		t.Fatal("staging sets no JOURNEY_PLAN_PLACES")
 	}
-	out, err := journeyPlan(t, append([]string{"budget", filepath.Join(repoRoot(), stagingDurations), slots[1], "validate"}, groups...)...)
+	out, err := journeyPlan(t, append([]string{"budget", filepath.Join(repoRoot(), stagingDurations), slots[1]}, groups...)...)
 	if err != nil {
 		t.Fatalf("journey-plan.sh budget failed: %v\n%s", err, out)
 	}
@@ -220,11 +219,11 @@ func TestTheValidateUnitAllowsTheBudgetOfTheRecordedDurations(t *testing.T) {
 		t.Fatalf("%v\n%s", run.err, run.out)
 	}
 	settings := readRepoFile(t, "infra", "validate", "environments", "staging.sh")
-	slots := regexp.MustCompile(`(?m)^JOURNEY_GROUPS_MAX_PARALLEL=(\d+)$`).FindStringSubmatch(settings)
+	slots := regexp.MustCompile(`(?m)^JOURNEY_PLAN_PLACES=(\d+)$`).FindStringSubmatch(settings)
 	if slots == nil {
-		t.Fatal("staging sets no JOURNEY_GROUPS_MAX_PARALLEL")
+		t.Fatal("staging sets no JOURNEY_PLAN_PLACES")
 	}
-	args := append([]string{"budget", filepath.Join(repoRoot(), stagingDurations), slots[1], "validate"}, strings.Split(strings.TrimSpace(run.groups), "\n")...)
+	args := append([]string{"budget", filepath.Join(repoRoot(), stagingDurations), slots[1]}, strings.Split(strings.TrimSpace(run.groups), "\n")...)
 	out, err := journeyPlan(t, args...)
 	if err != nil {
 		t.Fatalf("journey-plan.sh budget failed: %v\n%s", err, out)

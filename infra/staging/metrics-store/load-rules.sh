@@ -22,8 +22,11 @@ trap 'rm -rf "$staged"' EXIT
 mkdir "$staged/new" "$staged/old"
 timeout 60 head -c "$MAX_BYTES" | tar -C "$staged/new" --no-same-owner --no-same-permissions -xf - || fail "the input is not a tar of at most $MAX_BYTES bytes sent within 60 seconds"
 [[ -z "$(find "$staged/new" -mindepth 1 ! -type f)" ]] || fail "the input holds something that is not a plain file"
-find "$staged/new" -type f | grep -qvE '/new/[A-Za-z0-9._-]+\.yml$' && fail "the input holds a file that is not a rule file"
 compgen -G "$staged/new/*.yml" >/dev/null || fail "the input holds no rule file"
+# Listed first and searched after: piped into grep -q, find would get SIGPIPE writing past the
+# first bad name, and pipefail would turn the refusal into a pass (#1706).
+files="$(find "$staged/new" -type f)" || fail "the input could not be listed"
+if grep -qvE '/new/[A-Za-z0-9._-]+\.yml$' <<<"$files"; then fail "the input holds a file that is not a rule file"; fi
 "$DIR/promtool" check rules "$staged"/new/*.yml >&2 || fail "promtool refused the rules"
 
 # Taken once the input is read, so a client that sends nothing holds no other load back.

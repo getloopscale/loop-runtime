@@ -40,6 +40,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
 	"github.com/getloopscale/loop-runtime/api/internal/preview/previewadapter"
 	previewroutes "github.com/getloopscale/loop-runtime/api/internal/preview/previewhttp"
+	"github.com/getloopscale/loop-runtime/api/internal/projects"
 	"github.com/getloopscale/loop-runtime/api/internal/server"
 	"github.com/getloopscale/loop-runtime/api/internal/timeline/aggregator"
 	"github.com/getloopscale/loop-runtime/api/internal/timeline/timelineadapter"
@@ -53,6 +54,10 @@ import (
 // the deep health, and the readiness probe stays out of it (#1016, #1402).
 func setupHealthServices(cfg config.Config, workflows *WorkflowDeps) []healthhttp.ServiceHealthChecker {
 	var healthServices []healthhttp.ServiceHealthChecker
+	if !cfg.HasDeliveryPlane() {
+		// No Argo CD and no Gitea run where there is no delivery plane (#1912).
+		return nil
+	}
 	if workflows != nil {
 		if token, ok := workflows.ArgoCDToken.(healthhttp.ServiceHealthChecker); ok {
 			healthServices = append(healthServices, token)
@@ -156,6 +161,7 @@ func baseServerConfig(w serverWiring) server.Config {
 		ShutdownCtx:        w.shutdownCtx,
 		ShutdownCancel:     w.shutdownCancel,
 		IsProduction:       cfg.IsProduction(),
+		DeliveryPlane:      cfg.DeliveryPlane,
 		CORSAllowedOrigin:  cfg.CORSAllowedOrigin,
 		Secrets:            server.SecretsConfig{K8sSync: w.k8sDeps.SecretK8sSync},
 		Guards: server.RouteGuards{
@@ -195,6 +201,10 @@ func newEnvironmentHandler(w serverWiring) *environmentshttp.EnvironmentHandler 
 	}
 	if w.dbDeps != nil {
 		h = h.WithProjectLookup(&environmentsadapter.EnvProjectLookupAdapter{Store: w.dbDeps.ProjectStore})
+	}
+	// DELETE records the same deletion as the project routes (#1031).
+	if w.orchDeps != nil && w.dbDeps != nil {
+		h = h.WithDeletions(projects.EnvironmentDeletions{Scheduler: w.orchDeps.ProjectDeletions, Projects: w.dbDeps.ProjectStore})
 	}
 	if w.orchDeps != nil && w.orchDeps.GitOpsPusher != nil {
 		h = h.WithGitOpsPathPreparer(w.orchDeps.GitOpsPusher)
@@ -477,12 +487,17 @@ func wirePlacement(sc *server.Config, w serverWiring) {
 	if w.crossTenant == nil {
 		return
 	}
+	sc.BootstrapStore = &store.PostgresBootstrapStore{DB: w.crossTenant}
+	if !w.cfg.HasDeliveryPlane() {
+		// No cell to place on: tenants are recorded unplaced, under the same lock (#1912).
+		sc.CellPlacement = placement.NewUnplacedEngine(placement.NewAdvisoryLockSerializer(w.crossTenant.Pool))
+		return
+	}
 	capacity := w.capacity
 	if capacity == nil {
 		capacity = newCellCapacity(w.shutdownCtx, w.cfg, w.crossTenant, w.logger)
 	}
 	sc.CellPlacement = capacity.WithRouter(w.cellRouter)
-	sc.BootstrapStore = &store.PostgresBootstrapStore{DB: w.crossTenant}
 	if checker, ok := w.cellRouter.(healthhttp.CellDiscoveryChecker); ok {
 		sc.CellDiscovery = checker
 	}

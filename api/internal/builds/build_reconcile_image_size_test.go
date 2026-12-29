@@ -6,6 +6,7 @@ package builds
 import (
 	"context"
 	"errors"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"strings"
 	"sync"
 	"testing"
@@ -24,7 +25,7 @@ type fakeImageSizeCap struct {
 	reused map[string]bool
 }
 
-func (f *fakeImageSizeCap) Check(_ context.Context, _, _, app, digest string, reused bool) (string, error) {
+func (f *fakeImageSizeCap) Check(_ context.Context, _ string, _ naming.ProjectRef, app, digest string, reused bool) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.asked = append(f.asked, app+"@"+digest)

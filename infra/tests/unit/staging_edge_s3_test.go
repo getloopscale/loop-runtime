@@ -31,13 +31,14 @@ func stagingEdgeS3Site(t *testing.T) string {
 	return caddyfile[start : start+1+end]
 }
 
-func TestTheS3SitePassesOnlyPresignedObjectRequestsOfTheWorkspaceBucket(t *testing.T) {
+// The published skills are downloaded the same way, from the bucket loopskills presigns.
+func TestTheS3SitePassesOnlyPresignedObjectRequestsOfTheTwoBuckets(t *testing.T) {
 	site := stagingEdgeS3Site(t)
 	matcher := site[strings.Index(site, "@presigned {"):]
 	matcher = matcher[:strings.Index(matcher, "\n\t}")]
 	for _, want := range []string{
 		"method GET PUT HEAD",
-		"path /{$EDGE_S3_BUCKET}/*",
+		"path /{$EDGE_S3_BUCKET}/* /{$EDGE_S3_ARCHIVES_BUCKET}/*",
 		"not header Authorization *",
 		`{query.X-Amz-Signature} != ""`,
 		`{query.X-Amz-Credential}.endsWith("/us-east-1/s3/aws4_request")`,
@@ -99,6 +100,7 @@ func TestTheEdgeTaskWritesTheS3SiteUnderTheContentZone(t *testing.T) {
 	for _, want := range []string{
 		"EDGE_S3_HOST={{.EDGE_S3_HOST}}",
 		"EDGE_S3_BUCKET=$s3_bucket",
+		"EDGE_S3_ARCHIVES_BUCKET=$archives_bucket",
 		"EDGE_S3_CORS_ORIGIN={{.EDGE_S3_CORS_ORIGIN}}",
 		"{{.EDGE_HOSTS}},{{.EDGE_S3_HOST}}",
 	} {

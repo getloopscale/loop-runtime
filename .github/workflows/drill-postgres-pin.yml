@@ -46,7 +46,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin; issue #233)
         with:
           ref: develop
           persist-credentials: false
@@ -58,8 +58,19 @@ jobs:
           PR_BOT_APP_KEY_SET: ${{ secrets.PR_BOT_APP_PRIVATE_KEY != '' }}
         run: bash infra/tools/pr-bot-ready.sh "the drill's PostgreSQL pin pull request"
 
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
+      - name: Restore the tool downloads
+        if: steps.pr-bot.outputs.ready == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: oras (from infra/tools/tools.lock, SHA-256 verified)
         if: steps.pr-bot.outputs.ready == 'true'
+        env:
+          INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
         run: |
           set -euo pipefail
           lock="${RUNNER_TEMP}/oras.lock"
@@ -74,7 +85,7 @@ jobs:
       - name: Mint the pin token (GitHub App)
         id: app-token
         if: steps.pr-bot.outputs.ready == 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.PR_BOT_APP_CLIENT_ID }}
           private-key: ${{ secrets.PR_BOT_APP_PRIVATE_KEY }}

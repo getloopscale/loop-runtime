@@ -1,0 +1,1 @@
+loopskills keeps the archives of published skills in the bucket `<namePrefix>-skill-archives-<account>`, as the role `<namePrefix>-core-loopskills`, and clients download them from signed addresses. Staging's S3 host serves that bucket too. Both come from infra-live, whose apply has to run before the next deploy (#1868)

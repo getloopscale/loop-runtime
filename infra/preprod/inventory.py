@@ -8,10 +8,12 @@
 
 `snapshot` lists, read only, every resource the preprod stack and its pipelines can create in
 the account: the regional ones in us-east-1 (the only region the account's SCPs allow) and the
-global ones (IAM, S3, CloudFront, Route 53, Budgets). It also lists every tagged ARN the Resource
-Groups Tagging API returns whose type the kinds below do not list, so a tagged resource of a
-service missing here still shows up. A call that fails, for example on a denied permission,
-fails the snapshot: a partial inventory cannot prove that nothing was left.
+global ones (IAM, S3, CloudFront, Route 53, Budgets). It also reads every ARN the Resource Groups
+Tagging API returns. That API keeps the ARN of a deleted resource for days, so an ARN counts only
+through the kind that lists its type, or its parent's; an ARN of a type no kind confirms fails the
+snapshot, with the type in the error, until a kind for it is added. A call that fails, for example
+on a denied permission, fails the snapshot too: a partial inventory cannot prove that nothing was
+left.
 
 Each resource has a state. It is live, draining (a KMS key pending deletion, a secret scheduled
 for deletion: AWS deletes it later by itself), awaiting replicas (a KMS primary key scheduled for
@@ -38,7 +40,7 @@ import json
 import sys
 
 REGION = "us-east-1"
-SNAPSHOT_VERSION = 2
+SNAPSHOT_VERSION = 3
 LIVE, DRAINING, EXEMPT = "live", "draining", "exempt"
 # A KMS primary key scheduled for deletion waits here for its replicas, then starts draining.
 AWAITING_REPLICAS = "awaiting-replicas"
@@ -49,15 +51,18 @@ ACM_KEY_TYPES = ["RSA_1024", "RSA_2048", "RSA_3072", "RSA_4096", "EC_prime256v1"
 # CloudWatch lists metric alarms alone unless it is asked for every alarm type.
 CLOUDWATCH_ALARM_TYPES = ["MetricAlarm", "CompositeAlarm", "LogAlarm"]
 
-# The ARN types the kinds below list through their own service, by service and resource type
+# The ARN types the kinds below confirm through their own service, by service and resource type
 # ("" for an ARN with no type, like an SNS topic's). The Tagging API keeps a deleted resource's
-# ARN for a while; for these types the service's own answer is the one that counts.
+# ARN for a while; for these types the service's own answer is the one that counts. An EKS pod
+# exists only inside its cluster (eks:cluster) and an SSM session only on its instance
+# (ec2:instance), so the parent's kind answers for them: listing sessions would count the ones
+# operators open and close on machines the run never made.
 LISTED_ARN_TYPES = {
     "ec2": {"instance", "volume", "network-interface", "elastic-ip", "natgateway", "vpc", "subnet", "security-group",
             "route-table", "internet-gateway", "vpc-endpoint", "launch-template", "key-pair", "snapshot", "image",
-            "vpc-flow-log", "network-acl", "security-group-rule", "subnet-cidr-reservation"},
+            "vpc-flow-log", "network-acl", "security-group-rule", "subnet-cidr-reservation", "fleet"},
     "elasticloadbalancing": {"loadbalancer", "targetgroup"},
-    "eks": {"cluster", "nodegroup", "addon", "fargateprofile"},
+    "eks": {"cluster", "nodegroup", "addon", "fargateprofile", "pod"},
     "autoscaling": {"autoScalingGroup"},
     "rds": {"db", "cluster", "subgrp", "snapshot", "cluster-snapshot", "pg", "cluster-pg"},
     "elasticache": {"replicationgroup", "cluster", "subnetgroup", "parametergroup"},
@@ -72,7 +77,8 @@ LISTED_ARN_TYPES = {
     "cloudwatch": {"alarm"},
     "events": {"rule"},
     "acm": {"certificate"},
-    "ssm": {"parameter"},
+    "ssm": {"parameter", "session"},
+    "rolesanywhere": {"profile", "trust-anchor"},
     "cloudformation": {"stack"},
     "scheduler": {"schedule", "schedule-group"},
     "s3": {""},
@@ -287,6 +293,9 @@ def _sources():
         "ec2:snapshot": _simple("ec2", r, "describe_snapshots", "Snapshots", lambda s: s["SnapshotId"], {"OwnerIds": ["self"]}),
         "ec2:image": _simple("ec2", r, "describe_images", "Images", lambda i: i["ImageId"], {"Owners": ["self"], "IncludeDisabled": True}),
         "ec2:flow-log": _simple("ec2", r, "describe_flow_logs", "FlowLogs", lambda f: f["FlowLogId"]),
+        # A deleted fleet's instances, if any still run, are listed by ec2:instance.
+        "ec2:fleet": _simple("ec2", r, "describe_fleets", "Fleets", lambda f: f["FleetId"],
+                             keep=lambda f: not f["FleetState"].startswith("deleted")),
         "elbv2:load-balancer": _simple("elbv2", r, "describe_load_balancers", "LoadBalancers", lambda b: b["LoadBalancerArn"]),
         "elbv2:target-group": _simple("elbv2", r, "describe_target_groups", "TargetGroups", lambda t: t["TargetGroupArn"]),
         "elb:load-balancer": _simple("elb", r, "describe_load_balancers", "LoadBalancerDescriptions", lambda b: b["LoadBalancerName"]),
@@ -339,6 +348,8 @@ def _sources():
         "iam:instance-profile": _simple("iam", g, "list_instance_profiles", "InstanceProfiles", lambda x: f"{x['Arn']}#{x['InstanceProfileId']}"),
         "iam:oidc-provider": _simple("iam", g, "list_open_id_connect_providers", "OpenIDConnectProviderList", lambda x: x["Arn"]),
         "iam:user": _simple("iam", g, "list_users", "Users", lambda x: f"{x['Arn']}#{x['UserId']}"),
+        "rolesanywhere:profile": _simple("rolesanywhere", r, "list_profiles", "profiles", lambda p: p["profileArn"]),
+        "rolesanywhere:trust-anchor": _simple("rolesanywhere", r, "list_trust_anchors", "trustAnchors", lambda t: t["trustAnchorArn"]),
         "s3:bucket": _simple("s3", g, "list_buckets", "Buckets", lambda b: b["Name"]),
         "cloudfront:distribution": _cloudfront_list("list_distributions", "DistributionList"),
         "cloudfront:function": _cloudfront_functions,
@@ -350,20 +361,43 @@ def _sources():
     }
 
 
-def _listed_by_a_kind(arn):
-    """Whether a kind above lists the resource of this ARN through its own service."""
+def _arn_type(arn):
+    """The service and resource type of an ARN, as LISTED_ARN_TYPES spells them."""
     parts = arn.split(":", 5)
     if len(parts) < 6:
-        return False
+        return None, None
     service, resource = parts[2], parts[5]
     cut = min([i for i in (resource.find("/"), resource.find(":")) if i >= 0], default=-1)
-    return (resource[:cut] if cut >= 0 else "") in LISTED_ARN_TYPES.get(service, set())
+    return service, resource[:cut] if cut >= 0 else ""
 
 
-def _tagged(tagged_arns):
-    """The tagged ARNs no kind answers for. Secrets are read one by one by their own kind."""
-    return [(arn, None) for arn in tagged_arns
-            if not _listed_by_a_kind(arn) and arn.split(":")[2:3] != ["secretsmanager"]]
+def _listed_by_a_kind(arn):
+    """Whether a kind above confirms the resource of this ARN through its own service."""
+    service, resource_type = _arn_type(arn)
+    return resource_type in LISTED_ARN_TYPES.get(service, set())
+
+
+def _refuse_unconfirmed(tagged_arns):
+    """Fails on the tagged ARNs no kind confirms, by type. Such an ARN may name a live resource
+    or one deleted days ago, and the Tagging API cannot tell which; counting it either way would
+    let a resource left by the run pass, or fail every round on a ghost. Secrets are read one by
+    one by their own kind."""
+    unconfirmed = {}
+    for arn in tagged_arns:
+        service, resource_type = _arn_type(arn)
+        if service == "secretsmanager" or _listed_by_a_kind(arn):
+            continue
+        if service is None:
+            label = arn
+        else:
+            resource = arn.split(":", 5)[5]
+            label = resource_type or ("/" + resource.split("/")[1] if resource.startswith("/") else resource)
+            label = f"{service}:{label}"
+        unconfirmed.setdefault(label, []).append(arn)
+    if unconfirmed:
+        types = "; ".join(f"{label} ({len(arns)}, e.g. {sorted(arns)[0]})" for label, arns in sorted(unconfirmed.items()))
+        raise RuntimeError(f"the Tagging API names resources of types no kind here confirms: {types}. "
+                           "Add a kind that lists each type through its own service.")
 
 
 def snapshot(client_for, account, clock=None):
@@ -375,9 +409,9 @@ def snapshot(client_for, account, clock=None):
     # One scan of the Tagging API, first: what it names is checked by the kinds read after it.
     tagging = client_for("resourcegroupstaggingapi", REGION)
     tagged_arns = [m["ResourceARN"] for m in _paged(tagging, "get_resources", "ResourceTagMappingList")]
+    _refuse_unconfirmed(tagged_arns)
     sources = _sources()
     sources["secretsmanager:secret"] = lambda c, a: _secrets(c, a, tagged_arns)
-    sources["tagged:us-east-1"] = lambda c, a: _tagged(tagged_arns)
     resources, states = {}, {}
     for kind, lister in sources.items():
         found = dict(lister(client_for, account))

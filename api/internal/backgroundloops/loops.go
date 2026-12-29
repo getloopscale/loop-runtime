@@ -11,7 +11,9 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/audit"
 	"github.com/getloopscale/loop-runtime/api/internal/builds"
+	"github.com/getloopscale/loop-runtime/api/internal/builds/argo"
 	"github.com/getloopscale/loop-runtime/api/internal/builds/imagecheck"
+	"github.com/getloopscale/loop-runtime/api/internal/builds/sbom"
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
@@ -35,7 +37,9 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/scaling"
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 	"github.com/getloopscale/loop-runtime/api/internal/sse"
+	"github.com/getloopscale/loop-runtime/api/internal/tenantregistry"
 	"github.com/getloopscale/loop-runtime/pkg/enforcement"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // Loop is one named background loop; Start blocks until ctx is done.
@@ -104,6 +108,14 @@ type Deps struct {
 	SourceObjects sourcearchive.ObjectLister
 	SourceBucket  string
 
+	// SBOMScans and SBOMCredentials run the SBOM reconciler, which makes the SBOM of every
+	// release image after its build completed. Nil runs none, and release rows stay pending:
+	// the API wires both, the controller neither, so a cell's controller never scans.
+	SBOMScans       sbom.Scans
+	SBOMCredentials sbom.Credentials
+	// SBOMRegistry names each tenant image's repository (LOOP_RUNTIME_REGISTRY_URL).
+	SBOMRegistry naming.TenantRegistry
+
 	// CellID scopes the build/release loops to one cell (the controller's
 	// LOOP_RUNTIME_CELL_ID). Empty means every cell, and no per-cell concurrency cap.
 	CellID string
@@ -119,12 +131,11 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 		{"build-reaper", newBuildReaper(cfg, d, reconcile, logger).Start},
 		{"release-reaper", newReleaseReaper(cfg, d, logger).Start},
 		{"release-convergence", newConvergenceLoop(cfg, d, logger).Start},
-		{"idempotency-cleaner", policy.NewIdempotencyCleaner(&store.PostgresIdempotencyStore{DB: d.WorkerPool}, logger, time.Hour).Start},
-		{"event-pruner", sse.NewEventPruner(d.EventStore, logger, 24*time.Hour, time.Hour).Start},
+		idempotencyCleaner(d, logger),
+		eventPruner(d, logger),
 		{"cell-metrics", placement.NewCellMetricsCollector(d.CellStore, logger, 60*time.Second).Start},
 		{"build-gc", builds.NewBuildGC(&store.PostgresBuildGCStore{DB: d.WorkerPool}, logger, time.Hour, 30*24*time.Hour, 10).Start},
-		// ADR-0047 audit_log retention (1 year); prunes nightly at 02:00.
-		{"audit-log-pruner", audit.NewAuditLogPruner(&store.PostgresAuditLogPruneStore{Pool: d.WorkerPool.Pool}, audit.AuditLogPrunerOpts{Logger: logger}).Start},
+		auditLogPruner(d, logger),
 		{"domain-provisioner", provisioner.Start},
 		{"domain-health-checker", newDomainHealthChecker(cfg, d, logger).Start},
 	}
@@ -182,11 +193,34 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 			Repositories: d.TenantRepositories, DryRun: cfg.RegistrySweepDryRun, Logger: logger,
 		}).Start})
 	}
+	if d.SBOMScans != nil && d.SBOMCredentials != nil {
+		loops = append(loops, Loop{"sbom-reconciler", newSBOMReconciler(cfg, d, logger).Start})
+	}
 	if d.ReadinessSource != nil {
 		loops = append(loops, Loop{"data-plane-readiness-poller",
 			environments.NewReadinessPoller(d.ReadinessSource, d.EnvTargetStore, cfg.DataPlanePollerInterval, logger).Start})
 	}
 	return loops
+}
+
+// BuildHousekeeping returns the loops an install without a delivery plane runs
+// (LOOP_RUNTIME_DELIVERY_PLANE=none, #1912): none needs a cell, and each keeps a table every
+// install writes bounded. Build runs the same three.
+func BuildHousekeeping(d Deps, logger *slog.Logger) []Loop {
+	return []Loop{idempotencyCleaner(d, logger), eventPruner(d, logger), auditLogPruner(d, logger)}
+}
+
+func idempotencyCleaner(d Deps, logger *slog.Logger) Loop {
+	return Loop{"idempotency-cleaner", policy.NewIdempotencyCleaner(&store.PostgresIdempotencyStore{DB: d.WorkerPool}, logger, time.Hour).Start}
+}
+
+func eventPruner(d Deps, logger *slog.Logger) Loop {
+	return Loop{"event-pruner", sse.NewEventPruner(d.EventStore, logger, 24*time.Hour, time.Hour).Start}
+}
+
+// auditLogPruner keeps the ADR-0047 audit_log retention (1 year); it prunes nightly at 02:00.
+func auditLogPruner(d Deps, logger *slog.Logger) Loop {
+	return Loop{"audit-log-pruner", audit.NewAuditLogPruner(&store.PostgresAuditLogPruneStore{Pool: d.WorkerPool.Pool}, audit.AuditLogPrunerOpts{Logger: logger}).Start}
 }
 
 func newReconcileLoop(cfg config.Config, d Deps, logger *slog.Logger) *builds.BuildReconcileLoop {
@@ -199,6 +233,7 @@ func newReconcileLoop(cfg config.Config, d Deps, logger *slog.Logger) *builds.Bu
 		PrometheusAddress:     cfg.PrometheusAddress,
 		ProgressiveDelivery:   cfg.ProgressiveDelivery,
 		LeanResources:         cfg.LeanResources,
+		CanaryPausePercent:    cfg.CanaryPausePercent,
 		MaxBuildsPerTenant:    cfg.MaxConcurrentBuildsPerTenant,
 		CellID:                d.CellID,
 	}
@@ -302,6 +337,7 @@ func newDomainProvisioner(cfg config.Config, d Deps, logger *slog.Logger) *domai
 			PrometheusAddress:     cfg.PrometheusAddress,
 			ProgressiveDelivery:   cfg.ProgressiveDelivery,
 			LeanResources:         cfg.LeanResources,
+			CanaryPausePercent:    cfg.CanaryPausePercent,
 			// The plan the deploy rendered with, from the same store (#682).
 			Plans: store.NewPlanLimitsStore(d.WorkerPool, cfg.BillingStanding),
 		})
@@ -347,21 +383,41 @@ func NewReadinessSource(cfg config.Config) (environments.ReplicasReadySource, er
 	return source, nil
 }
 
-// NewImageSizeCap builds the image size cap of the build loop (#681) on the
-// tenant registry and the plan limits, or returns nil when the tenant registry
-// is not ECR (LOOP_RUNTIME_TENANT_REGISTRY_ECR). The API's role needs
-// ecr:DescribeImages, ecr:BatchGetImage and ecr:BatchDeleteImage on the tenant
-// repositories. Both binaries call it and refuse to start on its error.
-func NewImageSizeCap(ctx context.Context, cfg config.Config, workerPool *db.PgxAdapter, logger *slog.Logger) (builds.ImageSizeCap, error) {
+// NewTenantRegistry opens the clients of the ECR tenant registry that a process shares, or
+// returns nil, nil when the tenant registry is not ECR (LOOP_RUNTIME_TENANT_REGISTRY_ECR). It
+// reads the process's AWS account once, and every consumer built on it shares one session
+// cache per tenant. Each binary calls it once and passes the result to every consumer.
+func NewTenantRegistry(ctx context.Context, cfg config.Config) (*tenantregistry.AWS, error) {
 	if !cfg.TenantRegistryECR {
 		return nil, nil
 	}
-	registry, err := imagecheck.NewECRFromEnvironment(ctx)
+	clients, err := tenantregistry.NewAWSFromEnvironment(ctx, cfg.TenantRegistryRoleARN, cfg.TenantRegistrySessionSeconds)
 	if err != nil {
-		return nil, fmt.Errorf("image size cap: %w", err)
+		return nil, fmt.Errorf("tenant registry: %w", err)
+	}
+	return clients, nil
+}
+
+// errNoTenantRegistry is returned by a consumer of the ECR tenant registry built without its
+// clients: the process skipped NewTenantRegistry.
+func errNoTenantRegistry(consumer string) error {
+	return fmt.Errorf("%s: the tenant registry is ECR and its clients are nil: open them once with NewTenantRegistry", consumer)
+}
+
+// NewImageSizeCap builds the image size cap of the build loop (#681) on the
+// tenant registry and the plan limits, or returns nil when the tenant registry
+// is not ECR (LOOP_RUNTIME_TENANT_REGISTRY_ECR). It reads and deletes through a
+// session of the tenant-registry role tagged with the image's tenant, from the
+// process's shared clients. Both binaries call it and refuse to start on its error.
+func NewImageSizeCap(cfg config.Config, clients *tenantregistry.AWS, workerPool *db.PgxAdapter, logger *slog.Logger) (builds.ImageSizeCap, error) {
+	if !cfg.TenantRegistryECR {
+		return nil, nil
+	}
+	if clients == nil {
+		return nil, errNoTenantRegistry("image size cap")
 	}
 	return &imagecheck.SizeCap{
-		Registry: registry,
+		RegistryFor: clients.ImageCheck,
 		// On the background pool: plan lookups carry no tenant scope.
 		Limits:      enforcement.NewPlanLimiter(store.NewPlanLimitsStore(workerPool, cfg.BillingStanding), logger),
 		RegistryURL: cfg.RegistryURL,
@@ -369,20 +425,48 @@ func NewImageSizeCap(ctx context.Context, cfg config.Config, workerPool *db.PgxA
 	}, nil
 }
 
-// NewTenantRepositories builds the deleter of tenant image repositories (#1018); nil, nil
-// when the tenant registry is not ECR.
-func NewTenantRepositories(ctx context.Context, cfg config.Config) (registrycleanup.Repositories, error) {
+// NewTenantRepositories builds the lister and deleter of tenant image repositories (#1018) from
+// the process's shared clients; nil, nil when the tenant registry is not ECR.
+func NewTenantRepositories(cfg config.Config, clients *tenantregistry.AWS) (registrycleanup.Repositories, error) {
 	if !cfg.TenantRegistryECR {
 		return nil, nil
 	}
-	repositories, err := registrycleanup.NewECRFromEnvironment(ctx, cfg.RegistryURL)
-	if err != nil {
-		return nil, fmt.Errorf("tenant registry cleanup: %w", err)
+	if clients == nil {
+		return nil, errNoTenantRegistry("tenant registry cleanup")
 	}
-	return repositories, nil
+	// The API's role lists the registry; only a tenant's session deletes its repositories.
+	return registrycleanup.ECRRepositories{
+		List:      clients.Own(),
+		ClientFor: func(tenant string) registrycleanup.DeleteAPI { return clients.Tenant(tenant) },
+		Prefix:    registrycleanup.PrefixOf(cfg.RegistryURL),
+	}, nil
 }
 
 // CNAMETarget is the hostname custom domains must CNAME to.
 func CNAMETarget(cfg config.Config) string {
 	return "cname." + cfg.BaseDomain
+}
+
+// sbomReconcileInterval paces the SBOM reconciler. A scan took about a minute in the builds
+// measured on staging, so a pass every 15 seconds adds little to an SBOM.
+const sbomReconcileInterval = 15 * time.Second
+
+func newSBOMReconciler(_ config.Config, d Deps, logger *slog.Logger) *sbom.Reconciler {
+	return &sbom.Reconciler{
+		Store:       store.NewSBOMImageStore(d.WorkerPool),
+		Scans:       d.SBOMScans,
+		Credentials: d.SBOMCredentials,
+		Registry:    d.SBOMRegistry,
+		Interval:    sbomReconcileInterval,
+		Logger:      logger.With("loop", "sbom-reconciler"),
+	}
+}
+
+// NewSBOMScans is the build cluster's client for SBOM scans.
+func NewSBOMScans(cfg config.Config) (*argo.WorkflowSubmitter, error) {
+	scans, err := argo.NewWorkflowSubmitter(workflowSubmitterConfig(cfg))
+	if err != nil {
+		return nil, fmt.Errorf("sbom scans: %w", err)
+	}
+	return scans, nil
 }

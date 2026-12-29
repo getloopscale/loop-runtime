@@ -17,17 +17,20 @@
 #   quick: the mutants, then the protocol in parts: two producers and their
 #          outputs (runs-outputs.cfg), outside deletions and a create sent twice
 #          (runs-outside.cfg), a node cut off (runs-dark.cfg), a second attempt
-#          (runs-retry.cfg) and liveness under fairness (runs-live-dark.cfg and
-#          runs-live-outside.cfg); then the deadline clock
+#          (runs-retry.cfg) and liveness under fairness (runs-live-dark.cfg and,
+#          without outputs, runs-live-outside-alone.cfg and, with a create sent
+#          twice, runs-live-creates-outside.cfg); then the deadline clock
 #          (RunDeadline.tla) and the requests, placement and commands around a
 #          run (RunCommands.tla), each with its mutants. CI runs it, one job
 #          per group (FORMAL_GROUP).
 #   deep:  the parts too big for CI: a second attempt with outputs
-#          (runs-retry-outputs.cfg), liveness with outside deletions and a
+#          (runs-retry-outputs.cfg), liveness with outputs and outside deletions
+#          (runs-live-outside.cfg), liveness with outside deletions and a
 #          node cut off at once (runs-live.cfg), liveness with a second attempt
 #          (runs-live-retry.cfg) and for each pair and triple of the other
 #          features but outputs and two pods with a third, which do not fit
-#          (runs-live-<a>-<b>[-<c>].cfg), and every feature
+#          (runs-live-<a>-<b>[-<c>].cfg, but runs-live-creates-outside, which
+#          quick checks), and every feature
 #          at once in simulation mode (runs-simulate*.cfg), by hand on a dedicated host,
 #          never in a workflow. Everything at once has too many states for TLC;
 #          induction.sh checks its safety properties with an inductive invariant.
@@ -102,9 +105,16 @@ check() {
   [ "$workers" = auto ] && workers=${FORMAL_WORKERS:-auto}
   local log="$logs/${config}.log" status=0 started=$SECONDS mode=()
   case "$expected" in simulate:*) mode=(-simulate "num=${expected#simulate:}" -depth "$SIMULATE_DEPTH") ;; esac
+  # A check that must pass checks its temporal properties once, on the complete state graph
+  # (-lncheck final): the same check as TLC's default, which also stops every worker each time
+  # the graph doubles to check what it has so far. Those stops took 214 s of the 762 s of
+  # status-version-liveness on run 52560377895. A check that must find a violation keeps the
+  # default, where they find it before the graph is complete.
+  local lncheck=()
+  [ "$expected" = pass ] && lncheck=(-lncheck final)
   (cd "$here" && sha256sum "${module}.tla" "${config}.cfg") > "$log"
   (cd "$here" && timeout --kill-after=30 "${minutes}m" \
-    java -XX:+UseParallelGC "${heap[@]}" -cp "$jar" tlc2.TLC "${mode[@]}" \
+    java -XX:+UseParallelGC "${heap[@]}" -cp "$jar" tlc2.TLC "${mode[@]}" "${lncheck[@]}" \
     -workers "$workers" -fp 1 -seed 1 -noGenerateSpecTE -metadir "$work/${config}.states" \
     -config "${config}.cfg" "${module}.tla") >> "$log" 2>&1 || status=$?
   local took=$((SECONDS - started)) why

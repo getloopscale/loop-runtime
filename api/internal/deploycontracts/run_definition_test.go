@@ -19,7 +19,7 @@ import (
 // delivers (phase 6.1 of #1062, section 6.9 of the operator plan).
 func TestRunDefinitionDoesNotExecuteOnDeployment(t *testing.T) {
 	apps, err := BuildManifestApps(context.Background(), BuildManifestAppsInput{
-		RegistryURL: "registry.example.com", TenantID: "tn-1", ProjectID: "agents", Environment: "production",
+		RegistryURL: "registry.example.com", TenantID: "tn-1", ProjectID: "agents", ProjectRef: "proj-0a1b2c3d", Environment: "production",
 		CommitSHA: "abc123",
 		Apps: []db.BuildAppSpec{
 			{Name: "web", Type: AppTypeServer, Port: 8080},

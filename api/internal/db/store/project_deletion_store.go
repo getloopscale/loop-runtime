@@ -19,7 +19,7 @@ import (
 )
 
 // PostgresProjectDeletionStore stores project deletion operations (migration 000088,
-// #1011). Request, Get, ListActive, ActiveFor and ProjectRegistryRepositories run on the
+// #1011). Request, Get, ListActive and ActiveFor run on the
 // request pool under the caller's tenant; ClaimDue and Counts run on the cross-tenant pool
 // of the deletion worker; the others name the tenant and run on either.
 type PostgresProjectDeletionStore struct {
@@ -167,30 +167,6 @@ func (s *PostgresProjectDeletionStore) Counts(ctx context.Context) (int64, time.
 	return row.Active, time.Duration(row.OldestAgeSeconds * float64(time.Second)), nil
 }
 
-// ProjectRegistryRepositories returns the repositories, under the registry prefix, that the
-// project's builds pushed to and no other live project of the tenant pushed to.
-func (s *PostgresProjectDeletionStore) ProjectRegistryRepositories(ctx context.Context, tenantID, projectName, projectID string) ([]string, error) {
-	paths, err := generated.New().ProjectRegistryRepositories(ctx, db.Generated(s.DB), generated.ProjectRegistryRepositoriesParams{
-		TenantID: tenantID, ProjectName: projectName, ProjectID: projectID,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("project deletion store: the image repositories of %s: %w", projectName, err)
-	}
-	return paths, nil
-}
-
-// ProjectBuildsWithoutApps counts the project's own succeeded builds that pushed to a
-// repository the deletion cannot name.
-func (s *PostgresProjectDeletionStore) ProjectBuildsWithoutApps(ctx context.Context, tenantID, projectName, projectID string) (int, error) {
-	n, err := generated.New().ProjectBuildsWithoutApps(ctx, db.Generated(s.DB), generated.ProjectBuildsWithoutAppsParams{
-		TenantID: tenantID, ProjectID: projectID,
-	})
-	if err != nil {
-		return 0, fmt.Errorf("project deletion store: the builds of %s that record no app: %w", projectName, err)
-	}
-	return int(n), nil
-}
-
 func deletionUUID(id string) (pgtype.UUID, error) {
 	var u pgtype.UUID
 	if err := u.Scan(id); err != nil {
@@ -221,36 +197,23 @@ type PostgresRegistryRepositoryQueue struct {
 	DB db.DBTX
 }
 
-// QueueTeam queues every repository the teams' builds pushed to. tx is the team purge's
-// transaction, so the queue and the purge commit together.
-func (q *PostgresRegistryRepositoryQueue) QueueTeam(ctx context.Context, tx generated.DBTX, tenantIDs []string) (int64, error) {
-	n, err := generated.New().QueueTeamRegistryRepositories(ctx, tx, tenantIDs)
+// LiveProjects returns which of refs name a project that exists or whose deletion runs.
+func (q *PostgresRegistryRepositoryQueue) LiveProjects(ctx context.Context, refs []string) (map[string]bool, error) {
+	rows, err := generated.New().LiveProjectRefs(ctx, db.Generated(q.DB), refs)
 	if err != nil {
-		return 0, fmt.Errorf("registry queue: queue the repositories of %d teams: %w", len(tenantIDs), err)
+		return nil, fmt.Errorf("registry queue: which of %d project ids are live: %w", len(refs), err)
 	}
-	return n, nil
-}
-
-// SweepCandidates returns repositories whose project the database confirms deleted and
-// that were not deleted since their last push, older than settle.
-func (q *PostgresRegistryRepositoryQueue) SweepCandidates(ctx context.Context, settle time.Duration, batch int32) ([]ports.QueuedRegistryRepository, error) {
-	rows, err := generated.New().SweepDeletedProjectRepositories(ctx, db.Generated(q.DB), generated.SweepDeletedProjectRepositoriesParams{
-		SettleSeconds: settle.Seconds(), Batch: batch,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("registry queue: find the repositories of deleted projects: %w", err)
+	live := make(map[string]bool, len(rows))
+	for _, ref := range rows {
+		live[ref] = true
 	}
-	out := make([]ports.QueuedRegistryRepository, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, ports.QueuedRegistryRepository{RepositoryPath: r.RepositoryPath, TenantID: r.TenantID, ProjectName: r.ProjectName})
-	}
-	return out, nil
+	return live, nil
 }
 
 // Queue queues one repository.
 func (q *PostgresRegistryRepositoryQueue) Queue(ctx context.Context, r ports.QueuedRegistryRepository, reason string) error {
 	if err := generated.New().QueueRegistryRepository(ctx, db.Generated(q.DB), generated.QueueRegistryRepositoryParams{
-		RepositoryPath: r.RepositoryPath, TenantID: r.TenantID, ProjectName: r.ProjectName, Reason: reason,
+		RepositoryPath: r.RepositoryPath, TenantID: r.TenantID, ProjectName: r.ProjectRef, Reason: reason,
 	}); err != nil {
 		return fmt.Errorf("registry queue: queue %s: %w", r.RepositoryPath, err)
 	}
@@ -268,20 +231,20 @@ func (q *PostgresRegistryRepositoryQueue) ClaimDue(ctx context.Context, batch in
 	out := make([]ports.QueuedRegistryRepository, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, ports.QueuedRegistryRepository{
-			RepositoryPath: r.RepositoryPath, TenantID: r.TenantID, ProjectName: r.ProjectName,
+			RepositoryPath: r.RepositoryPath, TenantID: r.TenantID, ProjectRef: r.ProjectName,
 			Reason: r.Reason, Attempts: int(r.Attempts),
 		})
 	}
 	return out, nil
 }
 
-// InUse reports whether a build of a live project of the tenant pushed to the repository.
+// InUse reports whether the repository's project exists in the tenant.
 func (q *PostgresRegistryRepositoryQueue) InUse(ctx context.Context, r ports.QueuedRegistryRepository) (bool, error) {
 	inUse, err := generated.New().RegistryRepositoryInUse(ctx, db.Generated(q.DB), generated.RegistryRepositoryInUseParams{
-		TenantID: r.TenantID, RepositoryPath: r.RepositoryPath,
+		TenantID: r.TenantID, ProjectRef: r.ProjectRef,
 	})
 	if err != nil {
-		return false, fmt.Errorf("registry queue: whether a live project uses %s: %w", r.RepositoryPath, err)
+		return false, fmt.Errorf("registry queue: whether the project of %s: %w", r.RepositoryPath, err)
 	}
 	return inUse, nil
 }

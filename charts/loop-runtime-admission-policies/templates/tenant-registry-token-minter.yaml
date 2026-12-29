@@ -1,3 +1,4 @@
+{{- /* installs: none */}}
 {{- with .Values.tenantImagePolicy }}
 {{- if and .enabled .registryToken.enabled }}
 {{- $token := .registryToken }}

@@ -278,9 +278,13 @@ func TestEnvtestCacheJobDownloadsAndChecksThePinnedArchiveOnce(t *testing.T) {
 // The artifact envtest-cache uploads and every envtest job downloads.
 const envtestArtifact = "envtest-archive"
 
-// Every job of every workflow that installs envtest, other than envtest-cache, needs that job,
-// downloads the archive it uploaded, and installs it with downloads off. No step
-// reads the remote envtest index.
+// The jobs that fetch the envtest archive and save it to the Actions cache: ci.yml's, and the
+// warmer that saves it again on main's ref, where a merge group reads it (cache-warm.yml).
+var envtestArchiveSavers = map[string]bool{"ci.yml/envtest-cache": true, "cache-warm.yml/envtest": true}
+
+// Every job of every workflow that installs envtest, other than the two savers, needs ci.yml's
+// envtest-cache job, downloads the archive it uploaded, and installs it with downloads off. No
+// step reads the remote envtest index.
 func TestEveryEnvtestShardRestoresTheArchiveTheCacheJobSaved(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join(repoRoot(), ".github", "workflows", "*.yml"))
 	if err != nil {
@@ -300,7 +304,7 @@ func TestEveryEnvtestShardRestoresTheArchiveTheCacheJobSaved(t *testing.T) {
 				if strings.Contains(step.Run, "setup-envtest") || strings.Contains(step.Run, "envtest-releases.yaml") {
 					t.Errorf("%s: job %s, step %q, reads the remote envtest index", workflow, name, step.Name)
 				}
-				if workflow == "ci.yml" && name == "envtest-cache" {
+				if envtestArchiveSavers[workflow+"/"+name] {
 					continue
 				}
 				if strings.HasPrefix(step.Uses, "actions/cache@") && strings.Contains(fmt.Sprint(step.With["path"]), "envtest-archive") {

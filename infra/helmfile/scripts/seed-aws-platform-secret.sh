@@ -79,9 +79,12 @@ wanted = {
     # with. It reaches its bucket with the role of its service account, so no S3 key.
     "loopstore-db-password": "hex32",
     "loopstore-share-secret": "hex32",
-    # loopskills: the owner of its database and the static platform key loop-console
-    # mints tenant keys with (loopskills takes it from its environment, not a bootstrap).
+    # loopskills: the owner of its database, the two roles its API and its workers connect
+    # as, and the static platform key loop-console mints
+    # tenant keys with (loopskills takes it from its environment, not a bootstrap).
     "loopskills-db-password": "hex32",
+    "loopskills-api-db-password": "hex32",
+    "loopskills-worker-db-password": "hex32",
     "loopskills-platform-admin-key": "hex32",
     # loopdatabases: the owner of its directory database, the static platform key
     # loop-console mints workspace keys with, and the provisioner's role on the tenant

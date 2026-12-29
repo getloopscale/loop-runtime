@@ -99,10 +99,11 @@ func TestOperatorAdmissionJobRunsTheEnvtestSuite(t *testing.T) {
 		t.Fatal("ci.yml has no operator-admission job")
 	}
 	// It runs on every event, after envtest-cache, unless prior-verdict found the tree already
-	// verified (ci_prior_verdict_test.go).
+	// verified (ci_prior_verdict_test.go) or reused its verdict in a merge group
+	// (ci_job_reuse_test.go).
 	// Not on a draft, nor on a pull request into develop, where the operators job tests the
 	// affected packages and the merge queue runs this one.
-	wantIf := "github.event.pull_request.draft != true && (!cancelled() && needs.envtest-cache.result == 'success' && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || github.base_ref == 'main'))"
+	wantIf := "github.event.pull_request.draft != true && (!cancelled() && needs.envtest-cache.result == 'success' && needs.prior-verdict.outputs.tree != 'reused' && needs.prior-verdict.outputs.operator_admission != 'reused' && (github.event_name != 'pull_request' || github.base_ref == 'main'))"
 	if job.If != wantIf || !slices.Equal(toStrings(job.Needs), []string{"envtest-cache", "prior-verdict"}) {
 		t.Errorf("operator-admission must run on every full-tier event after envtest-cache, unless the tree was verified: if %q, needs %v", job.If, job.Needs)
 	}

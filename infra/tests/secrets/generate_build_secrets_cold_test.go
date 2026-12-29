@@ -32,6 +32,9 @@ func init() {
 			if len(args) > 0 && args[0] == "get" {
 				return 1 // cold: no Secret exists yet
 			}
+			if argsMatch(args, "apply -f -") {
+				drainStdin()
+			}
 			return 0
 		},
 		"cosign": func(args []string) int {

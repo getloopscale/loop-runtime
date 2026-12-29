@@ -25,7 +25,7 @@ func sign(body, secret string) string {
 }
 
 func TestWebhook_ValidSignature_Returns200(t *testing.T) {
-	h := NewHandler(context.Background(), testSecret, slog.Default())
+	h := newTestHandler(t, slog.Default())
 	body := `{"ref":"refs/heads/main","after":"abc123"}`
 	sig := sign(body, testSecret)
 
@@ -43,7 +43,7 @@ func TestWebhook_ValidSignature_Returns200(t *testing.T) {
 }
 
 func TestWebhook_MissingSignature_Returns401(t *testing.T) {
-	h := NewHandler(context.Background(), testSecret, slog.Default())
+	h := newTestHandler(t, slog.Default())
 
 	req := httptest.NewRequest("POST", "/webhooks/github", strings.NewReader("{}"))
 	req.Header.Set(eventHeader, "push")
@@ -57,7 +57,7 @@ func TestWebhook_MissingSignature_Returns401(t *testing.T) {
 }
 
 func TestWebhook_InvalidSignature_Returns403(t *testing.T) {
-	h := NewHandler(context.Background(), testSecret, slog.Default())
+	h := newTestHandler(t, slog.Default())
 
 	req := httptest.NewRequest("POST", "/webhooks/github", strings.NewReader("{}"))
 	req.Header.Set(signatureHeader, "sha256=deadbeef")
@@ -72,7 +72,7 @@ func TestWebhook_InvalidSignature_Returns403(t *testing.T) {
 }
 
 func TestWebhook_WrongMethod_Returns405(t *testing.T) {
-	h := NewHandler(context.Background(), testSecret, slog.Default())
+	h := newTestHandler(t, slog.Default())
 
 	req := httptest.NewRequest("GET", "/webhooks/github", nil)
 	w := httptest.NewRecorder()
@@ -84,7 +84,7 @@ func TestWebhook_WrongMethod_Returns405(t *testing.T) {
 }
 
 func TestWebhook_UnknownEvent_Returns200(t *testing.T) {
-	h := NewHandler(context.Background(), testSecret, slog.Default())
+	h := newTestHandler(t, slog.Default())
 	body := `{}`
 	sig := sign(body, testSecret)
 
@@ -105,12 +105,13 @@ func TestWebhook_PushEvent_DispatchesToHandler(t *testing.T) {
 	var mu sync.Mutex
 	var received *PushEvent
 
-	h := NewHandler(context.Background(), testSecret, slog.Default()).OnPush(func(_ context.Context, event PushEvent) error {
+	h := newTestHandler(t, slog.Default()).OnPush(func(_ context.Context, event PushEvent) error {
 		mu.Lock()
 		defer mu.Unlock()
 		received = &event
 		return nil
 	})
+	h.Start()
 
 	body := `{
 		"ref": "refs/heads/main",
@@ -179,12 +180,13 @@ func TestWebhook_PullRequestEvent_DispatchesToHandler(t *testing.T) {
 	var mu sync.Mutex
 	var received *PullRequestEvent
 
-	h := NewHandler(context.Background(), testSecret, slog.Default()).OnPullRequest(func(_ context.Context, event PullRequestEvent) error {
+	h := newTestHandler(t, slog.Default()).OnPullRequest(func(_ context.Context, event PullRequestEvent) error {
 		mu.Lock()
 		defer mu.Unlock()
 		received = &event
 		return nil
 	})
+	h.Start()
 
 	body := `{
 		"action": "opened",
@@ -261,7 +263,7 @@ func TestPushEvent_BranchHelpers(t *testing.T) {
 
 func TestWebhook_CounterIncremented_AcceptedPath(t *testing.T) {
 	resetGitHubWebhookCounter()
-	h := NewHandler(context.Background(), testSecret, slog.Default())
+	h := newTestHandler(t, slog.Default())
 	body := `{"ref":"refs/heads/main","after":"abc123"}`
 	sig := sign(body, testSecret)
 
@@ -280,7 +282,7 @@ func TestWebhook_CounterIncremented_AcceptedPath(t *testing.T) {
 
 func TestWebhook_CounterIncremented_InvalidSignature(t *testing.T) {
 	resetGitHubWebhookCounter()
-	h := NewHandler(context.Background(), testSecret, slog.Default())
+	h := newTestHandler(t, slog.Default())
 	req := httptest.NewRequest("POST", "/webhooks/github", strings.NewReader("{}"))
 	req.Header.Set(signatureHeader, "sha256=deadbeef")
 	req.Header.Set(eventHeader, "push")
@@ -297,7 +299,7 @@ func TestWebhook_CounterIncremented_InvalidSignature(t *testing.T) {
 
 func TestWebhook_CounterIncremented_MissingSignature(t *testing.T) {
 	resetGitHubWebhookCounter()
-	h := NewHandler(context.Background(), testSecret, slog.Default())
+	h := newTestHandler(t, slog.Default())
 	req := httptest.NewRequest("POST", "/webhooks/github", strings.NewReader("{}"))
 	req.Header.Set(eventHeader, "push")
 	w := httptest.NewRecorder()
@@ -315,7 +317,7 @@ func TestWebhook_PropagatesGitHubDeliveryAsCorrelationID(t *testing.T) {
 	// attribute is present.
 	var buf strings.Builder
 	captureLogger := slog.New(slog.NewJSONHandler(&logWriter{w: &buf}, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	h := NewHandler(context.Background(), testSecret, captureLogger)
+	h := newTestHandler(t, captureLogger)
 
 	body := `{"ref":"refs/heads/main","after":"abc123"}`
 	sig := sign(body, testSecret)
@@ -338,7 +340,7 @@ func TestWebhook_FallsBackToXCorrelationIDHeader_WhenDeliveryMissing(t *testing.
 	// front-proxy can still thread the id through.
 	var buf strings.Builder
 	captureLogger := slog.New(slog.NewJSONHandler(&logWriter{w: &buf}, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	h := NewHandler(context.Background(), testSecret, captureLogger)
+	h := newTestHandler(t, captureLogger)
 
 	body := `{"ref":"refs/heads/main","after":"abc123"}`
 	sig := sign(body, testSecret)

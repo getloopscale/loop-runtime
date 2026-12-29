@@ -113,9 +113,10 @@ func TestABuildWhoseImageStepFailsIsAFailedWorkflow(t *testing.T) {
 	}
 }
 
-// The SBOM is best effort: its own failure leaves the build Succeeded.
+// The SBOM step of an attested build is best effort: its own failure leaves the build
+// Succeeded, with the attestation omitted after it.
 func TestABuildWhoseSBOMStepFailsStillSucceeds(t *testing.T) {
-	wf, err := NewWorkflowBuilder(testInfraParams()).Build(testSpec())
+	wf, err := NewWorkflowBuilder(attestParams()).Build(testSpec())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,6 +127,19 @@ func TestABuildWhoseSBOMStepFailsStillSucceeds(t *testing.T) {
 	}
 	if got := argoDAGPhase(dag, map[string]string{}); got != phaseSucceeded {
 		t.Fatalf("a build whose steps all succeeded is %s", got)
+	}
+}
+
+// A cache that was not saved leaves the build Succeeded.
+func TestABuildWhoseCacheSaveFailsStillSucceeds(t *testing.T) {
+	wf, err := NewWorkflowBuilder(testInfraParams()).Build(testSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dag := findDAG(t, wf, "build-pipeline")
+
+	if got := argoDAGPhase(dag, map[string]string{"save-cache": phaseFailed}); got != phaseSucceeded {
+		t.Fatalf("a build whose cache save failed is %s, want Succeeded", got)
 	}
 }
 

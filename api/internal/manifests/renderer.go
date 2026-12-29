@@ -206,6 +206,12 @@ type RenderInput struct {
 	// runtime cluster while a droplet quota increase is in flight. Callers
 	// fill it from config.Config.LeanResources (env LOOP_RUNTIME_LEAN_RESOURCES).
 	LeanResources bool
+
+	// CanaryPausePercent scales every pause of the canary steps: 100 renders the plan's
+	// pauses, 10 renders a 30s pause as 3s, and no pause goes below one second. The steps
+	// and their weights stay the plan's. Zero is 100. Callers fill it from
+	// config.Config.CanaryPausePercent (env LOOP_RUNTIME_CANARY_PAUSE_PERCENT).
+	CanaryPausePercent int
 }
 
 // RenderDocs generates Kubernetes manifests (Deployment, Service,

@@ -1,0 +1,1 @@
+A build waits less between its steps: the workflow controller requeues a workflow one second after each update instead of ten, and the SBOM of an image is made beside its signature instead of after it. On staging every step of a build started on a multiple of ten seconds, and a build took 170 to 213 s, about a minute of it waiting. (#1904)

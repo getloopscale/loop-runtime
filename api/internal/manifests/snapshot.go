@@ -674,7 +674,7 @@ func buildCanaryAnalysis(ri renderScope, app AppManifestInput, name string) anal
 // weights of the plan's steps, and 100.
 func canarySnapshotSteps(plan string) []int64 {
 	steps := []int64{0}
-	for _, step := range canaryStepsForPlan(plan, "") {
+	for _, step := range canaryStepsForPlan(plan, "", 100) {
 		if step.SetWeight != nil {
 			steps = append(steps, int64(*step.SetWeight))
 		}

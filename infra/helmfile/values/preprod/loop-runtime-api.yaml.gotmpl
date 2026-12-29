@@ -68,6 +68,12 @@ config:
   # environments/preprod.yaml tenantRegistry: builds push tenant images there.
   registryUrl: {{ printf "%s/%s" .Values.tenantRegistry.host .Values.tenantRegistry.repositoryPrefix | quote }}
   tenantRegistryEcr: true
+  # Tenant repositories are created and pushed to through sessions of this role, one per
+  # tenant (infra-live identity/tenant-registry).
+  tenantRegistryRoleArn: {{ printf "arn:aws:iam::%s:role/%s-tenant-registry" .Values.aws.accountId .Values.aws.namePrefix | quote }}
+  # A team purge no longer queues its repositories; the sweep deletes them once the team's
+  # projects are gone, which a dry run would only report.
+  registrySweepDryRun: false
   # loopdatabases reads a tenant's plan and limits here to cap the size of its customer
   # databases (getloopscale/loop-databases#18), with a projected token for loop-runtime-api.
   planLimitsReaders: system:serviceaccount:loop-runtime-data-plane:loopdatabases

@@ -46,6 +46,39 @@ func helmfileEnvironments(t *testing.T) []string {
 	return names
 }
 
+// deliveryEnvironments lists the environments that build and deliver apps: the ones the
+// build and cell helmfiles install anything for. An environment without a delivery plane
+// (profile.deliveryPlane false, prod-host) has no build cluster and no cell
+// (TestAnEnvironmentWithoutADeliveryPlaneInstallsNoBuildClusterAndNoCell).
+func deliveryEnvironments(t *testing.T) []string {
+	t.Helper()
+	var names []string
+	for _, env := range helmfileEnvironments(t) {
+		if hasDeliveryPlane(t, env) {
+			names = append(names, env)
+		}
+	}
+	return names
+}
+
+// hasDeliveryPlane reports an environment's profile.deliveryPlane, true where it does not say.
+func hasDeliveryPlane(t *testing.T, env string) bool {
+	t.Helper()
+	profile, _ := environmentFile(t, env)["profile"].(map[string]any)
+	delivers, ok := profile["deliveryPlane"].(bool)
+	return !ok || delivers
+}
+
+// installsHelmfile reports whether an environment has the clusters a helmfile installs:
+// core everywhere, build and the cells only where it delivers apps.
+func installsHelmfile(t *testing.T, env, helmfile string) bool {
+	t.Helper()
+	if helmfile == "build.helmfile.yaml.gotmpl" || helmfile == "cell.helmfile.yaml.gotmpl" {
+		return hasDeliveryPlane(t, env)
+	}
+	return true
+}
+
 func environmentFile(t *testing.T, env string) map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "infra", "helmfile", "environments", env+".yaml"))
@@ -130,6 +163,9 @@ func TestEveryEnvironmentResolvesAMetricsDestination(t *testing.T) {
 				{"build.helmfile.yaml.gotmpl", "build"},
 				{"cell.helmfile.yaml.gotmpl", "cell-0"},
 			} {
+				if !installsHelmfile(t, env, c.helmfile) {
+					continue
+				}
 				values := helmfileValues(t, c.helmfile, env, "prometheus-agent", outputs...)
 				url, cluster := agentWrite(t, values)
 				if !strings.HasPrefix(url, "http://") || !strings.HasSuffix(url, "/api/v1/write") {

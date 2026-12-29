@@ -18,7 +18,9 @@ var appPathRegex = regexp.MustCompile(`^[a-zA-Z0-9._/-]+$`)
 // Matches RFC 1123 label names — same rule used for K8s namespace/service names.
 // CODE-001 fix: app.Name flows into shell scripts in Argo Workflow build steps.
 // Without validation, shell metacharacters enable command injection.
-var appNameRegex = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+// An app name is a DNS label that starts with a letter: it also names a repository path
+// level, and neither ECR nor RFC 1123 accepts one ending with a hyphen.
+var appNameRegex = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 const maxAppPathLength = 255
 

@@ -1,0 +1,32 @@
+# The single host production's k3s (prod-host.sh install). Its containerd is k3s's own, apart
+# from the Docker engine the staging provisioner drives on the same machine.
+[Unit]
+Description=LoopScale production on k3s
+Documentation=https://github.com/getloopscale/loop-runtime/tree/develop/infra/prod-host
+Wants=network-online.target
+After=network-online.target
+# Production's own disks (prod-host.sh disks): k3s never starts on the machine's disk.
+RequiresMountsFor=/var/lib/loopscale-prod /var/lib/loopscale-prod/storage /var/log/pods
+
+[Service]
+Type=notify
+ExecStartPre=-/sbin/modprobe br_netfilter
+ExecStartPre=-/sbin/modprobe overlay
+ExecStart=/usr/local/bin/k3s server
+# k3s restarts without taking its pods down; uninstall ends them by this unit's cgroup.
+KillMode=process
+Delegate=yes
+LimitNOFILE=1048576
+LimitNPROC=infinity
+LimitCORE=infinity
+TasksMax=infinity
+TimeoutStartSec=0
+Restart=always
+RestartSec=5s
+# Under contention the staging node and the screens (docker.service, the default weight of
+# 100) yield CPU to production, and the kernel reclaims their memory before these 6 GiB.
+CPUWeight=1000
+MemoryMin=6G
+
+[Install]
+WantedBy=multi-user.target

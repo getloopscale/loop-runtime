@@ -25,6 +25,8 @@ var sampleProjectJourneys = map[string]string{
 	"j21": "journey_j21_live_test.go",
 	"j23": "journey_j23_live_test.go",
 	"j25": "journey_j25_live_test.go",
+	// The webhook inbox journey pushes to the fixture and sends deliveries for it (#879).
+	"webhook-inbox": "journey_webhook_inbox_live_test.go",
 }
 
 func TestStagingValidateSelectsTheSampleProjectJourneys(t *testing.T) {
@@ -85,5 +87,17 @@ func TestStagingValidateReportsFailureWhenTheInstallationCannotBeBound(t *testin
 	}
 	if strings.Contains(h.log(), "jwt=seeded-token") {
 		t.Errorf("the suite ran without the fixture installation bound; log:\n%s", h.log())
+	}
+}
+
+// The webhook inbox journey signs its deliveries with the App's webhook secret, which it
+// reads from the App's file (#879).
+func TestStagingValidateGivesTheSuiteTheGitHubAppFile(t *testing.T) {
+	script, err := os.ReadFile(filepath.Join(repoRoot(), "infra/validate/validate.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^export LOOP_RUNTIME_DOGFOOD_GITHUB_APP_FILE="\$GITHUB_APP_FILE"$`).Match(script) {
+		t.Error("validate.sh does not export LOOP_RUNTIME_DOGFOOD_GITHUB_APP_FILE as the environment's GITHUB_APP_FILE")
 	}
 }

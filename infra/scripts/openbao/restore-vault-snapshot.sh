@@ -153,10 +153,14 @@ echo "" >&2
 # ----------------------------------------------------------------------------
 if [ "$LIST_MODE" -eq 1 ]; then
   echo "[LIST] 10 most recent snapshots em s3://$BUCKET/" >&2
-  if ! aws --endpoint-url "$S3_ENDPOINT" s3 ls "s3://$BUCKET/" 2>/dev/null | sort -r | head -10; then
+  # Listed whole and cut after: piped into head, sort could get SIGPIPE writing past the tenth
+  # line, and pipefail would report a listing that worked as one that failed.
+  if ! listing="$(aws --endpoint-url "$S3_ENDPOINT" s3 ls "s3://$BUCKET/" 2>/dev/null)"; then
     echo "[FAIL] aws s3 ls failed — verify bucket exists + creds correct" >&2
     exit 2
   fi
+  newest="$(sort -r <<<"$listing")"
+  head -10 <<<"$newest"
   exit 0
 fi
 

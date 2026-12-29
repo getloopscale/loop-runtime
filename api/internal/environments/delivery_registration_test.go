@@ -17,12 +17,18 @@ import (
 )
 
 type fakeEntries struct {
+	// gitops is an entry without a delivery record: AuthorizeDeliveryRoutes writes nothing.
+	gitops    bool
 	existing  bool
 	plain     []string
 	delivered map[string]apiv1.EnvironmentDelivery
-	hosts     []string
-	secrets   []string
-	hostsErr  error
+	// hosts and secrets are what the record holds, each once and sorted, as the Tenant CR's.
+	hosts    []string
+	secrets  []string
+	hostsErr error
+	// writes counts AuthorizeDeliveryRoutes calls; failWrite > 0 fails the call of that number.
+	writes    int
+	failWrite int
 }
 
 func (f *fakeEntries) AddEnvironment(_ context.Context, _, project, envName string) error {
@@ -43,8 +49,19 @@ func (f *fakeEntries) HasProjectEnvironment(context.Context, string, string, str
 }
 
 func (f *fakeEntries) AuthorizeDeliveryRoutes(_ context.Context, _, project, envName string, hosts, secrets []string) (bool, error) {
-	f.hosts = append(f.hosts, hosts...)
-	f.secrets = append(f.secrets, secrets...)
+	f.writes++
+	if f.writes == f.failWrite {
+		return true, errors.New("conflict budget spent")
+	}
+	if f.gitops {
+		return false, f.hostsErr
+	}
+	merge := func(have, add []string) []string {
+		out := append(slices.Clone(have), add...)
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	f.hosts, f.secrets = merge(f.hosts, hosts), merge(f.secrets, secrets)
 	return true, f.hostsErr
 }
 
@@ -173,12 +190,39 @@ func TestAnOperatorCellEnvironmentIsRefusedWithoutWhatItNeeds(t *testing.T) {
 	}
 }
 
+// fakeDomains are the custom domains the renderer gives each app of the environment a route
+// for, keyed by app.
+type fakeDomains struct {
+	byApp map[string][]string
+	// cloudflare are the domains Cloudflare manages, which the cell issues no certificate for.
+	cloudflare []string
+	err        error
+	asked      []string
+}
+
+func (f *fakeDomains) ListActiveByApp(_ context.Context, _, project, app, env string) ([]ports.CustomDomain, error) {
+	f.asked = append(f.asked, project+"/"+app+"/"+env)
+	if f.err != nil {
+		return nil, f.err
+	}
+	var out []ports.CustomDomain
+	for _, name := range f.byApp[app] {
+		d := ports.CustomDomain{ProjectName: project, AppName: app, Environment: env, Domain: name, Status: "active"}
+		if slices.Contains(f.cloudflare, name) {
+			zone := "zone-1"
+			d.CFZoneID = &zone
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
 // A routed app adds its host and the Secret its certificate is written to, both as the
 // renderer names them; the cell refuses a route that names a Secret the registration does
 // not list (#1884). A worker has no route, so it adds neither, and a run renders nothing.
 func TestTheAppsRoutesAreTheOnesTheRendererGivesThem(t *testing.T) {
 	entries := &fakeEntries{}
-	d := &DeliveryRegistration{Entries: entries, BaseDomain: "apps.example"}
+	d := &DeliveryRegistration{Entries: entries, Domains: &fakeDomains{}, BaseDomain: "apps.example"}
 	apps := []ports.DeployedApp{{Name: "web"}, {Name: "api", Type: manifests.ServiceTypeServer},
 		{Name: "jobs", Type: manifests.ServiceTypeWorker}, {Name: "nightly", Type: manifests.ServiceTypeRun}}
 	if err := d.AuthorizeAppRoutes(context.Background(), "tn-a", "shop", "production", apps); err != nil {
@@ -198,11 +242,11 @@ func TestTheAppsRoutesAreTheOnesTheRendererGivesThem(t *testing.T) {
 }
 
 func TestTheAppsHostsAreRefusedWithoutABaseDomainOrAWrite(t *testing.T) {
-	if err := (&DeliveryRegistration{Entries: &fakeEntries{}}).AuthorizeAppRoutes(context.Background(), "tn-a", "shop", "production", []ports.DeployedApp{{Name: "web"}}); err == nil {
+	if err := (&DeliveryRegistration{Entries: &fakeEntries{}, Domains: &fakeDomains{}}).AuthorizeAppRoutes(context.Background(), "tn-a", "shop", "production", []ports.DeployedApp{{Name: "web"}}); err == nil {
 		t.Error("hosts were authorized with no base domain")
 	}
 	failing := &fakeEntries{hostsErr: errors.New("conflict budget spent")}
-	if err := (&DeliveryRegistration{Entries: failing, BaseDomain: "apps.example"}).AuthorizeAppRoutes(context.Background(), "tn-a", "shop", "production", []ports.DeployedApp{{Name: "web"}}); err == nil {
+	if err := (&DeliveryRegistration{Entries: failing, Domains: &fakeDomains{}, BaseDomain: "apps.example"}).AuthorizeAppRoutes(context.Background(), "tn-a", "shop", "production", []ports.DeployedApp{{Name: "web"}}); err == nil {
 		t.Error("a failed write of the hosts was reported as success")
 	}
 }
@@ -222,5 +266,138 @@ func TestCreateEnvironmentReportsWhereTheEnvironmentWasPlaced(t *testing.T) {
 	none := newRegistration("", fakeCells{}, &fakeEntries{}, &fakeRegistrar{}, proPlan)
 	if got, err = none.CreateEnvironment(ctx, "tn-a", "shop", "production"); err != nil || got != (ports.CreatedEnvironment{}) {
 		t.Errorf("no cell: CreateEnvironment = (%+v, %v), want nothing", got, err)
+	}
+}
+
+// The registration of an environment with a custom domain lists the domain beside the app's
+// platform host: the cell admits the domain's route and certificate only for a host of the
+// registration, and the release the deploy renders carries the domain's root.
+func TestTheCustomDomainsOfAnAppAreAuthorizedBesideItsHost(t *testing.T) {
+	entries := &fakeEntries{}
+	domains := &fakeDomains{byApp: map[string][]string{"web": {"shop.example.com"}}}
+	d := &DeliveryRegistration{Entries: entries, Domains: domains, BaseDomain: "apps.example"}
+	if err := d.AuthorizeAppRoutes(context.Background(), "tn-a", "shop", "production", []ports.DeployedApp{{Name: "web"}}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"shop.example.com", naming.AppHostname("tn-a", "shop", "web", "production", "apps.example")}
+	if !slices.Equal(entries.hosts, want) {
+		t.Errorf("authorized hosts = %v, want %v", entries.hosts, want)
+	}
+	if !slices.Equal(domains.asked, []string{"shop/web/production"}) {
+		t.Errorf("domains read for %v, want those of shop/web/production", domains.asked)
+	}
+}
+
+// A domain is one host of the registration however many objects its root holds (its route
+// and, when the cell terminates its TLS, its certificate), and two apps that list the same
+// name, which the domain store refuses, would still give one host.
+func TestACustomDomainIsOneHostOfTheRegistration(t *testing.T) {
+	entries := &fakeEntries{}
+	domains := &fakeDomains{byApp: map[string][]string{"web": {"shop.example.com", "shop.example.com"}, "api": {"shop.example.com"}}}
+	d := &DeliveryRegistration{Entries: entries, Domains: domains, BaseDomain: "apps.example"}
+	if err := d.AuthorizeAppRoutes(context.Background(), "tn-a", "shop", "production", []ports.DeployedApp{{Name: "web"}, {Name: "api"}}); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, h := range entries.hosts {
+		if h == "shop.example.com" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("authorized hosts = %v, want shop.example.com once", entries.hosts)
+	}
+}
+
+// A worker has no route, so a domain the store still holds for it adds no host; an
+// environment without a domain authorizes its platform hosts alone.
+func TestOnlyARoutedAppAuthorizesItsCustomDomains(t *testing.T) {
+	entries := &fakeEntries{}
+	domains := &fakeDomains{byApp: map[string][]string{"jobs": {"jobs.example.com"}}}
+	d := &DeliveryRegistration{Entries: entries, Domains: domains, BaseDomain: "apps.example"}
+	apps := []ports.DeployedApp{{Name: "web"}, {Name: "jobs", Type: manifests.ServiceTypeWorker}}
+	if err := d.AuthorizeAppRoutes(context.Background(), "tn-a", "shop", "production", apps); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{naming.AppHostname("tn-a", "shop", "web", "production", "apps.example")}
+	if !slices.Equal(entries.hosts, want) {
+		t.Errorf("authorized hosts = %v, want %v", entries.hosts, want)
+	}
+}
+
+// A deploy whose domains cannot be read is refused: its release would carry a domain's route
+// the cell refuses, or leave the domain out of the registration without a word.
+func TestTheAppsHostsAreRefusedWhenTheDomainsCannotBeRead(t *testing.T) {
+	entries := &fakeEntries{}
+	apps := []ports.DeployedApp{{Name: "web"}}
+	if err := (&DeliveryRegistration{Entries: entries, BaseDomain: "apps.example"}).AuthorizeAppRoutes(context.Background(), "tn-a", "shop", "production", apps); err == nil {
+		t.Error("hosts were authorized with no store to read the custom domains from")
+	}
+	failing := &fakeDomains{byApp: map[string][]string{"web": {"shop.example.com"}}, err: errors.New("connection reset")}
+	if err := (&DeliveryRegistration{Entries: entries, Domains: failing, BaseDomain: "apps.example"}).AuthorizeAppRoutes(context.Background(), "tn-a", "shop", "production", apps); err == nil {
+		t.Error("a failed read of the custom domains was reported as success")
+	}
+	if slices.Contains(entries.hosts, "shop.example.com") {
+		t.Errorf("hosts %v hold a domain that was not read", entries.hosts)
+	}
+}
+
+// An environment without a delivery record is delivered through GitOps: its custom domains
+// are not read, and no store is needed for them.
+func TestAGitOpsEnvironmentReadsNoCustomDomains(t *testing.T) {
+	domains := &fakeDomains{byApp: map[string][]string{"web": {"shop.example.com"}}}
+	d := &DeliveryRegistration{Entries: &fakeEntries{gitops: true}, Domains: domains, BaseDomain: "apps.example"}
+	if err := d.AuthorizeAppRoutes(context.Background(), "tn-a", "shop", "production", []ports.DeployedApp{{Name: "web"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(domains.asked) != 0 {
+		t.Errorf("domains read for %v, want none", domains.asked)
+	}
+	noStore := &DeliveryRegistration{Entries: &fakeEntries{gitops: true}, BaseDomain: "apps.example"}
+	if err := noStore.AuthorizeAppRoutes(context.Background(), "tn-a", "shop", "production", []ports.DeployedApp{{Name: "web"}}); err != nil {
+		t.Errorf("a GitOps environment's deploy needs no domain store: %v", err)
+	}
+}
+
+// The custom domains are written after the platform hosts, and a failure of that write fails
+// the deploy as the first one does.
+func TestTheAppsHostsAreRefusedWhenTheirDomainsCannotBeWritten(t *testing.T) {
+	entries := &fakeEntries{failWrite: 2}
+	domains := &fakeDomains{byApp: map[string][]string{"web": {"shop.example.com"}}}
+	d := &DeliveryRegistration{Entries: entries, Domains: domains, BaseDomain: "apps.example"}
+	if err := d.AuthorizeAppRoutes(context.Background(), "tn-a", "shop", "production", []ports.DeployedApp{{Name: "web"}}); err == nil {
+		t.Error("a failed write of the custom domains was reported as success")
+	}
+}
+
+// A custom domain whose certificate the cell issues needs its Secret in the registration as
+// much as its host: with the host alone the cell refuses the domain's Certificate and route,
+// as it refused the app's own before #1884. Where loop-edge terminates the domain's TLS, or
+// Cloudflare manages it, the cell issues no certificate and the host is all it needs.
+func TestACustomDomainIsAuthorizedWithItsCertificateSecret(t *testing.T) {
+	platform := naming.AppHostname("tn-a", "shop", "web", "production", "apps.example")
+	for name, c := range map[string]struct {
+		atEdge      bool
+		cloudflare  []string
+		wantSecrets []string
+	}{
+		"issued by the cell": {wantSecrets: []string{"tls-cd-shop-example-com", "tls-shop-web"}},
+		"TLS at the edge":    {atEdge: true, wantSecrets: []string{"tls-shop-web"}},
+		"Cloudflare":         {cloudflare: []string{"shop.example.com"}, wantSecrets: []string{"tls-shop-web"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			entries := &fakeEntries{}
+			domains := &fakeDomains{byApp: map[string][]string{"web": {"shop.example.com"}}, cloudflare: c.cloudflare}
+			d := &DeliveryRegistration{Entries: entries, Domains: domains, BaseDomain: "apps.example", CustomDomainTLSAtEdge: c.atEdge}
+			if err := d.AuthorizeAppRoutes(context.Background(), "tn-a", "shop", "production", []ports.DeployedApp{{Name: "web"}}); err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"shop.example.com", platform}; !slices.Equal(entries.hosts, want) {
+				t.Errorf("authorized hosts = %v, want %v", entries.hosts, want)
+			}
+			if !slices.Equal(entries.secrets, c.wantSecrets) {
+				t.Errorf("authorized secrets = %v, want %v", entries.secrets, c.wantSecrets)
+			}
+		})
 	}
 }

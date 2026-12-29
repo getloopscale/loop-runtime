@@ -11,6 +11,7 @@ package unit
 
 import (
 	"crypto/sha1"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -29,6 +30,7 @@ import (
 type verdictAPI struct {
 	commits  map[string]string            // commit SHA -> root tree id
 	trees    map[string]map[string]string // tree id -> entry name -> id
+	blobs    map[string]string            // blob id -> content
 	runs     map[string][]map[string]any  // head SHA -> runs of ci.yml
 	jobs     map[string][]map[string]any  // run id -> jobs
 	branches map[string]string            // branch -> head SHA
@@ -36,7 +38,7 @@ type verdictAPI struct {
 }
 
 func newVerdictAPI() *verdictAPI {
-	return &verdictAPI{commits: map[string]string{}, trees: map[string]map[string]string{},
+	return &verdictAPI{commits: map[string]string{}, trees: map[string]map[string]string{}, blobs: map[string]string{},
 		runs: map[string][]map[string]any{}, jobs: map[string][]map[string]any{}, branches: map[string]string{}}
 }
 
@@ -53,6 +55,7 @@ func (g *verdictAPI) tree(files map[string]string) string {
 		name, rest, nested := strings.Cut(path, "/")
 		if !nested {
 			entries[name] = objectID("blob", content)
+			g.blobs[entries[name]] = content
 			continue
 		}
 		if dirs[name] == nil {
@@ -122,6 +125,13 @@ func (g *verdictAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		write(map[string]any{"tree": map[string]any{"sha": root}})
+	case strings.HasPrefix(path, "git/blobs/"):
+		content, ok := g.blobs[strings.TrimPrefix(path, "git/blobs/")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		write(map[string]any{"content": base64.StdEncoding.EncodeToString([]byte(content)), "encoding": "base64"})
 	case strings.HasPrefix(path, "git/trees/"):
 		entries, ok := g.trees[strings.TrimPrefix(path, "git/trees/")]
 		if !ok {
@@ -163,8 +173,21 @@ func priorVerdict(t *testing.T, g *verdictAPI, head, candidates, ownRun string) 
 	return outputs, stderr.String()
 }
 
+const priorVerdictCI = `name: CI
+on:
+  merge_group:
+jobs:
+  go:
+    runs-on: ubuntu-latest
+  # TLA+ models.
+  formal-models:
+    uses: ./.github/workflows/formal.yml
+  operator-kind:
+    uses: ./.github/workflows/operator-apply-kind.yml
+`
+
 var priorVerdictBase = map[string]string{
-	".github/workflows/ci.yml":     "ci v1",
+	".github/workflows/ci.yml":     priorVerdictCI,
 	".github/workflows/formal.yml": "formal v1",
 	"formal/delivery/Model.tla":    "model v1",
 	"api/main.go":                  "api v1",
@@ -203,7 +226,22 @@ func TestPriorVerdictReusesWhatAGreenFullTierRunAtTheSameInputsVerified(t *testi
 			event: "merge_group", gate: "success", tree: "run", formal: "run"},
 		{name: "a merge group that adds a model", change: map[string]string{"formal/runs/New.tla": "new"},
 			event: "merge_group", gate: "success", tree: "run", formal: "run"},
-		{name: "a merge group that changes ci.yml", change: map[string]string{".github/workflows/ci.yml": "ci v2"},
+		{name: "a merge group that changes another job of ci.yml",
+			change: map[string]string{".github/workflows/ci.yml": strings.Replace(priorVerdictCI, "operator-apply-kind.yml", "operator-apply-kind.yml\n    secrets: inherit", 1)},
+			event: "merge_group", gate: "success", tree: "run", formal: "reused"},
+		{name: "a merge group that changes only comments of ci.yml",
+			change: map[string]string{".github/workflows/ci.yml": strings.Replace(priorVerdictCI, "# TLA+ models.", "# TLA+ models, checked by TLC.", 1)},
+			event: "merge_group", gate: "success", tree: "run", formal: "reused"},
+		{name: "a merge group that changes the formal-models job",
+			change: map[string]string{".github/workflows/ci.yml": strings.Replace(priorVerdictCI, "uses: ./.github/workflows/formal.yml", "uses: ./.github/workflows/formal.yml\n    with: {profile: deep}", 1)},
+			event: "merge_group", gate: "success", tree: "run", formal: "run"},
+		{name: "a merge group that changes what every job of ci.yml inherits",
+			change: map[string]string{".github/workflows/ci.yml": strings.Replace(priorVerdictCI, "on:\n", "permissions: {contents: read}\non:\n", 1)},
+			event: "merge_group", gate: "success", tree: "run", formal: "run"},
+		{name: "a merge group that removes the formal-models job",
+			change: map[string]string{".github/workflows/ci.yml": strings.Replace(priorVerdictCI, "  formal-models:\n    uses: ./.github/workflows/formal.yml\n", "", 1)},
+			event: "merge_group", gate: "success", tree: "run", formal: "run"},
+		{name: "a merge group that changes ci.yml whole", change: map[string]string{".github/workflows/ci.yml": "ci v2"},
 			event: "merge_group", gate: "success", tree: "run", formal: "run"},
 		{name: "a merge group that changes formal.yml", change: map[string]string{".github/workflows/formal.yml": "formal v2"},
 			event: "merge_group", gate: "success", tree: "run", formal: "run"},
@@ -302,8 +340,9 @@ func TestCIJobsSkipOnlyWhenPriorVerdictReusedTheirInputs(t *testing.T) {
 	if !ok {
 		t.Fatal("ci.yml has no prior-verdict job")
 	}
-	if pv.If != "github.event_name == 'push' || github.event_name == 'merge_group'" {
-		t.Errorf("prior-verdict must run on a push and a merge group only, if %q", pv.If)
+	// And on a dispatch with reuse_audit, the nightly run without reuse, where it only reports.
+	if pv.If != "github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.reuse_audit)" {
+		t.Errorf("prior-verdict must run on a push, a merge group and a reuse audit only, if %q", pv.If)
 	}
 	ran := false
 	for _, step := range pv.Steps {

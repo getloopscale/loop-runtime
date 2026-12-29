@@ -1,3 +1,4 @@
+{{- /* installs: cell */}}
 {{- if .Values.vaps.disallowLatestTag }}
 # ValidatingAdmissionPolicy: Disallow :latest image tag for tenant workloads.
 # Forces explicit versioning for reproducibility and rollback safety.

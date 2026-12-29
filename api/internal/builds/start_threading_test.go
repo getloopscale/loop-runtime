@@ -4,6 +4,8 @@
 package builds
 
 import (
+	"github.com/getloopscale/loop-runtime/pkg/naming"
+
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
@@ -32,7 +34,10 @@ func TestCreateBuildPlan_CarriesStart(t *testing.T) {
 	// Arrange
 	units := []deploycontracts.AppUnit{{Name: "api", Type: "server", Port: 8080, Runtime: "node", Start: "node dist/main.js"}}
 	// Act
-	plan := deploycontracts.CreateBuildPlan(units, "tn", "proj", "abc123", "build-0123456789abcdef", "registry.example.com")
+	plan, planErr := deploycontracts.CreateBuildPlan(units, naming.TenantRegistry{Host: "registry.example.com", Prefix: "loop-runtime-tenants"}, "tn", "proj-0a1b2c3d", "abc123", "build-0123456789abcdef")
+	if planErr != nil {
+		t.Fatalf("CreateBuildPlan: %v", planErr)
+	}
 	// Assert
 	if len(plan.Apps) != 1 {
 		t.Fatalf("expected 1 app plan, got %d", len(plan.Apps))

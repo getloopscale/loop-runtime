@@ -75,12 +75,25 @@ func indexImage(digest string, children ...string) ecrtypes.Image {
 	return ecrtypes.Image{ImageId: &ecrtypes.ImageIdentifier{ImageDigest: aws.String(digest)}, ImageManifest: aws.String(b.String()), ImageManifestMediaType: aws.String(ociIndex)}
 }
 
-// The repository of an app's images is <prefix>/<tenant>/<project>-<app>, as the build names
-// it (naming.ImageTag).
-func TestTenantRepositoryIsPrefixTenantProjectApp(t *testing.T) {
-	got := TenantRepository("loop-runtime-tenants", "tn-1", "image-cap", "app")
-	if got != "loop-runtime-tenants/tn-1/image-cap-app" {
-		t.Errorf("TenantRepository = %q", got)
+// The journey reads the repository from the image the build names for an app: the
+// reference without the registry host and without the digest.
+func TestRepositoryOfImageDropsTheHostAndTheDigest(t *testing.T) {
+	got, err := RepositoryOfImage("123456789012.dkr.ecr.us-east-1.amazonaws.com/loop-runtime-tenants/tn-1/proj-0a1b2c3d/app@sha256:" + strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "loop-runtime-tenants/tn-1/proj-0a1b2c3d/app" {
+		t.Errorf("RepositoryOfImage = %q", got)
+	}
+}
+
+// A reference by tag, or one with no repository, is refused: the journey reads the image
+// the release runs, which is pinned by digest.
+func TestRepositoryOfImageRefusesWhatIsNotADigestReference(t *testing.T) {
+	for _, image := range []string{"", "registry.test/loop-runtime-tenants/tn-1/proj-0a1b2c3d/app:c1", "registry.test@sha256:aa", "loop-runtime-tenants@sha256:aa"} {
+		if got, err := RepositoryOfImage(image); err == nil {
+			t.Errorf("RepositoryOfImage(%q) = %q, want an error", image, got)
+		}
 	}
 }
 
@@ -190,5 +203,49 @@ func TestRepositoryChangesNamesAddedAndLostManifestsAndTags(t *testing.T) {
 	wantLost := []string{"sha256:image", "sha256:sig", "sha256:sig tagged sha256-index.sig"}
 	if !slices.Equal(added, wantAdded) || !slices.Equal(lost, wantLost) {
 		t.Errorf("added %v, want %v\nlost %v, want %v", added, wantAdded, lost, wantLost)
+	}
+}
+
+// A build exports its cache to the buildcache tag of the app's repository, whether its
+// image is released or refused. Apart from the cache, a refusal leaves the repository as it
+// was: the new cache manifest is not an addition, the old one losing the tag is not a loss,
+// and an image or tag the refusal really added or took still shows.
+func TestRepositoryChangesApartFromCacheIgnoreOnlyTheCache(t *testing.T) {
+	before := map[string]RepositoryImage{
+		"sha256:release": {Digest: "sha256:release", Tags: []string{"v1"}},
+		"sha256:cache1":  {Digest: "sha256:cache1", Tags: []string{"buildcache"}},
+	}
+	after := map[string]RepositoryImage{
+		"sha256:release": {Digest: "sha256:release", Tags: []string{"v1"}},
+		"sha256:cache1":  {Digest: "sha256:cache1"},
+		"sha256:cache2":  {Digest: "sha256:cache2", Tags: []string{"buildcache"}},
+	}
+	if added, lost := RepositoryChangesApartFromCache(before, after); len(added) != 0 || len(lost) != 0 {
+		t.Errorf("a new cache: added %v, lost %v; want none", added, lost)
+	}
+	if added, lost := RepositoryChangesApartFromCache(before, before); len(added) != 0 || len(lost) != 0 {
+		t.Errorf("no new cache: added %v, lost %v; want none", added, lost)
+	}
+
+	after["sha256:refused"] = RepositoryImage{Digest: "sha256:refused", Tags: []string{"v2"}}
+	delete(after, "sha256:release")
+	added, lost := RepositoryChangesApartFromCache(before, after)
+	if !slices.Equal(added, []string{"sha256:refused", "sha256:refused tagged v2"}) || !slices.Equal(lost, []string{"sha256:release", "sha256:release tagged v1"}) {
+		t.Errorf("a real change: added %v, lost %v", added, lost)
+	}
+	if !IsBuildCache(after["sha256:cache2"]) || IsBuildCache(after["sha256:refused"]) {
+		t.Error("IsBuildCache must tell the cache manifest from an image")
+	}
+}
+
+// A new cache manifest that carries another tag besides buildcache is an addition: only the
+// cache tag is set aside.
+func TestRepositoryChangesApartFromCacheKeepsAnotherTagOnTheCache(t *testing.T) {
+	after := map[string]RepositoryImage{"sha256:cache": {Digest: "sha256:cache", Tags: []string{"buildcache", "unexpected"}}}
+
+	added, lost := RepositoryChangesApartFromCache(map[string]RepositoryImage{}, after)
+
+	if !slices.Equal(added, []string{"sha256:cache", "sha256:cache tagged unexpected"}) || len(lost) != 0 {
+		t.Errorf("added %v, lost %v; want the manifest and its other tag added", added, lost)
 	}
 }

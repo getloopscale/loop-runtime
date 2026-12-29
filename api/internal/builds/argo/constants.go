@@ -59,7 +59,6 @@ const (
 	workflowParallelism = 4
 	serviceAccountName  = "loop-runtime-build-sa"
 	entrypointName      = "build-pipeline"
-	onExitDAGName       = "finalize"
 )
 
 // ---------------------------------------------------------------------------
@@ -84,7 +83,7 @@ const (
 	// publishes the source as (source-unpack); every other step mounts it as
 	// workspaceMountPath.
 	workspaceSourceDir   = "source"
-	secretRegistryConfig = "buildkit-registry-config"       //nolint:gosec // G101 false positive: Secret resource NAME, not credential value
+	secretRegistryConfig = "buildkit-registry-config"       //nolint:gosec // G101 false positive: the registry config VOLUME name; its Secret is per build (naming.RegistrySecretName)
 	secretMinIOCreds     = "loop-runtime-minio-credentials" //nolint:gosec // G101 false positive: Secret resource NAME, not credential value
 	secretCosignKey      = "cosign-signing-key"
 	cosignKeyMountPath   = "/cosign"

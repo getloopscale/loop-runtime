@@ -1,0 +1,13 @@
+# prod-host overlay for ory-hydra. Its DSN and secrets come from the ory-hydra-credentials
+# Secret, which infra/prod-host/prod-host.sh secrets writes (database `hydra` on
+# platform-postgres). The issuer is publicAuthUrl, which public-routes serves.
+hydra:
+  dev: false
+  config:
+    serve:
+      cookies:
+        domain: {{ .Values.cookieDomain | quote }}
+        same_site_mode: "Lax"
+        secure: true
+    urls:
+      error: {{ printf "%s/auth/error" (.Values.uiBaseUrl | trimSuffix "/") | quote }}

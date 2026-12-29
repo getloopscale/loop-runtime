@@ -1,0 +1,1 @@
+Chaos test C03, the cell isolation check C10 and the tenant-health dashboard select tenant pods and namespaces by the `runtime.getloopscale.com/tenant` label instead of names of a shape no deploy creates, so they check something again; the unused dogfood `preflight.sh` and its unit test are removed. (#1429)

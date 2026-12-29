@@ -16,6 +16,12 @@
 # runs this on every commit. The same mark tells the preprod install that its machine image was
 # built from this lock.
 #
+# INSTALL_TOOLS_DOWNLOADS, when set, is a directory that keeps every checked download under its
+# sha256: a download found there is not fetched again, and is checked against the lock like any
+# other. CI restores it from actions/cache (.github/actions/install-tools), so a job whose lock
+# did not change installs without the network, and an outage of a release host cannot fail it.
+# An OCI artifact is always pulled, since its signature is verified online.
+#
 # A tool the pipeline builds from its upstream's source (infra/tools/source-builds.lock) has the url
 # oci://ghcr.io/getloopscale/loopruntime-tools-<name>@sha256:<digest> and the unpack oci:<file>:
 # an OCI artifact that .github/workflows/tool-builds.yml publishes and signs keyless. It is
@@ -102,11 +108,23 @@ for i in "${!names[@]}"; do [[ "${urls[$i]}" != oci://* ]] || oci=true; done
 for i in "${!names[@]}"; do
   [[ "${urls[$i]}" != oci://* ]] || continue
   file="$work/$i.download"
-  curl -fsSL --retry 3 --connect-timeout 10 --max-time 600 -o "$file" "${urls[$i]}" ||
-    die "${names[$i]} ${versions[$i]}: cannot download ${urls[$i]}"
+  kept="${INSTALL_TOOLS_DOWNLOADS:+$INSTALL_TOOLS_DOWNLOADS/${sums[$i]}}"
+  if [[ -n "$kept" && -f "$kept" ]]; then
+    cp "$kept" "$file"
+    from="the kept download $kept"
+  else
+    curl -fsSL --retry 3 --connect-timeout 10 --max-time 600 -o "$file" "${urls[$i]}" ||
+      die "${names[$i]} ${versions[$i]}: cannot download ${urls[$i]}"
+    from="${urls[$i]}"
+  fi
   got="$(sha256sum "$file" | cut -d' ' -f1)"
   [[ "$got" == "${sums[$i]}" ]] ||
-    die "${names[$i]} ${versions[$i]}: sha256 of ${urls[$i]} is $got, the lock says ${sums[$i]}"
+    die "${names[$i]} ${versions[$i]}: sha256 of $from is $got, the lock says ${sums[$i]}"
+  if [[ -n "$kept" && ! -f "$kept" ]]; then
+    mkdir -p "$INSTALL_TOOLS_DOWNLOADS"
+    cp "$file" "$kept.partial.$$"
+    mv "$kept.partial.$$" "$kept"
+  fi
 done
 
 # Places tool $1 (checked) into directory $2.

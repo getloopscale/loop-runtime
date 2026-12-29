@@ -147,26 +147,154 @@ func TestJourneyGroupsRefuseACapThatIsNotAPositiveNumber(t *testing.T) {
 	}
 }
 
-// validate.sh caps the groups that run at once at two. Four at once were still too many for
-// the staging host: on 8ae53b5 the load reached 95 on 8 cores, available memory fell to
-// 1.1 GB with 42% of the time stalled on memory, and 13 specs failed on 502 answers.
-func TestStagingValidateCapsTheGroupsThatRunAtOnce(t *testing.T) {
-	script, _ := validateScript(t)
-	settings := readRepoFile(t, "infra", "validate", "environments", "staging.sh")
-	m := regexp.MustCompile(`(?m)^JOURNEY_GROUPS_MAX_PARALLEL=(\d+)$`).FindStringSubmatch(settings)
-	if m == nil || !regexp.MustCompile(`(?m)^export JOURNEY_GROUPS_MAX_PARALLEL$`).MatchString(script) {
-		t.Fatal("validate.sh exports no JOURNEY_GROUPS_MAX_PARALLEL")
+// pressureDir writes a /proc/pressure of the test with the given avg10 of the some lines.
+func groupPressureDir(t *testing.T, cpu, memory string) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeGroupPressure(t, dir, cpu, memory)
+	return dir
+}
+
+func writeGroupPressure(t *testing.T, dir, cpu, memory string) {
+	t.Helper()
+	for name, avg10 := range map[string]string{"cpu": cpu, "memory": memory} {
+		line := "some avg10=" + avg10 + " avg60=1.00 avg300=1.00 total=100\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(line), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	groups := regexp.MustCompile(`(?s)\nJOURNEY_GROUPS=\((.*?)\n\)`).FindStringSubmatch(script)
-	if groups == nil {
-		t.Fatal("validate.sh sets no JOURNEY_GROUPS")
+}
+
+func groupPressureEnv(dir string) []string {
+	return []string{"JOURNEY_GROUPS_PRESSURE_DIR=" + dir, "JOURNEY_GROUPS_MAX_CPU_PRESSURE=60",
+		"JOURNEY_GROUPS_MAX_MEMORY_PRESSURE=5", "JOURNEY_GROUPS_PRESSURE_POLL=0.05"}
+}
+
+// A loaded host holds the next group back until its pressure falls under the ceiling: the
+// first deploys of four groups at once took the load to 95 on 8ae53b5.
+func TestJourneyGroupsHoldTheNextGroupWhileTheHostIsUnderPressure(t *testing.T) {
+	for name, load := range map[string][2]string{"cpu": {"85.00", "0.00"}, "memory": {"0.00", "12.50"}} {
+		t.Run(name, func(t *testing.T) {
+			pressure := groupPressureDir(t, load[0], load[1])
+			log := filepath.Join(t.TempDir(), "log")
+			group := `echo "$1 started" >>` + log + `
+if [[ "$1" == a ]]; then
+  sleep 0.5
+  echo "pressure fell" >>` + log + `
+  # Renamed into place: the kernel's file never reads half written.
+  for f in cpu memory; do
+    printf 'some avg10=10.00 avg60=1.00 avg300=1.00 total=1\n' >` + pressure + `/$f.new && mv ` + pressure + `/$f.new ` + pressure + `/$f
+  done
+  sleep 0.5
+fi
+`
+			out, err := journeyGroupsWith(t, groupPressureEnv(pressure), group, "a", "b")
+			if err != nil {
+				t.Fatalf("journey-groups.sh failed: %v\n%s", err, out)
+			}
+			if got := readOrEmpty(log); got != "a started\npressure fell\nb started\n" {
+				t.Errorf("group b did not wait for the pressure to fall:\n%s", got)
+			}
+			if !strings.Contains(out, "journey group 2 (b) held: ") || !strings.Contains(out, "journey group 2 (b) let in after ") {
+				t.Errorf("the hold is not named in the output:\n%s", out)
+			}
+		})
 	}
-	count := len(regexp.MustCompile(`(?m)^"`).FindAllString(groups[1], -1))
-	limit, _ := strconv.Atoi(m[1])
-	if limit < 1 || limit >= count {
-		t.Errorf("JOURNEY_GROUPS_MAX_PARALLEL=%d with %d groups: it caps nothing", limit, count)
+}
+
+// Under the ceiling every group runs at once, as without a gate.
+func TestJourneyGroupsLetEveryGroupInUnderTheCeiling(t *testing.T) {
+	started := filepath.Join(t.TempDir(), "started")
+	group := `echo "$1" >>` + started + `
+for _ in $(seq 100); do
+  (( $(wc -l <` + started + `) >= 3 )) && exit 0
+  sleep 0.1
+done
+exit 1
+`
+	out, err := journeyGroupsWith(t, groupPressureEnv(groupPressureDir(t, "59.99", "4.99")), group, "a", "b", "c")
+	if err != nil || strings.Contains(out, "held") {
+		t.Fatalf("groups under the ceiling did not all run at once: %v\n%s", err, out)
 	}
-	if limit > 2 {
-		t.Errorf("JOURNEY_GROUPS_MAX_PARALLEL=%d: more than two groups at once overload the staging host", limit)
+}
+
+// A group starts whatever the pressure once no other group runs, so a loaded host slows the
+// round and never stops it.
+func TestJourneyGroupsStartAGroupUnderPressureWhenNoneRuns(t *testing.T) {
+	out, err := journeyGroupsWith(t, groupPressureEnv(groupPressureDir(t, "99.00", "99.00")), `echo "$1 ran"`+"\n", "a", "b")
+	if err != nil || !strings.Contains(out, "a ran") || !strings.Contains(out, "b ran") {
+		t.Fatalf("a loaded host stopped the round: %v\n%s", err, out)
+	}
+}
+
+// A gate that cannot see the host's pressure ends the run before any group, rather than let
+// every group in.
+func TestJourneyGroupsRefuseAPressureFileTheyCannotRead(t *testing.T) {
+	ran := filepath.Join(t.TempDir(), "ran")
+	missing := t.TempDir()
+	broken := groupPressureDir(t, "1.00", "1.00")
+	if err := os.WriteFile(filepath.Join(broken, "memory"), []byte("full avg10=0.00\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, dir := range map[string]string{"missing": missing, "no some line": broken} {
+		out, err := journeyGroupsWith(t, groupPressureEnv(dir), `touch `+ran+"\n", "a")
+		if err == nil || !strings.Contains(out, "no avg10 on the some line") {
+			t.Errorf("%s: a pressure the gate cannot read passed: %v\n%s", name, err, out)
+		}
+		if _, statErr := os.Stat(ran); statErr == nil {
+			t.Errorf("%s: a group ran with no pressure to go by", name)
+		}
+	}
+	out, err := journeyGroupsWith(t, []string{"JOURNEY_GROUPS_PRESSURE_DIR=" + broken}, "exit 0\n", "a")
+	if err == nil {
+		t.Errorf("a gate with no ceiling was accepted:\n%s", out)
+	}
+}
+
+// The next group waits JOURNEY_GROUPS_START_GAP after the one before it started, so the first
+// deploy of that group shows in the pressure before the gate reads it.
+func TestJourneyGroupsSpaceTheStartsByTheGap(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	group := `echo "$1 $EPOCHREALTIME" >>` + log + `
+sleep 1
+`
+	out, err := journeyGroupsWith(t, append(groupPressureEnv(groupPressureDir(t, "0.00", "0.00")), "JOURNEY_GROUPS_START_GAP=0.4"), group, "a", "b")
+	if err != nil {
+		t.Fatalf("journey-groups.sh failed: %v\n%s", err, out)
+	}
+	var starts []float64
+	for _, line := range strings.Split(strings.TrimSpace(readOrEmpty(log)), "\n") {
+		f := strings.Fields(line)
+		at, _ := strconv.ParseFloat(f[1], 64)
+		starts = append(starts, at)
+	}
+	if len(starts) != 2 || starts[1]-starts[0] < 0.4 || starts[1]-starts[0] > 0.9 {
+		t.Errorf("the second group started %v after the first, want the 0.4s gap and still beside it", starts)
+	}
+}
+
+// Staging lets the groups in by the host's pressure, not by a fixed count: two at a time left
+// the host half idle between deploys and the round took an hour.
+func TestStagingValidateAdmitsTheGroupsByTheHostPressure(t *testing.T) {
+	run := stagingRun(t)
+	if run.err != nil {
+		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	admission := map[string]string{}
+	for _, line := range strings.Split(readOrEmpty(filepath.Join(run.dir, "admission")), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			admission[k] = v
+		}
+	}
+	if admission["JOURNEY_GROUPS_PRESSURE_DIR"] != "/proc/pressure" {
+		t.Errorf("the groups do not read the host's pressure: %v", admission)
+	}
+	if admission["JOURNEY_GROUPS_MAX_PARALLEL"] != "" {
+		t.Errorf("a fixed count still caps the groups: JOURNEY_GROUPS_MAX_PARALLEL=%s", admission["JOURNEY_GROUPS_MAX_PARALLEL"])
+	}
+	for _, ceiling := range []string{"JOURNEY_GROUPS_MAX_CPU_PRESSURE", "JOURNEY_GROUPS_MAX_MEMORY_PRESSURE", "JOURNEY_GROUPS_START_GAP"} {
+		if v, err := strconv.ParseFloat(admission[ceiling], 64); err != nil || v <= 0 {
+			t.Errorf("%s=%q: want a positive number", ceiling, admission[ceiling])
+		}
 	}
 }

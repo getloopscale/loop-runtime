@@ -49,14 +49,17 @@ func (f *fakeECR) BatchGetImage(context.Context, *ecr.BatchGetImageInput, ...fun
 // holds is left out and its app is built again (#73).
 func TestPresentImagesLeavesOutAnImageTheRegistryExpired(t *testing.T) {
 	registry := &fakeECR{images: map[string]map[string]bool{
-		"loop-runtime-tenants/tn-1/shop-api": {"sha256:kept": true},
+		"loop-runtime-tenants/tn-1/proj-0a1b2c3d/api": {"sha256:kept": true},
 	}}
 	present := &PresentImages{
-		Registry:    ECR{API: registry},
+		RegistryFor: tenantECR(t, "tn-1", registry),
 		RegistryURL: "123456789012.dkr.ecr.us-east-1.amazonaws.com/loop-runtime-tenants",
 	}
-	recorded := map[string]db.ReusedImage{"api": {Digest: "sha256:kept"}, "web": {Digest: "sha256:expired"}}
-	got, err := present.HeldImages(context.Background(), "tn-1", "shop", recorded)
+	recorded := map[string]db.ReusedImage{
+		"api": {Digest: "sha256:kept", ProjectRef: "proj-0a1b2c3d"},
+		"web": {Digest: "sha256:expired", ProjectRef: "proj-0a1b2c3d"},
+	}
+	got, err := present.HeldImages(context.Background(), "tn-1", recorded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,8 +70,8 @@ func TestPresentImagesLeavesOutAnImageTheRegistryExpired(t *testing.T) {
 		t.Fatalf("the recorded images were changed: %v", recorded)
 	}
 	want := map[string]bool{
-		"loop-runtime-tenants/tn-1/shop-api@sha256:kept":    true,
-		"loop-runtime-tenants/tn-1/shop-web@sha256:expired": true,
+		"loop-runtime-tenants/tn-1/proj-0a1b2c3d/api@sha256:kept":    true,
+		"loop-runtime-tenants/tn-1/proj-0a1b2c3d/web@sha256:expired": true,
 	}
 	for _, a := range registry.asked {
 		if !want[a] {
@@ -81,21 +84,29 @@ func TestPresentImagesLeavesOutAnImageTheRegistryExpired(t *testing.T) {
 // would fail later.
 func TestPresentImagesFailsWhenTheRegistryDoesNotAnswer(t *testing.T) {
 	present := &PresentImages{
-		Registry:    ECR{API: &fakeECR{err: errors.New("AccessDenied")}},
+		RegistryFor: tenantECR(t, "tn-1", &fakeECR{err: errors.New("AccessDenied")}),
 		RegistryURL: "172.29.0.1:9597/loop-runtime-tenants",
 	}
-	if _, err := present.HeldImages(context.Background(), "tn-1", "shop", map[string]db.ReusedImage{"api": {Digest: "sha256:kept"}}); err == nil {
+	if _, err := present.HeldImages(context.Background(), "tn-1", map[string]db.ReusedImage{"api": {Digest: "sha256:kept", ProjectRef: "proj-0a1b2c3d"}}); err == nil {
 		t.Fatal("an unanswered registry check passed")
 	}
 }
 
-func TestRepositoryNameDropsTheHostAndTheTag(t *testing.T) {
-	for _, c := range []struct{ registry, want string }{
-		{"172.29.0.1:9597/loop-runtime-tenants", "loop-runtime-tenants/tn-1/shop-api"},
-		{"123456789012.dkr.ecr.us-east-1.amazonaws.com/loop-runtime-tenants/", "loop-runtime-tenants/tn-1/shop-api"},
-	} {
-		if got := repositoryName(c.registry, "tn-1", "shop", "api"); got != c.want {
-			t.Errorf("repositoryName(%q) = %q, want %q", c.registry, got, c.want)
-		}
+// The image a build reuses is checked in the repository of the project row the build was
+// recorded under: an image a deleted project of the same name pushed is not there.
+func TestPresentImagesAsksTheRepositoryOfTheProjectID(t *testing.T) {
+	registry := &fakeECR{images: map[string]map[string]bool{
+		"loop-runtime-tenants/tn-1/proj-0a1b2c3d/api": {"sha256:kept": true},
+	}}
+	present := &PresentImages{
+		RegistryFor: tenantECR(t, "tn-1", registry),
+		RegistryURL: "172.29.0.1:9597/loop-runtime-tenants",
+	}
+	got, err := present.HeldImages(context.Background(), "tn-1", map[string]db.ReusedImage{"api": {Digest: "sha256:kept", ProjectRef: "proj-ffffffff"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("reused %v from another project's repository", got)
 	}
 }

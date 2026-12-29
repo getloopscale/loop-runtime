@@ -4,10 +4,12 @@
 package releaseprop
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -44,9 +46,11 @@ func kindTests(t *testing.T) map[string]bool {
 	return tests
 }
 
-// The kind job runs in two cells: `sequences` runs the tests one pattern names and `cell`
-// skips exactly those, so every kind test runs once. A pattern naming a test that no longer
-// exists would leave the sequences shard green with nothing run.
+// The kind job runs in cells: `sequences` runs the tests one pattern names, and every
+// `cell-<part>` shard skips exactly those and runs its part of the others
+// (infra/tests/kind/operator-apply/part-pattern.sh), so every kind test runs once. A pattern
+// naming a test that no longer exists would leave the sequences shard green with nothing run,
+// and a missing part would leave its tests unrun.
 func TestKindShardsSplitTheTestsOnce(t *testing.T) {
 	raw, err := os.ReadFile(kindWorkflow)
 	if err != nil {
@@ -58,6 +62,7 @@ func TestKindShardsSplitTheTestsOnce(t *testing.T) {
 				Matrix struct {
 					Include []struct {
 						Shard, Run, Skip, Timeout string
+						Part, Parts               *int
 					} `json:"include"`
 				} `json:"matrix"`
 			} `json:"strategy"`
@@ -67,19 +72,47 @@ func TestKindShardsSplitTheTestsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	shards := wf.Jobs["kind"].Strategy.Matrix.Include
-	if len(shards) != 2 {
-		t.Fatalf("the kind job has %d shards, want cell and sequences: %+v", len(shards), shards)
+	var seq *struct {
+		Shard, Run, Skip, Timeout string
+		Part, Parts               *int
 	}
-	byName := map[string]int{}
-	for i, s := range shards {
-		byName[strings.ToLower(s.Shard)] = i
+	parts := map[int]bool{}
+	count := -1
+	var skips []string
+	for i := range shards {
+		s := &shards[i]
 		if s.Timeout == "" {
 			t.Errorf("shard %s has no go test timeout", s.Shard)
 		}
+		if s.Shard == "sequences" {
+			seq = s
+			continue
+		}
+		if s.Part == nil || s.Parts == nil || s.Run != "" || s.Skip == "" || s.Shard != fmt.Sprintf("cell-%d", *s.Part) {
+			t.Fatalf("a cell shard must be cell-<part> with part, parts and skip and no run, got %+v", *s)
+		}
+		if count != -1 && *s.Parts != count {
+			t.Errorf("the cell shards disagree on parts: %d and %d", count, *s.Parts)
+		}
+		count = *s.Parts
+		parts[*s.Part] = true
+		skips = append(skips, s.Skip)
 	}
-	cell, seq := shards[byName["cell"]], shards[byName["sequences"]]
-	if cell.Shard != "cell" || seq.Shard != "sequences" || cell.Run != "" || seq.Skip != "" || cell.Skip == "" || cell.Skip != seq.Run {
-		t.Fatalf("want cell to skip exactly what sequences runs, got %+v", shards)
+	if seq == nil || seq.Skip != "" {
+		t.Fatalf("want a sequences shard that skips nothing, got %+v", shards)
+	}
+	if count < 1 || len(parts) != count {
+		t.Fatalf("want cell parts 0 to parts-1, got %v of %d", parts, count)
+	}
+	for p := 0; p < count; p++ {
+		if !parts[p] {
+			t.Errorf("no cell shard runs part %d of %d", p, count)
+		}
+	}
+	for _, skip := range skips {
+		if skip != seq.Run {
+			t.Fatalf("want every cell shard to skip exactly what sequences runs, got %q and %q", skip, seq.Run)
+		}
 	}
 	m := regexp.MustCompile(`^\^\(([A-Za-z0-9_|]+)\)\$$`).FindStringSubmatch(seq.Run)
 	if m == nil {
@@ -89,6 +122,43 @@ func TestKindShardsSplitTheTestsOnce(t *testing.T) {
 	for _, name := range strings.Split(m[1], "|") {
 		if !tests[name] {
 			t.Errorf("the sequences shard names %s, which is no test of operators/internal/kindtest", name)
+		}
+	}
+	// The parts the workflow's pattern script picks cover every other test once.
+	seen := map[string]int{}
+	for p := 0; p < count; p++ {
+		var names strings.Builder
+		for name := range tests {
+			names.WriteString(name + "\n")
+		}
+		cmd := exec.Command("bash", "../../../infra/tests/kind/operator-apply/part-pattern.sh", fmt.Sprint(p), fmt.Sprint(count), seq.Run)
+		cmd.Stdin = strings.NewReader(names.String())
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("part-pattern.sh %d %d: %v", p, count, err)
+		}
+		pm := regexp.MustCompile(`^\^\(([A-Za-z0-9_|]+)\)\$$`).FindStringSubmatch(strings.TrimSpace(string(out)))
+		if pm == nil {
+			t.Fatalf("part %d: %q is not ^(TestA|TestB)$", p, out)
+		}
+		for _, name := range strings.Split(pm[1], "|") {
+			seen[name]++
+		}
+	}
+	sequences := map[string]bool{}
+	for _, name := range strings.Split(m[1], "|") {
+		sequences[name] = true
+	}
+	for name := range tests {
+		want := 1
+		switch {
+		case name == "TestMain" || sequences[name]:
+			want = 0
+		case name == "TestMutationsAreCaught":
+			want = count // each part runs its share of the mutants
+		}
+		if seen[name] != want {
+			t.Errorf("%s runs in %d cell parts, want %d", name, seen[name], want)
 		}
 	}
 }

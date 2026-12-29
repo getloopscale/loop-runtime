@@ -49,14 +49,25 @@ jobs:
   kind:
     name: "operator guards against a kind cell (${{ matrix.shard }})"
     runs-on: ubuntu-latest
+    # packages: read for the node image with the cell's images (node-image.sh), private on GHCR.
+    permissions:
+      contents: read
+      packages: read
     # A long run gets the hosted runner's 360 minutes; the go test timeout below bounds it.
     timeout-minutes: ${{ (inputs.sequences || inputs.seed) && 360 || 30 }}
-    # Two cells, each with its own share of the tests. `sequences` runs the release sequence
-    # property, ok-fail-fail-ok and their mutants; `cell` skips exactly those, so every test runs
-    # in one shard (releaseprop.TestKindShardsSplitTheTestsOnce).
+    # Seven cells, each with its own share of the tests. `sequences` runs the release sequence
+    # property, ok-fail-fail-ok and their mutants; the `cell-<part>` shards skip exactly those,
+    # and each runs every `parts`-th of the other tests and that share of the mutants of
+    # TestMutationsAreCaught (infra/tests/kind/operator-apply/part-pattern.sh and
+    # MUTATIONTEST_SHARD), so every test runs in one shard
+    # (releaseprop.TestKindShardsSplitTheTestsOnce). One `cell` shard took 15.8 min p50, 630 s of
+    # them in go test, and held the merge queue's wall clock (10 of 10 merge groups,
+    # 2026-12-28 and 29).
     #
-    # `cell`: about twice the longest time its tests took (587 s in run 51763596638).
-    # `sequences`: its tests took 68 s in that run, but 14m is the floor, not a margin to trim.
+    # `cell-<part>`: six parts since four held 102 to 230 s of go test each after about 3.5 min of
+    # set-up (run 52529082515), and the job's target is 6 min. 10m is twice a quarter of the
+    # 630 s, with room for one hung mutant (4m).
+    # `sequences`: its tests took 68 s in run 51763596638, but 14m is the floor, not a margin to trim.
     # TestReleaseSequenceMutationsAreCaught runs its three mutants one after another, each
     # under a MutantTimeout of 4m, so a hung mutant fails alone, as hung, only if the package
     # timeout is above 3 x 4m = 12m. Below that, one hung mutant times the whole package out.
@@ -64,9 +75,36 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - shard: cell
+          - shard: cell-0
+            part: 0
+            parts: 6
             skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
-            timeout: 19m
+            timeout: 10m
+          - shard: cell-1
+            part: 1
+            parts: 6
+            skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
+            timeout: 10m
+          - shard: cell-2
+            part: 2
+            parts: 6
+            skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
+            timeout: 10m
+          - shard: cell-3
+            part: 3
+            parts: 6
+            skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
+            timeout: 10m
+          - shard: cell-4
+            part: 4
+            parts: 6
+            skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
+            timeout: 10m
+          - shard: cell-5
+            part: 5
+            parts: 6
+            skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
+            timeout: 10m
           - shard: sequences
             run: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
             timeout: 14m
@@ -74,21 +112,36 @@ jobs:
       GOWORK: "off"
       CLUSTER: operator-apply
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
         with:
           persist-credentials: false
           path: loop-runtime
 
+      # What the job reads from here on, for the merge queue's reuse of its verdict
+      # (.github/scripts/ci_job_inputs.py); not for a long run, which no merge group reuses.
+      - name: Watch what the job reads
+        if: inputs.sequences == '' && inputs.seed == ''
+        run: python3 loop-runtime/.github/scripts/ci_job_inputs.py start "${GITHUB_WORKSPACE}/loop-runtime" "${RUNNER_TEMP}/inputs/observed"
+
       - uses: ./loop-runtime/.github/actions/setup-go-cached
         with:
-          go-version-file: operators/go.mod
           scope: public
 
       # helm and yq from infra/tools/tools.lock, and kubectl from the kind cell's own lock
       # (infra/tests/kind/operator-apply/kubectl.lock, the node's minor), SHA-256 verified by
       # the same installer, ahead of the runner's own copies on PATH.
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
+      - name: Restore the tool downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: Tools from the lock
         working-directory: loop-runtime
+        env:
+          INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
         run: |
           set -euo pipefail
           lock="${RUNNER_TEMP}/kind-tools.lock"
@@ -119,6 +172,15 @@ jobs:
         working-directory: loop-runtime/operators
         run: go vet -tags kind ./internal/kindtest/...
 
+      # The node image with the cell's images is read from GHCR with the job's token. A token that
+      # cannot log in (a fork's) leaves install.sh to boot kind.yaml's image and pull, as it says.
+      - name: Log in to read the node image
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "${TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin ||
+            echo "::notice::no GHCR login: the cell boots kind.yaml's node image and pulls the pinned images"
+
       - name: Cell in kind
         working-directory: loop-runtime
         run: bash infra/tests/kind/operator-apply/install.sh "$CLUSTER"
@@ -130,6 +192,8 @@ jobs:
           KIND_AUDIT_LOG: /tmp/loop-runtime-kind-audit/audit.log
           RUN: ${{ matrix.run }}
           SKIP: ${{ matrix.skip }}
+          PART: ${{ matrix.part }}
+          PARTS: ${{ matrix.parts }}
           TIMEOUT: ${{ matrix.timeout }}
           # The long run's knobs, for the sequences shard only (releaseprop.SequencesEnv,
           # FirstSeedEnv and SeedEnv). Empty: the test runs its own seeds.
@@ -150,7 +214,35 @@ jobs:
           elif [ -n "${RELEASEPROP_SEED}" ]; then
             echo "replaying seed ${RELEASEPROP_SEED}"
           fi
+          if [ -n "${PARTS}" ]; then
+            # The names from the sources: `go test -list` would run TestMain, which sets up the cell.
+            RUN="$(sed -nE 's/^func (Test[A-Za-z0-9_]*)\(t \*testing\.T\).*/\1/p' internal/kindtest/*_test.go \
+              | bash ../infra/tests/kind/operator-apply/part-pattern.sh "${PART}" "${PARTS}" "${SKIP}")"
+            export MUTATIONTEST_SHARD="${PART}/${PARTS}"
+            echo "part ${PART} of ${PARTS}: ${RUN}, mutants ${MUTATIONTEST_SHARD}"
+          fi
           go test -tags kind -count=1 -timeout "${TIMEOUT}" -v ${RUN:+-run "${RUN}"} ${SKIP:+-skip "${SKIP}"} ./internal/kindtest/...
+
+      # Only after the tests passed: a record says what a passing run read.
+      - name: Record what the job read
+        if: inputs.sequences == '' && inputs.seed == ''
+        working-directory: loop-runtime
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CHECK_NAME: "operator guards against a kind cell (${{ matrix.shard }})"
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/ci_job_inputs.py stop "${RUNNER_TEMP}/inputs/observed"
+          python3 .github/scripts/ci_job_inputs.py record --job operator-kind --check-name "${CHECK_NAME}" \
+            --root . --observed "${RUNNER_TEMP}/inputs/observed" --out "${RUNNER_TEMP}/inputs/record.json" \
+            --go 'operators|off|kind|./internal/kindtest/...'
+      - if: inputs.sequences == '' && inputs.seed == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (SHA-pin)
+        with:
+          name: ci-inputs-operator-kind--${{ matrix.shard }}
+          path: ${{ runner.temp }}/inputs/record.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Cluster state after a failure
         if: failure()
@@ -179,15 +271,30 @@ jobs:
           persist-credentials: false
           path: loop-runtime
 
+      # What the job reads from here on, for the merge queue's reuse of its verdict
+      # (.github/scripts/ci_job_inputs.py); not for a long run, which no merge group reuses.
+      - name: Watch what the job reads
+        if: inputs.sequences == '' && inputs.seed == ''
+        run: python3 loop-runtime/.github/scripts/ci_job_inputs.py start "${GITHUB_WORKSPACE}/loop-runtime" "${RUNNER_TEMP}/inputs/observed"
+
       - uses: ./loop-runtime/.github/actions/setup-go-cached
         with:
-          go-version-file: operators/go.mod
           scope: public
 
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
+      - name: Restore the tool downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       # helm and yq from infra/tools/tools.lock, and kubectl from the kind cell's lock, as the
       # job above takes them.
       - name: Tools from the lock
         working-directory: loop-runtime
+        env:
+          INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
         run: |
           set -euo pipefail
           lock="${RUNNER_TEMP}/spread-tools.lock"
@@ -225,6 +332,27 @@ jobs:
       - name: Placement through two rollouts
         working-directory: loop-runtime/operators
         run: go test -tags kind -count=1 -timeout 20m -v ./internal/kindspread/...
+
+      # Only after the tests passed: a record says what a passing run read.
+      - name: Record what the job read
+        if: inputs.sequences == '' && inputs.seed == ''
+        working-directory: loop-runtime
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CHECK_NAME: admission servers spread across nodes and zones through rollouts
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/ci_job_inputs.py stop "${RUNNER_TEMP}/inputs/observed"
+          python3 .github/scripts/ci_job_inputs.py record --job operator-kind --check-name "${CHECK_NAME}" \
+            --root . --observed "${RUNNER_TEMP}/inputs/observed" --out "${RUNNER_TEMP}/inputs/record.json" \
+            --go 'operators|off|kind|./internal/kindspread/...'
+      - if: inputs.sequences == '' && inputs.seed == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (SHA-pin)
+        with:
+          name: ci-inputs-operator-kind--spread
+          path: ${{ runner.temp }}/inputs/record.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Cluster state after a failure
         if: failure()

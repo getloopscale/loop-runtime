@@ -1,3 +1,4 @@
+{{- /* installs: none */}}
 {{- if .Values.vaps.tenantNamespace }}
 # ValidatingAdmissionPolicy: Tenant + Environment CRs canonical namespace.
 #

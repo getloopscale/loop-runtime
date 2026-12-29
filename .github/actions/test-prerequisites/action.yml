@@ -21,8 +21,18 @@ description: Install the pinned go-task and trufflehog the cmd/loop-runtime-ops 
 runs:
   using: composite
   steps:
+    # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+    # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+    # network, and install-tools.sh checks each file against its lock (#1883).
+    - name: Restore the tool downloads
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/tool-downloads
+        key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
     - name: go-task and trufflehog (from infra/tools/test-tools.lock, SHA-256 verified)
       shell: bash
+      env:
+        INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
       run: |
         set -euo pipefail
         dir="${RUNNER_TEMP}/test-tools"

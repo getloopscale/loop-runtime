@@ -155,7 +155,10 @@ func (cfg Config) observe(w http.ResponseWriter, r *http.Request) {
 }
 
 // statusVersions is StatusVersion's GetVersion for up to cellapi.MaxVersionsBatch of the
-// cell's environments: the agent gets them before it reads the releases.
+// cell's environments: the agent gets them before it reads the releases. With each version
+// it answers how the operation of the candidate the agent names for the environment stands
+// (ApplyDesign.tla Requery): the cell learns there whether the API activated its candidate
+// or ended it. A request without one candidate per environment is refused.
 func (cfg Config) statusVersions(w http.ResponseWriter, r *http.Request) {
 	var req cellapi.StatusVersionsRequest
 	if !cfg.decode(w, r, "status versions", &req) {
@@ -166,11 +169,29 @@ func (cfg Config) statusVersions(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("%d environments, above %d", len(req.EnvironmentUIDs), cellapi.MaxVersionsBatch))
 		return
 	}
+	if req.Candidates == nil || len(req.Candidates) != len(req.EnvironmentUIDs) {
+		cfg.writeError(w, http.StatusBadRequest, cellapi.CodeInvalidRequest,
+			fmt.Sprintf("%d candidates for %d environments: the request names one per environment", len(req.Candidates), len(req.EnvironmentUIDs)))
+		return
+	}
 	id, _ := IdentityFrom(r.Context())
 	versions, err := cfg.Outbox.StatusVersions(r.Context(), id.CellID, req.EnvironmentUIDs)
 	if err != nil {
 		cfg.answer(w, r, "status versions", err, "")
 		return
 	}
-	cfg.writeJSON(w, http.StatusOK, cellapi.StatusVersionsResponse{Versions: versions})
+	candidates := make([]ports.DeliveryCandidate, len(req.Candidates))
+	for i, c := range req.Candidates {
+		candidates[i] = ports.DeliveryCandidate{EnvironmentUID: req.EnvironmentUIDs[i], PlacementEpoch: c.PlacementEpoch, Revision: c.Revision}
+	}
+	found, err := cfg.Outbox.CandidateOutcomes(r.Context(), id.CellID, candidates)
+	if err != nil {
+		cfg.answer(w, r, "candidate outcomes", err, "")
+		return
+	}
+	outcomes := make([]cellapi.CandidateOutcome, len(found))
+	for i, o := range found {
+		outcomes[i] = cellapi.CandidateOutcome{Outcome: o.Outcome, ActiveRevision: o.ActiveRevision}
+	}
+	cfg.writeJSON(w, http.StatusOK, cellapi.StatusVersionsResponse{Versions: versions, Outcomes: outcomes})
 }

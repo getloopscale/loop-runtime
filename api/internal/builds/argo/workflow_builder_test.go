@@ -4,6 +4,9 @@
 package argo
 
 import (
+	"github.com/getloopscale/loop-runtime/pkg/naming"
+	"slices"
+
 	"strings"
 	"testing"
 
@@ -71,7 +74,10 @@ func planFromAppsCustom(apps []deploycontracts.AppSpec, tenantID, projectID, com
 		}
 		units = append(units, unit)
 	}
-	plan := deploycontracts.CreateBuildPlan(units, tenantID, projectID, commitSHA, "build-0123456789abcdef", registryURL)
+	plan, planErr := deploycontracts.CreateBuildPlan(units, naming.TenantRegistry{Host: registryURL, Prefix: "loop-runtime-tenants"}, tenantID, "proj-0a1b2c3d", commitSHA, "build-0123456789abcdef")
+	if planErr != nil {
+		panic("planFromApps: CreateBuildPlan failed: " + planErr.Error())
+	}
 	return &plan
 }
 
@@ -109,8 +115,9 @@ func TestWorkflowBuilder_Build_SpecFields(t *testing.T) {
 	if wf.Entrypoint != "build-pipeline" {
 		t.Errorf("Entrypoint = %q, want %q", wf.Entrypoint, "build-pipeline")
 	}
-	if wf.OnExit != "finalize" {
-		t.Errorf("OnExit = %q, want %q", wf.OnExit, "finalize")
+	// The cache is saved inside the DAG: a build has no onExit, so it ends with its DAG.
+	if wf.OnExit != "" {
+		t.Errorf("OnExit = %q, want none", wf.OnExit)
 	}
 	if wf.ServiceAccountName != "loop-runtime-build-sa" {
 		t.Errorf("ServiceAccountName = %q, want %q", wf.ServiceAccountName, "loop-runtime-build-sa")
@@ -245,41 +252,30 @@ func TestWorkflowBuilder_Build_MainDAGHasAllTasks(t *testing.T) {
 	}
 }
 
-func TestWorkflowBuilder_Build_OnExitDAGHasTasks(t *testing.T) {
-	builder := NewWorkflowBuilder(testInfraParams())
-	wf, err := builder.Build(testSpec())
+// The API completes a build when its Workflow ends, so a step after the DAG delays every
+// build. The cache is saved inside the DAG instead: once the Dockerfile step is done, which
+// comes after every step that writes the workspace (install, build, scan), beside the image
+// build, which only reads it. Its failure is tolerated, and no step waits for it.
+func TestWorkflowBuilder_Build_SavesTheCacheBesideTheImageBuild(t *testing.T) {
+	wf, err := NewWorkflowBuilder(testInfraParams()).Build(testSpec())
 	if err != nil {
 		t.Fatalf("Build() error: %v", err)
 	}
-
-	dag := findDAG(t, wf, "finalize")
-
-	taskNames := make(map[string]bool)
-	for _, task := range dag.Tasks {
-		taskNames[task.Name] = true
-	}
-
-	// REVIEW-LEVE-4: emit-summary removed — no consumer for step output.
-	if taskNames["emit-summary"] {
-		t.Error("finalize DAG should NOT contain emit-summary — removed as no consumer")
-	}
-	// C-01 fix: notify-api removed from onExit.
-	if taskNames["notify-api"] {
-		t.Error("finalize DAG should NOT contain notify-api — callback removed")
-	}
-}
-
-func TestWorkflowBuilder_Build_NodeStrategy_HasSaveCache(t *testing.T) {
-	builder := NewWorkflowBuilder(testInfraParams())
-	wf, err := builder.Build(testSpec())
-	if err != nil {
-		t.Fatalf("Build() error: %v", err)
-	}
-
-	dag := findDAG(t, wf, "finalize")
+	dag := findDAG(t, wf, entrypointName)
 	task := findTask(t, dag, "save-cache")
-	if task == nil {
-		t.Error("Node strategy should include save-cache in finalize DAG")
+	if want := []string{dockerfileStepTemplate}; !slices.Equal(task.Dependencies, want) {
+		t.Errorf("save-cache depends on %v, want %v", task.Dependencies, want)
+	}
+	if task.ContinueOn == nil || !task.ContinueOn.Failed {
+		t.Error("save-cache does not tolerate its own failure")
+	}
+	for _, other := range dag.Tasks {
+		if slices.Contains(other.Dependencies, "save-cache") {
+			t.Errorf("%s waits for save-cache", other.Name)
+		}
+	}
+	if want := []string{dockerfileStepTemplate}; !slices.Equal(findTask(t, dag, "build-image-api").Dependencies, want) {
+		t.Errorf("build-image-api depends on %v, want %v", findTask(t, dag, "build-image-api").Dependencies, want)
 	}
 }
 
@@ -473,11 +469,7 @@ func TestWorkflowBuilder_Build_SaveCache_NoMinIOParams(t *testing.T) {
 		t.Fatalf("Build() error: %v", err)
 	}
 
-	dag := findDAG(t, wf, "finalize")
-	task := findTask(t, dag, "save-cache")
-	if task == nil {
-		t.Fatal("save-cache task not found in finalize DAG")
-	}
+	task := findTask(t, findDAG(t, wf, entrypointName), "save-cache")
 
 	paramNames := taskParamNames(task)
 
@@ -935,13 +927,14 @@ func TestWorkflowBuilder_BuildKit_BuildctlArgs_ContainsCacheFlags(t *testing.T) 
 	assertStringContains(t, argsStr, "--frontend dockerfile.v0")
 
 	// Output with push
-	assertStringContains(t, argsStr, "--output type=image,name=k3d-loop-runtime-registry:5000/acme/my-app-api:abc123-build-0123456789abcdef,push=true")
+	assertStringContains(t, argsStr, "--output type=image,name=k3d-loop-runtime-registry:5000/loop-runtime-tenants/acme/proj-0a1b2c3d/api:abc123-build-0123456789abcdef,push=true")
 
-	// Export cache — same repo as image, tag :buildcache. ignore-error=true makes cache failures non-fatal.
-	assertStringContains(t, argsStr, "--export-cache type=registry,ref=k3d-loop-runtime-registry:5000/acme/my-app-api:buildcache,mode=max,ignore-error=true")
+	// Export cache: same repo as image, tag :buildcache, as an image manifest ECR stores.
+	// ignore-error=true makes cache failures non-fatal; the API checks the export afterwards.
+	assertStringContains(t, argsStr, "--export-cache type=registry,ref=k3d-loop-runtime-registry:5000/loop-runtime-tenants/acme/proj-0a1b2c3d/api:buildcache,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true")
 
 	// Import cache — same ref
-	assertStringContains(t, argsStr, "--import-cache type=registry,ref=k3d-loop-runtime-registry:5000/acme/my-app-api:buildcache")
+	assertStringContains(t, argsStr, "--import-cache type=registry,ref=k3d-loop-runtime-registry:5000/loop-runtime-tenants/acme/proj-0a1b2c3d/api:buildcache")
 
 	// Metadata file for digest extraction
 	assertStringContains(t, argsStr, "--metadata-file /workspace/metadata-api.json")

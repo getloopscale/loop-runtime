@@ -137,6 +137,19 @@ func TestValidateAppName_ValidNames(t *testing.T) {
 	}
 }
 
+// An app name is a repository path level and a DNS label: it may not end with a hyphen, which
+// both ECR and RFC 1123 refuse.
+func TestValidateAppNameRefusesATrailingHyphen(t *testing.T) {
+	for _, name := range []string{"web-", "a-", "my-app--"} {
+		if err := ValidateAppName(name); err == nil {
+			t.Errorf("ValidateAppName(%q) = nil, want a refusal", name)
+		}
+	}
+	if err := ValidateAppName("a" + strings.Repeat("b", 62)); err != nil {
+		t.Errorf("a 63-character name must stay valid: %v", err)
+	}
+}
+
 func TestValidateAppName_Empty(t *testing.T) {
 	err := ValidateAppName("")
 	if err == nil {

@@ -331,9 +331,26 @@ paths:
       tags:
       - environments
       summary: Delete an environment
+      description: >-
+        Records the deletion of the environment of the project named by ?project=, the same
+        operation as DELETE /api/v1/projects/{name}/environments/{env}, and answers with it. A
+        repeated DELETE answers the deletion already running. production cannot be deleted.
+        Without ?project= (deprecated, sent by loopscale 0.6.2 and older without --project) the
+        project is resolved when one project has the name, and 400 ENVIRONMENT_AMBIGUOUS names
+        the projects when several do.
+      parameters:
+      - {name: project, in: query, required: false, schema: {type: string}}
       responses:
-        '200':
-          description: delete an environment
+        "202":
+          description: deletion accepted
+          headers:
+            Location:
+              description: the deletion's status path, /api/v1/project-deletions/{id}
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ProjectDeletion"}
+        "404": {$ref: "#/components/responses/NotFound"}
 
   /api/v1/domains:
     get:
@@ -1019,6 +1036,9 @@ paths:
       tags:
       - builds
       summary: Get build SBOM
+      description: >-
+        Lists each app of the build with sbom_status: pending while the SBOM is made after the
+        build completed, ready with its download_path, or failed with sbom_failure.
       responses:
         '200':
           description: get build sbom
@@ -1045,7 +1065,9 @@ paths:
         '200':
           description: the SBOM file
         '404':
-          description: the build has no SBOM for this app
+          description: the build has no such app, or its SBOM failed (the body says why)
+        '409':
+          description: the SBOM of the app is still being made after the build completed
         '502':
           description: the SBOM is recorded and the object store did not return it
   /api/v1/builds/stats:
@@ -1363,6 +1385,13 @@ components:
     Project:
       type: object
       additionalProperties: true
+      properties:
+        id:
+          type: string
+          description: >-
+            the project id (proj- and 8 hex digits). A project deleted and created again under
+            the same name gets a new id; its images live under <prefix>/<tenant>/<id>/<app>.
+        name: {type: string}
     ProjectDeletion:
       type: object
       required: [id, project, environment, state, step, attempts, last_error, requested_at, updated_at, completed_at, status_url]
@@ -1385,6 +1414,23 @@ components:
     Build:
       type: object
       additionalProperties: true
+      properties:
+        build_id: {type: string}
+        project_id: {type: string, description: the project's name}
+        apps:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            properties:
+              name: {type: string}
+              type: {type: string}
+              image_reused: {type: boolean}
+              image:
+                type: string
+                description: >-
+                  the image the app runs, <registry>/<prefix>/<tenant>/<project id>/<app>@<digest>;
+                  absent until the build's release recorded the digest
     Environment:
       type: object
       additionalProperties: true

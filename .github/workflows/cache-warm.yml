@@ -1,0 +1,245 @@
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+# Copyright 2025-2026 The LoopRuntime Authors
+#
+# cache-warm: saves develop's caches on the default branch's ref, where every run can read them.
+#
+# A run restores caches of its own ref and of the default branch (main), and a pull request
+# also those of its base branch. A merge group is not a pull request event: on
+# gh-readonly-queue/develop/... it reads only its own ref and main, so every cache ci.yml saves
+# on develop misses there. Run 52460858388 missed go-Linux-ops-, go-Linux-infra- and the
+# envtest archive, all on develop for days, and restored go-Linux-public-, the one entry on main
+# (#1883). A scheduled run and a workflow_run run on the default branch's ref, so what they save
+# lands in main's scope. Each job checks out develop and saves under develop's key: the same
+# key, path and Go scope as the ci.yml job that reads it (infra/tests/unit/cache_warm_test.go).
+#
+# Each job only looks its key up first (lookup-only) and stops when the entry is there: the Go
+# keys change with a go.sum, the tool downloads and envtest keys with a pin. On a miss it
+# builds what the owning ci.yml job builds, without running the tests, and saves it. The Go
+# content is that of the compile, not of the test run: a package it did not compile costs the
+# job that needs it that package only.
+#
+# It runs from main's copy of this file, so it starts with the release that brings it there.
+# develop's own saves stay until this workflow has saved once on main; then they go, and the
+# entries on develop are deleted, so no cache is held twice (#1883, #1892).
+name: cache-warm
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  # After every CI run of a push to develop. The filter matches branch names only, so each job
+  # drops a run that is not a push of this repository (a fork's pull request from a branch
+  # named develop). No job checks out or reads anything of the run that triggered it: each
+  # checks out develop, which only a merged pull request moves.
+  workflow_run: # zizmor: ignore[dangerous-triggers] no job runs or reads the triggering run's code or artifacts
+    workflows: [CI]
+    types: [completed]
+    branches: [develop]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cache-warm
+  cancel-in-progress: false
+
+jobs:
+  tool-downloads:
+    name: Tool downloads
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
+        timeout-minutes: 5
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
+        with:
+          ref: develop
+          persist-credentials: false
+
+      - id: cache
+        name: Look the entry up
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
+          lookup-only: true
+
+      - name: Download and check every pinned tool
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash infra/tools/fetch-downloads.sh "${RUNNER_TEMP}/tool-downloads"
+
+      - name: Save the tool downloads
+        if: github.event_name != 'merge_group' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
+
+  envtest:
+    name: envtest archive
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
+        timeout-minutes: 5
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
+        with:
+          ref: develop
+          persist-credentials: false
+          path: loop-runtime
+
+      # The pins of ci.yml's envtest-cache job, the one place ci.yml keeps them.
+      - id: pins
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^      ENVTEST_K8S_VERSION: \([0-9][0-9.]*\)$/\1/p' .github/workflows/ci.yml)
+          sha512=$(sed -n 's/^      ENVTEST_ARCHIVE_SHA512: \([0-9a-f]\{128\}\)$/\1/p' .github/workflows/ci.yml)
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$sha512" =~ ^[0-9a-f]{128}$ ]]; then
+            echo "::error::ci.yml's envtest-cache job pins no single envtest version and sha512 (got '${version}' and '${sha512}')"
+            exit 1
+          fi
+          {
+            echo "version=${version}"
+            echo "sha512=${sha512}"
+            echo "key=envtest-${version}-linux-amd64-${sha512}"
+          } >>"${GITHUB_OUTPUT}"
+
+      - id: cache
+        name: Look the entry up
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/envtest-archive/envtest.tar.gz
+          key: ${{ steps.pins.outputs.key }}
+          lookup-only: true
+
+      - name: Download and check the archive
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          ENVTEST_K8S_VERSION: ${{ steps.pins.outputs.version }}
+          ENVTEST_ARCHIVE_SHA512: ${{ steps.pins.outputs.sha512 }}
+        run: |
+          set -euo pipefail
+          bash loop-runtime/infra/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" "${RUNNER_TEMP}/envtest-archive/envtest.tar.gz" "${RUNNER_TEMP}/envtest"
+
+      - name: Save the archive
+        if: github.event_name != 'merge_group' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/envtest-archive/envtest.tar.gz
+          key: ${{ steps.pins.outputs.key }}
+
+  # The scopes of .github/actions/setup-go-cached, each with what the ci.yml job that saves it
+  # compiles: build (go, shard build), race, ops (go, shard ops), infra (go, shard infra) and
+  # public (public-checks, GOWORK=off).
+  go:
+    name: Go cache (${{ matrix.scope }})
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GOPRIVATE: github.com/getloopscale/contracts
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [build, race, ops, infra, public]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
+        timeout-minutes: 5
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
+        with:
+          ref: develop
+          persist-credentials: false
+          path: loop-runtime
+
+      - id: workspace
+        if: matrix.scope != 'public'
+        uses: ./loop-runtime/.github/actions/private-go-workspace
+        with:
+          ssh-key: ${{ secrets.GOMOD_SSH_KEY }}
+          cache-scope: ${{ matrix.scope }}
+          cache-lookup-only: "true"
+
+      - id: public
+        if: matrix.scope == 'public'
+        uses: ./loop-runtime/.github/actions/setup-go-cached
+        with:
+          scope: public
+          lookup-only: "true"
+
+      - id: go
+        env:
+          KEY: ${{ steps.workspace.outputs.cache-key || steps.public.outputs.key }}
+          HIT: ${{ steps.workspace.outputs.cache-hit || steps.public.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          echo "key=${KEY}" >>"${GITHUB_OUTPUT}"
+          echo "cache-hit=${HIT}" >>"${GITHUB_OUTPUT}"
+
+      - name: Compile what the scope's job compiles
+        if: steps.go.outputs.cache-hit != 'true'
+        working-directory: loop-runtime
+        env:
+          SCOPE: ${{ matrix.scope }}
+        run: |
+          set -euo pipefail
+          workspace="./pkg/... ./api/... ./operators/... ./cmd/loop-runtime-ops/... ./infra/scripts/... ./infra/tests/..."
+          # Test binaries one package at a time: -c with -o /dev/null takes one package.
+          compile_tests() { xargs -r -P 4 -I{} go test "$@" -count=1 -c -o /dev/null {}; }
+          case "$SCOPE" in
+            build)
+              # shellcheck disable=SC2086
+              go build $workspace
+              # shellcheck disable=SC2086
+              go vet $workspace
+              for tag in live helm_render kind envtest awsemulator matrixissues; do
+                # shellcheck disable=SC2086
+                go vet -tags "${tag}" $workspace
+              done
+              ;;
+            race)
+              go list ./pkg/... ./api/... | compile_tests -race
+              ;;
+            ops)
+              (cd cmd/loop-runtime-ops && go list ./... | compile_tests)
+              # The module-selfcontained test builds every module of go.work without it.
+              go list -m -f '{{.Dir}}' | grep -v -- '-contracts$' | while read -r dir; do
+                (cd "$dir" && GOWORK=off go build ./...)
+              done
+              ;;
+            infra)
+              (cd infra/tests && go list ./... | compile_tests)
+              (cd infra/tests && go vet -tags live ./livetest/... && go vet -tags helm_render ./helm/...)
+              ;;
+            public)
+              export GOWORK=off
+              for m in cmd/loop-runtime-ops operators operators/api tools/gen-service-auth-ed25519; do
+                (cd "$m" && go build ./... && go vet ./...)
+              done
+              (cd cmd/loop-runtime-ops && go list ./... | compile_tests)
+              (cd operators/api && go list ./... | compile_tests)
+              ;;
+            *)
+              echo "::error::unknown Go cache scope '${SCOPE}'"
+              exit 1
+              ;;
+          esac
+
+      # The two paths must stay byte for byte equal to setup-go-cached's restore: the cache
+      # version hash includes them.
+      - name: Save the Go cache of this scope
+        if: github.event_name != 'merge_group' && steps.go.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.go.outputs.key }}

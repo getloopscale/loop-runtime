@@ -67,6 +67,10 @@ func newJourneyRig(t *testing.T, tenant string, registry builds.ImageRegistry) *
 		sources: &store.PostgresSourceArchiveStore{DB: adapter}, workflows: &capturedWorkflows{},
 	}
 	deps := builds.BuildOrchestratorDeps{
+		RegistryURL: "registry.test/tenants",
+		// Production ensures the project row, which gives the build its project id.
+		ProjectStore:   &store.PostgresProjectStore{DB: adapter},
+		BuildRegistry:  allowingBuildRegistry{},
 		Sources:        r.sources,
 		BuildStore:     store.NewBuildStoreSqlc(adapter),
 		ReleaseStore:   store.NewReleaseStoreSqlc(adapter),
@@ -136,6 +140,12 @@ func journeyCleanup(t *testing.T, owner, acct, tenant, other string) {
 	forgetAttestations(t, tenant, other)
 	forgetBuilds(t, tenant, other)
 	projectCapSeed(t, seed, owner, acct, tenant, other, "starter")
+	// The project the journeys deploy exists, as it does before any deploy or preview: the
+	// build is recorded under its id, which names the image repositories.
+	if _, err := seed.Exec(`INSERT INTO projects (id, tenant_id, name, created_by) VALUES ('proj-' || substr(md5($1), 1, 8), $1, 'shop', $2)`,
+		tenant, owner); err != nil {
+		t.Fatalf("seed the project shop of %s: %v", tenant, err)
+	}
 	t.Cleanup(func() {
 		forgetAttestations(t, tenant, other)
 		forgetBuilds(t, tenant, other)
@@ -211,7 +221,15 @@ func TestABuildReusesTheSignedImagesOfItsCommitAndRebuildsThemFromTheSourceOnceL
 	const owner, acct, tenant, other = "source-reuse-uid", "acct-source-reuse", "tn-source-reuse-a", "tn-source-reuse-b"
 	journeyCleanup(t, owner, acct, tenant, other)
 	registry := &registryHolding{holds: true}
-	signed := &imagecheck.PresentImages{Registry: imagecheck.ECR{API: registry}, RegistryURL: "registry.test/tenants"}
+	signed := &imagecheck.PresentImages{
+		RegistryURL: "registry.test/tenants",
+		RegistryFor: func(asked string) imagecheck.ECR {
+			if asked != tenant {
+				t.Errorf("the reuse check asked for a registry of tenant %q, want %q", asked, tenant)
+			}
+			return imagecheck.ECR{API: registry}
+		},
+	}
 	r := newJourneyRig(t, tenant, signed)
 	objects := &dirObjects{root: t.TempDir()}
 
@@ -449,6 +467,10 @@ func TestASourceCollectedBetweenTheTwoResolutionsFailsTheBuildRecordedFirst(t *t
 		}
 	}}
 	r.orch = builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		RegistryURL: "registry.test/tenants",
+		// Production ensures the project row, which gives the build its project id.
+		ProjectStore:   &store.PostgresProjectStore{DB: r.adapter},
+		BuildRegistry:  allowingBuildRegistry{},
 		Sources:        registry,
 		BuildStore:     store.NewBuildStoreSqlc(r.adapter),
 		ReleaseStore:   store.NewReleaseStoreSqlc(r.adapter),

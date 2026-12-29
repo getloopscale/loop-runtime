@@ -21,12 +21,40 @@ ONLY_JOURNEY=""
 # e7ac663 the load reached 66 on 8 cores a minute after seven groups started, and on b3a890a
 # the API and Kratos answered 502 and 504 until the journeys failed. Four at a time were
 # still too many: on 8ae53b5 the load reached 95, available memory fell to 1.1 GB and 13
-# specs failed on 502 answers.
-JOURNEY_GROUPS_MAX_PARALLEL=2
+# specs failed on 502 answers. Two at a time held, but left the host half idle between
+# deploys, and a round of every group took an hour. So no count caps the groups: the next one
+# starts 30 seconds after the one before it, once the share of the last 10 seconds in which some
+# task stalled is at most 60% for CPU and 5% for memory (infra/staging/journey-groups.sh). On
+# 94fb990, two groups at a time held CPU at 38 to 48%; 8ae53b5 failed at 42% for memory.
+JOURNEY_GROUPS_MAX_PARALLEL=""
+JOURNEY_GROUPS_PRESSURE_DIR=/proc/pressure
+JOURNEY_GROUPS_MAX_CPU_PRESSURE=60
+JOURNEY_GROUPS_MAX_MEMORY_PRESSURE=5
+JOURNEY_GROUPS_START_GAP=30
+# The round's budget still counts two groups at a time (journey-plan.sh budget), so a round the
+# host's pressure keeps to two keeps its deadline.
+JOURNEY_PLAN_PLACES=2
 # How long each group takes here, by measured rounds: the groups run longest first by it, and the
 # round's budget, the time limit of loop-runtime-staging-validate.service, comes from it
 # (infra/staging/journey-plan.sh, #1123).
 JOURNEY_DURATIONS=staging-journey-durations.json
+# A round after a deploy runs the journey groups the paths changed since the last green round
+# can reach, by infra/validate/journey-impact.json (journey-impact.sh), and posts which ones in
+# staging/validate. Every group runs when no green round is recorded, when a changed path
+# reaches all of them, when $STATE_DIR/validate/impact/full-requested exists, and when the last
+# full round started FULL_EVERY_SECONDS ago or more; a full round posts staging/validate-full
+# too. A full round held the platform lock for about an hour while the groups ran two at a
+# time, so it runs every three hours until the builds are faster.
+JOURNEY_IMPACT=journey-impact.json
+FULL_EVERY_SECONDS=10800
+# The screen pass runs three browsers, one console pillar each at a time
+# (infra/staging/screens/screens.spec.mjs): it ran one, and took 7 minutes for 78 screens.
+SCREENS_WORKERS=3
+# The screen pass runs on the Docker of the zone host of SCREENS_DOCKER_ZONE, as
+# SCREENS_DOCKER_HOSTS_FILE records it (infra/staging/zone-host), so its browser takes no CPU
+# from this host, which runs the platform. Empty runs it on this host's Docker.
+SCREENS_DOCKER_ZONE="${VALIDATE_SCREENS_DOCKER_ZONE-us-east-1c}"
+SCREENS_DOCKER_HOSTS_FILE="${VALIDATE_SCREENS_DOCKER_HOSTS_FILE:-/etc/loop-runtime-staging/zone-docker-hosts.json}"
 # The host also runs the whole platform. Every 5xx the screen pass met came with memory and
 # IO stalls, never with the load alone. On 2026-12-23, 6 runs passed at loads up to 12.9 and
 # 539c0e65b was refused at 14.5, all with IO pressure at or below 2.22% over five minutes, while
@@ -104,6 +132,10 @@ LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY="${LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY:-db.s
 # Where the app lifecycle journey checks an app cannot reach the tenant pooler: Traefik
 # publishes it on a node port of EDGE_FLEET_CONTEXT, an address in the host's network.
 LOOP_RUNTIME_DOGFOOD_POOLER_TARGET=traefik-node-port
+# The share of the plans' canary pauses the staging API renders
+# (loopRuntimeCanaryPausePercent in infra/helmfile/values/staging/loop-runtime-api.yaml.gotmpl):
+# the app lifecycle journey checks its canary takes these pauses.
+LOOP_RUNTIME_DOGFOOD_CANARY_PAUSE_PERCENT=10
 
 # secret_files: the files of the host that hold a secret the run reads, one per line; redact
 # takes their values out of the service logs a failed round keeps.
@@ -112,8 +144,20 @@ secret_files() {
     "$LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE" "$LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE"
 }
 
-# The host has every file already, and keeps its logs.
-prepare() { :; }
+# The host has every file already, and keeps its logs. A round refuses a platform that still runs
+# an image the dev loop swapped in: the dev loop writes DEV_IMAGES_LEFT_DIR/<component>, one line
+# "<image ref> <sha> <UTC time>", before it upgrades the component, and removes it only once its
+# rollback succeeded, so a journey never passes on an image no commit deployed.
+DEV_IMAGES_LEFT_DIR="${VALIDATE_DEV_IMAGES_LEFT_DIR:-/var/lib/loop-runtime-staging/dev-images-left}"
+prepare() {
+  local left found=""
+  for left in "$DEV_IMAGES_LEFT_DIR"/*; do
+    [[ -f "$left" ]] || continue
+    echo "dev image left on $(basename "$left"): $(head -n 1 "$left")" | tee -a "$log_file" >&2
+    found=yes
+  done
+  [[ -z "$found" ]]
+}
 finish() { :; }
 
 # kube_env: what kubectl needs to reach the emulator's EKS clusters.

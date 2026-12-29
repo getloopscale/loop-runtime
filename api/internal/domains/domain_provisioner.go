@@ -98,6 +98,7 @@ type DomainProvisioner struct {
 	prometheusAddr        string // argo-rollouts-progressive-delivery-plan T1.2 (D6)
 	progressive           bool   // Config.ProgressiveDelivery (D8)
 	leanResources         bool   // Config.LeanResources (T-08)
+	canaryPausePercent    int    // Config.CanaryPausePercent
 	customDomainTLSAtEdge bool   // Config.CustomDomainTLSAtEdge (#991)
 	interval              time.Duration
 	syncPoll              time.Duration       // the short step's interval (followWaiting)
@@ -323,6 +324,8 @@ type DomainProvisionerConfig struct {
 	// the provisioner builds (Config.ProgressiveDelivery / Config.LeanResources).
 	ProgressiveDelivery bool
 	LeanResources       bool
+	// CanaryPausePercent is Config.CanaryPausePercent, copied into every RenderInput.
+	CanaryPausePercent int
 	// Plans answers the tenant's plan, which picks its pods' PriorityClass and
 	// canary steps (#682), and the plan's body cap on the routes (#678).
 	// Required: a render without it fails.
@@ -367,6 +370,7 @@ func NewDomainProvisioner(
 		prometheusAddr:        cfg.PrometheusAddress, // argo-rollouts-progressive-delivery-plan T1.2
 		progressive:           cfg.ProgressiveDelivery,
 		leanResources:         cfg.LeanResources,
+		canaryPausePercent:    cfg.CanaryPausePercent,
 		customDomainTLSAtEdge: cfg.CustomDomainTLSAtEdge,
 		interval:              interval,
 		syncPoll:              syncPoll,
@@ -715,6 +719,7 @@ func (p *DomainProvisioner) provisionDomain(ctx context.Context, d ports.CustomD
 		// F-010: shared manifest building function
 		manifestApps, err := deploycontracts.BuildManifestApps(ctx, deploycontracts.BuildManifestAppsInput{
 			RegistryURL: p.registryURL,
+			ProjectRef:  naming.ProjectRef(build.ProjectRef),
 			TenantID:    d.TenantID,
 			ProjectID:   d.ProjectName,
 			Environment: d.Environment,
@@ -749,6 +754,7 @@ func (p *DomainProvisioner) provisionDomain(ctx context.Context, d ports.CustomD
 			PrometheusAddress:   p.prometheusAddr,
 			ProgressiveDelivery: p.progressive,
 			LeanResources:       p.leanResources,
+			CanaryPausePercent:  p.canaryPausePercent,
 			Plan:                plan.Name,
 			AppRequestBodyLimit: plan.AppRequestBodyLimit,
 		})
@@ -920,6 +926,7 @@ func (p *DomainProvisioner) removeDomain(ctx context.Context, d ports.CustomDoma
 		// F-010: shared manifest building — excludes the domain being removed
 		manifestApps, err := deploycontracts.BuildManifestApps(ctx, deploycontracts.BuildManifestAppsInput{
 			RegistryURL:   p.registryURL,
+			ProjectRef:    naming.ProjectRef(build.ProjectRef),
 			TenantID:      d.TenantID,
 			ProjectID:     d.ProjectName,
 			Environment:   d.Environment,
@@ -954,6 +961,7 @@ func (p *DomainProvisioner) removeDomain(ctx context.Context, d ports.CustomDoma
 			PrometheusAddress:   p.prometheusAddr,
 			ProgressiveDelivery: p.progressive,
 			LeanResources:       p.leanResources,
+			CanaryPausePercent:  p.canaryPausePercent,
 			Plan:                plan.Name,
 			AppRequestBodyLimit: plan.AppRequestBodyLimit,
 		})

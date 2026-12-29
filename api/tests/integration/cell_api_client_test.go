@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"sort"
 	"testing"
 	"time"
@@ -83,9 +84,15 @@ func TestCellAPIClientSpeaksTheGatewayContract(t *testing.T) {
 	if err := client.Acknowledge(ctx, ack.ID, reply); err != nil {
 		t.Fatalf("acknowledge again: %v", err)
 	}
-	versions, err := client.StatusVersions(ctx, []string{ack.EnvironmentUID, deferred.EnvironmentUID})
+	// The candidate of client-ack is its revision, still in flight; the one named for
+	// client-defer carries an epoch the revision was not delivered under.
+	versions, outcomes, err := client.StatusVersions(ctx, []string{ack.EnvironmentUID, deferred.EnvironmentUID},
+		[]cellapi.CandidateRef{{PlacementEpoch: ack.PlacementEpoch, Revision: ack.Revision}, {PlacementEpoch: deferred.PlacementEpoch + 1, Revision: deferred.Revision}})
 	if err != nil || len(versions) != 2 || versions[0] != 1 || versions[1] != 0 {
 		t.Fatalf("status versions = %v, %v, want [1 0]", versions, err)
+	}
+	if want := []cellapi.CandidateOutcome{{Outcome: cellapi.CandidateInFlight}, {Outcome: cellapi.CandidateSuperseded}}; !slices.Equal(outcomes, want) {
+		t.Fatalf("candidate outcomes = %+v, want %+v", outcomes, want)
 	}
 	session := uuid.NewString()
 	if outcome, err := client.Observe(ctx, cellapi.Observation{SessionID: session, ReportSeq: 1}); err != nil || outcome != cellapi.OutcomeOpened {

@@ -151,9 +151,9 @@ wait_transit_ready() {
     # curl from inside the pod (cluster DNS resolves transit endpoint).
     # /v1/sys/health returns 200 on a healthy initialized+unsealed transit
     # OR 472/473 when still booting — anything < 500 means listener is up.
-    if kubectl --context "$OPENBAO_CONTEXT" -n "$NS" exec "$POD" -- \
+    if code="$(kubectl --context "$OPENBAO_CONTEXT" -n "$NS" exec "$POD" -- \
         curl -sk -o /dev/null -w '%{http_code}' --max-time 3 \
-        "$OPENBAO_TRANSIT_ADDR/v1/sys/health" 2>/dev/null | grep -qE '^(200|429|472|473|501)$'; then
+        "$OPENBAO_TRANSIT_ADDR/v1/sys/health" 2>/dev/null)" && [[ "$code" =~ ^(200|429|472|473|501)$ ]]; then
       log "OK: Transit backend ready (attempt $i)"
       return 0
     fi

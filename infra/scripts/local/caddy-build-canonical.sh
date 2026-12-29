@@ -71,11 +71,13 @@ require() {
 if [[ -z "${CADDY_FORCE_REBUILD:-}" ]] && [[ -x "$CADDY_OUTPUT" ]]; then
   HAVE_CF=0
   HAVE_RL=0
-  if "$CADDY_OUTPUT" list-modules 2>/dev/null | grep -q '^dns\.providers\.cloudflare$'; then
-    HAVE_CF=1
-  fi
-  if "$CADDY_OUTPUT" list-modules 2>/dev/null | grep -q '^http\.handlers\.rate_limit$'; then
-    HAVE_RL=1
+  if modules="$("$CADDY_OUTPUT" list-modules 2>/dev/null)"; then
+    if grep -q '^dns\.providers\.cloudflare$' <<<"$modules"; then
+      HAVE_CF=1
+    fi
+    if grep -q '^http\.handlers\.rate_limit$' <<<"$modules"; then
+      HAVE_RL=1
+    fi
   fi
   if [[ "$HAVE_CF" -eq 1 && "$HAVE_RL" -eq 1 ]]; then
     echo "OK: $CADDY_OUTPUT already bundles both modules — skipping rebuild."
@@ -120,10 +122,13 @@ xcaddy build "$CADDY_VERSION" \
 
 # Verify BOTH modules are wired before installing.
 MISSING=""
-if ! "$BUILD_TMP/caddy" list-modules 2>/dev/null | grep -q '^dns\.providers\.cloudflare$'; then
+if ! modules="$("$BUILD_TMP/caddy" list-modules 2>/dev/null)"; then
+  MISSING=" (caddy list-modules failed)"
+fi
+if ! grep -q '^dns\.providers\.cloudflare$' <<<"$modules"; then
   MISSING="$MISSING dns.providers.cloudflare"
 fi
-if ! "$BUILD_TMP/caddy" list-modules 2>/dev/null | grep -q '^http\.handlers\.rate_limit$'; then
+if ! grep -q '^http\.handlers\.rate_limit$' <<<"$modules"; then
   MISSING="$MISSING http.handlers.rate_limit"
 fi
 if [[ -n "$MISSING" ]]; then

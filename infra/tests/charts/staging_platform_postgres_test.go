@@ -201,8 +201,9 @@ func TestStaging_RunsLoopmemAndLoopragOnThePlatformPostgres(t *testing.T) {
 	}
 
 	for service, serving := range map[string][]string{
-		"loopmem": {"loopmem_app", "loopmem_worker"},
-		"looprag": {"rag_app", "rag_worker"},
+		"loopmem":    {"loopmem_app", "loopmem_worker"},
+		"looprag":    {"rag_app", "rag_worker"},
+		"loopskills": {"loopskills_api", "loopskills_worker"},
 	} {
 		if !releaseInEnvironment(t, "staging", service).Installed {
 			t.Errorf("staging does not install the %s release", service)

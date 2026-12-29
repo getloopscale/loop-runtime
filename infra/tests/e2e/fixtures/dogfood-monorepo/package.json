@@ -15,7 +15,7 @@
   },
   "packageManager": "npm@10.8.2",
   "devDependencies": {
-    "turbo": "^2.0.0"
+    "turbo": "^2.11.17"
   },
   "overrides": {
     "multer": "2.5.0",

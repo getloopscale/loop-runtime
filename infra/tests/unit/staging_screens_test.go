@@ -277,31 +277,45 @@ func TestStagingValidateRunsTheScreenPassWhenAJourneyFails(t *testing.T) {
 	}
 }
 
-func TestStagingValidateGivesTheScreenPassTheValidationSession(t *testing.T) {
+// The screen pass acts as an identity of its own, with a team no journey group changes: the
+// groups of the validation identity change the team's one database and its members, which the
+// Databases and Members screens create and remove too.
+func TestStagingValidateGivesTheScreenPassASessionOfItsOwn(t *testing.T) {
 	h := newValidateHarness(t)
 
 	if out, err := h.validate(validatedSHA); err != nil {
 		t.Fatalf("validate failed: %v\n%s", err, out)
 	}
-	if log := h.log(); !strings.Contains(log, "screens session="+filepath.Join(h.state, "validate/session")) {
-		t.Errorf("the screen pass did not get the validation session; log:\n%s", log)
+	if log := h.log(); !strings.Contains(log, "screens session="+filepath.Join(h.state, "validate/identities/screens/session")) {
+		t.Errorf("the screen pass did not get the session of its own identity; log:\n%s", log)
 	}
 }
 
-// The screen pass acts as the validation identity, whose groups change state its screens
-// read or change too: app-lifecycle leaves the project with its deploy history, and
-// team-roles adds the member identity that the Members screen adds and removes. The pass
-// starts once every group of that identity ended, while the groups of other identities
-// still run, instead of waiting for the slowest of them.
-func TestStagingValidateRunsTheScreenPassOnceEveryGroupOfItsIdentityEnded(t *testing.T) {
+// No journey group acts as the screen pass's identity, so nothing the journeys do changes the
+// team whose screens the pass opens, and the pass waits for no group.
+func TestNoJourneyGroupActsAsTheScreenPassIdentity(t *testing.T) {
+	script, _ := validateScript(t)
+	m := regexp.MustCompile(`(?m)^SCREENS_IDENTITY=(\S+)$`).FindStringSubmatch(script)
+	if m == nil {
+		t.Fatal("validate.sh sets no SCREENS_IDENTITY")
+	}
+	if m[1] == "validate" {
+		t.Errorf("the screen pass acts as the validation identity, whose groups change the screens' team")
+	}
+	groups, _ := journeyGroupFilters(t)
+	for _, g := range groups {
+		if g.identity == m[1] {
+			t.Errorf("the journey group of %v acts as the screen pass's identity %s", g.labels, m[1])
+		}
+	}
+}
+
+// The screen pass starts with the journeys and runs beside them, instead of waiting for any
+// of them to end.
+func TestStagingValidateRunsTheScreenPassBesideTheJourneysFromTheStart(t *testing.T) {
 	h := newValidateHarness(t)
 	marks := t.TempDir()
-	h.suiteBody = fmt.Sprintf(`group_ended "validate: db-entry || team-roles"
-group_ended "cli: cli"
-sleep 0.5
-if [ -e %[1]q/screens ]; then echo "the screen pass started before every group of its identity ended"; exit 0; fi
-group_ended "validate: app-lifecycle || j10"
-for _ in $(seq 100); do
+	h.suiteBody = fmt.Sprintf(`for _ in $(seq 100); do
   if [ -e %[1]q/screens ]; then echo "the screen pass ran while the journeys ran"; exit 0; fi
   sleep 0.1
 done
@@ -313,28 +327,7 @@ echo "the screen pass did not start while the journeys ran"
 		t.Fatalf("validate failed: %v\n%s", err, out)
 	}
 	if log := h.log(); !strings.Contains(log, "the screen pass ran while the journeys ran") {
-		t.Errorf("the screen pass did not start right after the last group of its identity; log:\n%s", log)
-	}
-	got := strings.Join(h.github.contexts(), ",")
-	for _, want := range []string{"staging/screens=success", "staging/validate=success"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("statuses %s, want %s among them", got, want)
-		}
-	}
-}
-
-// A suite whose groups never report their end gets the screen pass once it ends.
-func TestStagingValidateRunsTheScreenPassAfterTheJourneysWithoutAReadyProject(t *testing.T) {
-	h := newValidateHarness(t)
-	marks := t.TempDir()
-	h.suiteBody = fmt.Sprintf("sleep 0.5\ntouch %q/journeys\n", marks)
-	h.screensBody = fmt.Sprintf("if [ -e %[1]q/journeys ]; then echo 'screens after the journeys'; else echo 'screens before the journeys ended'; fi\n", marks)
-
-	if out, err := h.validate(validatedSHA); err != nil {
-		t.Fatalf("validate failed: %v\n%s", err, out)
-	}
-	if log := h.log(); !strings.Contains(log, "screens after the journeys") {
-		t.Errorf("the screen pass did not wait for the journeys; log:\n%s", log)
+		t.Errorf("the screen pass waited for the journeys; log:\n%s", log)
 	}
 }
 
@@ -342,7 +335,7 @@ func TestStagingValidateRunsTheScreenPassAfterTheJourneysWithoutAReadyProject(t 
 // in the log: the screen pass's lines come after the journeys', not between them.
 func TestStagingValidateKeepsTheScreenPassOutputTogether(t *testing.T) {
 	h := newValidateHarness(t)
-	h.suiteBody = "group_ended \"validate: a\"\ngroup_ended \"validate: b\"\nfor i in 1 2 3 4 5; do echo journey line $i; sleep 0.1; done\n"
+	h.suiteBody = "for i in 1 2 3 4 5; do echo journey line $i; sleep 0.1; done\n"
 	h.screensBody = "for i in 1 2 3 4 5; do echo screen line $i; sleep 0.1; done\n"
 
 	if out, err := h.validate(validatedSHA); err != nil {
@@ -396,21 +389,24 @@ func TestTheScreenPassAcceptsOnlyListedExpectedResponses(t *testing.T) {
 	}
 }
 
-// The pass signs in as the validation identity, so the API counts its calls against that
-// identity's budget, which two journey groups share with it (#416: the per-address limiter
-// counts only calls with no credential). It runs one browser and paces its /engine calls to
-// at most a third of the identity's read budget.
+// The API caps an identity at 1,000 reads a minute (#416: the per-address limiter counts only
+// calls with no credential), and the pass has an identity of its own. Its workers share two
+// thirds of that budget: each paces its /engine calls to the pass's budget over the number of
+// workers, the same SCREENS_WORKERS the Playwright config runs, which staging sets.
 func TestTheScreenPassPacesItsCallsWithinTheIdentityBudget(t *testing.T) {
 	config, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/screens/playwright.config.mjs"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`(?m)^\s*workers: 1,`).Match(config) {
-		t.Error("playwright.config.mjs does not run the pass in one worker")
+	if !regexp.MustCompile(`(?m)^\s*workers: Number\(process\.env\.SCREENS_WORKERS \|\| 1\),`).Match(config) {
+		t.Error("playwright.config.mjs does not run the SCREENS_WORKERS workers")
 	}
 	spec, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/screens/screens.spec.mjs"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`engineCallsPerMinute / workers`).Match(spec) || !regexp.MustCompile(`Number\(process\.env\.SCREENS_WORKERS \|\| 1\)`).Match(spec) {
+		t.Error("screens.spec.mjs does not split the pass's budget between its workers")
 	}
 	m := regexp.MustCompile(`SCREENS_ENGINE_CALLS_PER_MINUTE \|\| (\d+)`).FindSubmatch(spec)
 	if m == nil {
@@ -427,8 +423,22 @@ func TestTheScreenPassPacesItsCallsWithinTheIdentityBudget(t *testing.T) {
 	var budget, reads int
 	fmt.Sscan(string(m[1]), &budget)
 	fmt.Sscan(string(limit[1]), &reads)
-	if budget <= 0 || budget > reads/3 {
-		t.Errorf("the pass budget is %d calls a minute; keep it at most a third of the identity's %d reads", budget, reads)
+	if budget <= 0 || budget > reads*2/3 {
+		t.Errorf("the pass budget is %d calls a minute; keep it at most two thirds of the identity's %d reads", budget, reads)
+	}
+}
+
+// Staging runs the screen pass in three browsers, as the identity of its own, and hands both to
+// the pass's container.
+func TestStagingRunsTheScreenPassInThreeBrowsersAsItsOwnIdentity(t *testing.T) {
+	run, calls := zoneHostRun(t)
+	if run.err != nil {
+		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	for _, want := range []string{"-e SCREENS_WORKERS=3 ", "-e SCREENS_IDENTITY_EMAIL=staging-validate-screens@getloopscale.com "} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("the pass's container was not given %q:\n%s", want, calls)
+		}
 	}
 }
 

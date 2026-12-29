@@ -1,0 +1,1 @@
+loopskills runs 0.20.0, with its API and its queue workers as separate Deployments on staging and preprod, each connected as a database role of its own, and an init container migrates the schema as the owner. preprod runs two replicas of each (#1868)

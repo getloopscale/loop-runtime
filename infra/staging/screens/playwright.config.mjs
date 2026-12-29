@@ -12,9 +12,10 @@ export default defineConfig({
   // Playwright starts a new worker after a failed screen, and the screens after it run there
   // against the same project (#1058).
   globalSetup: './global-setup.mjs',
-  // One browser: one worker keeps the pacing in screens.spec.mjs in a single process
-  // (#416), and spares the host, where a load above 10 turns screens into 502s.
-  workers: 1,
+  // SCREENS_WORKERS browsers, one pillar each at a time (screens.spec.mjs). Each worker paces
+  // its calls to its share of the identity's budget (#416). The pass runs on the zone host's
+  // Docker, so its browsers take no CPU from the host that runs the platform.
+  workers: Number(process.env.SCREENS_WORKERS || 1),
   // A screen that fails once is a failure: the pass reports what the console did.
   retries: 0,
   timeout: 90_000,

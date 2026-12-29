@@ -23,9 +23,12 @@ import (
 type formalGroup struct {
 	Group  string `yaml:"group"`
 	Script string `yaml:"script"`
+	// Also names the groups the same job checks after Group, with the same script.
+	Also string `yaml:"also"`
 }
 
-// formalMatrix returns the groups formal.yml runs, each with its script.
+// formalMatrix returns the groups formal.yml runs, each with its script: one entry per group,
+// a group of an entry's also included.
 func formalMatrix(t *testing.T) []formalGroup {
 	t.Helper()
 	var wf struct {
@@ -40,9 +43,16 @@ func formalMatrix(t *testing.T) []formalGroup {
 	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".github", "workflows", "formal.yml")), &wf); err != nil {
 		t.Fatalf("formal.yml: %v", err)
 	}
-	groups := wf.Jobs["group"].Strategy.Matrix.Include
-	if len(groups) == 0 {
+	entries := wf.Jobs["group"].Strategy.Matrix.Include
+	if len(entries) == 0 {
 		t.Fatal("formal.yml's group job lists no group")
+	}
+	var groups []formalGroup
+	for _, e := range entries {
+		groups = append(groups, formalGroup{Group: e.Group, Script: e.Script})
+		for _, also := range strings.Fields(e.Also) {
+			groups = append(groups, formalGroup{Group: also, Script: e.Script})
+		}
 	}
 	return groups
 }
@@ -180,7 +190,7 @@ func TestFormalRecordsAndRequiresTheCommitTheRunCheckedOut(t *testing.T) {
 	const mergeCommit = "1111111111111111111111111111111111111111"
 	passed := filepath.Join(t.TempDir(), "formal-passed")
 	for _, g := range formalMatrix(t) {
-		out, err := runFormalStep(t, record, map[string]string{"GROUP": g.Group, "SCRIPT": g.Script,
+		out, err := runFormalStep(t, record, map[string]string{"JOB_GROUPS": g.Group, "SCRIPT": g.Script,
 			"PASSED": passed, "GITHUB_SHA": mergeCommit})
 		if err != nil {
 			t.Fatalf("record %s: %v:\n%s", g.Group, err, out)
@@ -200,5 +210,43 @@ func TestFormalRecordsAndRequiresTheCommitTheRunCheckedOut(t *testing.T) {
 	other := writeProofs(t, func(script string) string { return script + " quick " + mergeCommit })
 	if out, err := runFormalStep(t, verify, map[string]string{"GROUPS_RESULT": "success", "PASSED": other}); err == nil {
 		t.Fatalf("proofs of another commit than the checkout's were accepted:\n%s", out)
+	}
+}
+
+// A job of formal.yml can check several groups with one script (matrix.also). It checks every
+// group even after one failed, fails if any did, and records a proof for each group only once
+// all passed.
+func TestAFormalJobChecksAndRecordsEachOfItsGroups(t *testing.T) {
+	check := formalStep(t, "group", "Check the models of the group")
+	record := formalStep(t, "group", "Record that the group passed")
+	dir := t.TempDir()
+	script := filepath.Join(dir, "check.sh")
+	ran := filepath.Join(dir, "ran")
+	fake := "#!/usr/bin/env bash\necho \"$FORMAL_GROUP $1\" >> " + ran + "\n[ \"$FORMAL_GROUP\" != second ]\n"
+	if err := os.WriteFile(script, []byte(fake), 0o755); err != nil { //nolint:gosec // G306: an executable
+		t.Fatal(err)
+	}
+	out, err := runFormalStep(t, check, map[string]string{"JOB_GROUPS": "first second third", "SCRIPT": script,
+		"FORMAL_LOG_DIR": dir})
+	if err == nil || !strings.Contains(out, "groups that failed: second") {
+		t.Fatalf("a job whose second group failed: err = %v, want a failure naming it:\n%s", err, out)
+	}
+	got, err := os.ReadFile(ran) //nolint:gosec // G304: the test's own file
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "first quick\nsecond quick\nthird quick\n"; string(got) != want {
+		t.Fatalf("the job checked %q, want every group in order: %q", got, want)
+	}
+
+	passed := filepath.Join(dir, "passed")
+	if out, err := runFormalStep(t, record, map[string]string{"JOB_GROUPS": "first second third ", "SCRIPT": script,
+		"PASSED": passed}); err != nil {
+		t.Fatalf("record: %v:\n%s", err, out)
+	}
+	for _, group := range []string{"first", "second", "third"} {
+		if proof, err := os.ReadFile(filepath.Join(passed, group)); err != nil || !strings.HasPrefix(string(proof), script+" quick ") {
+			t.Errorf("proof of %s = %q, %v; want one naming %s and the profile quick", group, proof, err, script)
+		}
 	}
 }

@@ -58,9 +58,22 @@ esac
 
 # Two, as on staging, until a run on real AWS says how many first deploys the nodes take.
 JOURNEY_GROUPS_MAX_PARALLEL=2
+JOURNEY_GROUPS_PRESSURE_DIR=""
+JOURNEY_GROUPS_MAX_CPU_PRESSURE=""
+JOURNEY_GROUPS_MAX_MEMORY_PRESSURE=""
+JOURNEY_GROUPS_START_GAP=""
+JOURNEY_PLAN_PLACES=""
 # No round on real AWS has measured the groups yet: they run in the order JOURNEY_GROUPS gives,
 # with no deadline of their own, until one does (infra/staging/journey-plan.sh).
 JOURNEY_DURATIONS=""
+# Every round runs every journey: a pre-production install is validated whole, once.
+JOURNEY_IMPACT=""
+FULL_EVERY_SECONDS=""
+# One browser, until a run on real AWS measures more.
+SCREENS_WORKERS=
+# The runner runs no part of the platform, so the screen pass runs on its own Docker.
+SCREENS_DOCKER_ZONE=""
+SCREENS_DOCKER_HOSTS_FILE=""
 # The machine runs no part of the platform, so the screen pass does not wait for it.
 SCREENS_MAX_MEMORY_PRESSURE=""
 SCREENS_MAX_IO_PRESSURE=""
@@ -118,6 +131,9 @@ CLUSTER_CONTEXTS="core build cell-0 cell-1 secrets"
 # publishes no database port here, and the pooler's pods have VPC addresses a cell could route
 # to, so the journey dials one of them.
 LOOP_RUNTIME_DOGFOOD_POOLER_TARGET=pooler-pod
+# Preprod renders the plans' canary pauses in full, as production does: the app lifecycle
+# journey checks its canary takes them.
+LOOP_RUNTIME_DOGFOOD_CANARY_PAUSE_PERCENT=100
 
 # The caller's KUBECONFIG and AWS credentials are the ones to use.
 kube_env() { :; }

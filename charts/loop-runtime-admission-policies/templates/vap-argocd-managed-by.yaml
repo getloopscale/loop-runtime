@@ -1,3 +1,4 @@
+{{- /* installs: cell */}}
 {{- if .Values.vaps.argocdManagedBy }}
 # MEET-055: Block manual ArgoCD Application creation.
 # Only Applications with runtime.getloopscale.com/managed-by label are allowed.

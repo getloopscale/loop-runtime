@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db/dbtx"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
@@ -37,10 +36,10 @@ type installationRegistry interface {
 // to a non-default branch, and repositories that are not linked or have
 // auto-deploy off are ignored deliberately and return nil. A failed repository
 // lookup is NOT a deliberate ignore: it returns the error, so the delivery is
-// recorded as failed rather than as handled. The lookup runs under the
-// dispatch context; the deploy it starts outlives the dispatch and is bound to
-// shutdownCtx instead.
-func newPushHandler(shutdownCtx context.Context, repos linkedRepoLookup, deployer pushDeployer, logger *slog.Logger) func(context.Context, ghwebhook.PushEvent) error {
+// recorded as failed and retried rather than handled. The lookup and the deploy
+// both run under the dispatch context, so a deploy holds its webhook worker
+// until it is done (#879).
+func newPushHandler(repos linkedRepoLookup, deployer pushDeployer, logger *slog.Logger) func(context.Context, ghwebhook.PushEvent) error {
 	return func(ctx context.Context, event ghwebhook.PushEvent) error {
 		log := logger.With(
 			"repo", event.Repository.FullName,
@@ -77,20 +76,17 @@ func newPushHandler(shutdownCtx context.Context, repos linkedRepoLookup, deploye
 		if event.HeadCommit != nil {
 			commitMsg = event.HeadCommit.Message
 		}
-		go func() {
-			// Cancelled on server shutdown; bounded so a slow GitHub/S3 call
-			// cannot hang forever. The bound covers the 20 minutes a push may
-			// wait for an environment that is deploying.
-			deployCtx, cancel := context.WithTimeout(shutdownCtx, 25*time.Minute)
-			defer cancel()
-			if err := deployer.HandlePush(deployCtx, github.PushRequest{
-				RepoFullName: event.Repository.FullName, Branch: event.Branch(), CommitSHA: event.After,
-				InstallationID: event.Installation.ID, TenantID: linked.TenantID, ProjectName: linked.ProjectName,
-				CommitMessage: commitMsg, SenderLogin: event.Sender.Login,
-			}); err != nil {
-				log.Error("github webhook: auto-deploy failed", "error", err)
-			}
-		}()
+		// The deploy runs inside the delivery, on one of the webhook workers,
+		// so the pool bounds how many run at once and a failure is retried
+		// (#879). The dispatch context is cancelled on shutdown and covers
+		// the 20 minutes a push may wait for an environment that is deploying.
+		if err := deployer.HandlePush(ctx, github.PushRequest{
+			RepoFullName: event.Repository.FullName, Branch: event.Branch(), CommitSHA: event.After,
+			InstallationID: event.Installation.ID, TenantID: linked.TenantID, ProjectName: linked.ProjectName,
+			CommitMessage: commitMsg, SenderLogin: event.Sender.Login,
+		}); err != nil {
+			return fmt.Errorf("github webhook: auto-deploy of %s: %w", event.Repository.FullName, err)
+		}
 		return nil
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"log/slog"
 	"sync"
 	"time"
@@ -61,6 +62,8 @@ type BuildReconcileLoopConfig struct {
 	// LOOP_RUNTIME_LEAN_RESOURCES).
 	ProgressiveDelivery bool
 	LeanResources       bool
+	// CanaryPausePercent is Config.CanaryPausePercent, copied into every RenderInput.
+	CanaryPausePercent int
 	// MaxConcurrent is the maximum number of builds reconciled concurrently.
 	// Bounds pressure on the Kubernetes API and Argo Workflow queries.
 	// Default: 10.
@@ -253,7 +256,7 @@ func (r *BuildReconcileLoop) WithCellLister(lister deploycontracts.CellLister) {
 // or "" for one under it; an error means the image could not be measured or
 // the cap could not be read.
 type ImageSizeCap interface {
-	Check(ctx context.Context, tenantID, projectID, app, digest string, reused bool) (refusal string, err error)
+	Check(ctx context.Context, tenantID string, projectRef naming.ProjectRef, app, digest string, reused bool) (refusal string, err error)
 }
 
 // WithImageSizeCap attaches the cap. backgroundloops wires imagecheck.SizeCap
@@ -277,7 +280,7 @@ func (r *BuildReconcileLoop) imageSizeRefusal(ctx context.Context, build *db.Bui
 				"build_id", build.ID, "app", app.Name)
 			return events.FailurePlatform, fmt.Sprintf("The size of the image of app %q could not be checked: the build reported no image digest. Retry the build.", app.Name)
 		}
-		refusal, err := r.imageSizeCap.Check(ctx, build.TenantID, build.ProjectID, app.Name, app.ImageDigestSHA256, app.ImageReused)
+		refusal, err := r.imageSizeCap.Check(ctx, build.TenantID, naming.ProjectRef(build.ProjectRef), app.Name, app.ImageDigestSHA256, app.ImageReused)
 		if refusal != "" {
 			if err != nil {
 				r.logger.Error("reconcile loop: an image over the size cap was not deleted",

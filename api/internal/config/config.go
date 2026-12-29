@@ -10,6 +10,8 @@ package config
 import (
 	"errors"
 	"fmt"
+	"github.com/getloopscale/loop-runtime/api/internal/buildlimits"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"log/slog"
 	"net/url"
 	"os"
@@ -76,6 +78,14 @@ type Config struct {
 	// App's user authorization exchanges its code. A GitHub Enterprise Server
 	// install points it at its appliance.
 	GitHubWebBaseURL string
+
+	// GitHubWebhookWorkers is how many GitHub webhook deliveries one API pod
+	// processes at once (GITHUB_WEBHOOK_WORKERS, default 2, #879). Each holds
+	// up to one database connection while it runs, so it stays below
+	// DB_MAX_CONNS. A push packs its source on the worker: 4.2 s of CPU for
+	// 20 MB, 14.2 s for 100 MB, so two fit the API's 500m limit. More workers
+	// need more CPU with them.
+	GitHubWebhookWorkers int
 
 	// CosignImage and SyftImage override the build's signer and SBOM scanner
 	// images (LOOP_RUNTIME_COSIGN_IMAGE / LOOP_RUNTIME_SYFT_IMAGE); empty = built-in images.
@@ -260,6 +270,13 @@ type Config struct {
 	// default; LOOP_RUNTIME_LEAN_RESOURCES "true" or "1" turns it on.
 	LeanResources bool
 
+	// CanaryPausePercent scales every pause of the canary steps the renderer writes
+	// (manifests.RenderInput.CanaryPausePercent): 100 renders the plan's pauses as they are,
+	// 10 renders a 30s pause as 3s. The steps and their weights do not change. Production
+	// keeps 100; an environment that redeploys all day to check the platform, such as
+	// staging, sets less (LOOP_RUNTIME_CANARY_PAUSE_PERCENT, from 1 to 100, default 100).
+	CanaryPausePercent int
+
 	// Data-plane readiness poller (environments.ReadinessPoller,
 	// loop-console#128): records per-environment ready replicas for the
 	// dashboard badge. Off unless LOOP_RUNTIME_DATA_PLANE_POLLER_ENABLED; when on,
@@ -423,6 +440,29 @@ type Config struct {
 	// ecr:DescribeImages, ecr:BatchGetImage and ecr:BatchDeleteImage on the tenant
 	// repositories.
 	TenantRegistryECR bool
+	// TenantRegistryRoleARN is the tenant-registry role (LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN)
+	// the API assumes with the session tag loopscale:tenant=<tenant> for every call on a
+	// tenant's repositories and for each build's push credential. Required with an ECR
+	// tenant registry.
+	TenantRegistryRoleARN string
+	// TenantRegistrySessionSeconds is how long such a session lasts
+	// (LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS, 3600 by default, at most the role's
+	// maximum session duration). It must outlast a build's deadline plus the credential margin.
+	TenantRegistrySessionSeconds int
+	// TenantRegistryKMSKeyARN encrypts the tenant repositories the API creates
+	// (LOOP_RUNTIME_TENANT_REGISTRY_KMS_KEY_ARN); empty is AES256.
+	TenantRegistryKMSKeyARN string
+	// TenantRegistryUntaggedExpireDays and TenantRegistryKeepTaggedCount are the lifecycle
+	// the API puts on every tenant repository it creates
+	// (LOOP_RUNTIME_TENANT_REGISTRY_UNTAGGED_EXPIRE_DAYS, 7 by default, and
+	// LOOP_RUNTIME_TENANT_REGISTRY_KEEP_TAGGED_COUNT, 10 by default).
+	TenantRegistryUntaggedExpireDays int
+	TenantRegistryKeepTaggedCount    int
+	// BuildRegistryConfig is the BuildKit registry config every build gets when the tenant
+	// registry is not ECR (LOOP_RUNTIME_BUILD_REGISTRY_CONFIG), such as {"auths":{}} for the
+	// k3d development registry. It is a credential, so the chart sets it from a Secret. The
+	// API refuses to start without one in that case.
+	BuildRegistryConfig string
 	// RegistrySweepDryRun keeps the sweep for repositories of deleted projects to reporting
 	// what it would delete (#1018): LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN, on unless "false".
 	// A project's deletion and a team's purge delete their repositories either way.
@@ -500,6 +540,11 @@ type Config struct {
 	//
 	// Env: LOOP_RUNTIME_KEDA_ENABLED
 	KEDAEnabled bool
+
+	// DeliveryPlane is whether the install builds and delivers apps (delivery_plane.go).
+	//
+	// Env: LOOP_RUNTIME_DELIVERY_PLANE
+	DeliveryPlane DeliveryPlane
 }
 
 // Load reads all configuration from environment variables with sensible defaults.
@@ -523,6 +568,7 @@ func Load() Config {
 		OTelEndpoint:               os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
 		GitHubAPIBaseURL:           envOr("GITHUB_API_BASE_URL", "https://api.github.com"),
 		GitHubWebBaseURL:           envOr("GITHUB_WEB_BASE_URL", "https://github.com"),
+		GitHubWebhookWorkers:       l.int("GITHUB_WEBHOOK_WORKERS", 2),
 		CosignImage:                os.Getenv("LOOP_RUNTIME_COSIGN_IMAGE"),
 		BuildWorkspaceStorageClass: os.Getenv("LOOP_RUNTIME_BUILD_WORKSPACE_STORAGE_CLASS"),
 		SyftImage:                  os.Getenv("LOOP_RUNTIME_SYFT_IMAGE"),
@@ -600,6 +646,7 @@ func Load() Config {
 		PrometheusAddress:       os.Getenv("LOOP_RUNTIME_PROMETHEUS_ADDRESS"),
 		ProgressiveDelivery:     progressiveDeliveryEnabled(os.Getenv("LOOP_RUNTIME_PROGRESSIVE_DELIVERY")),
 		LeanResources:           leanResourcesEnabled(os.Getenv("LOOP_RUNTIME_LEAN_RESOURCES")),
+		CanaryPausePercent:      l.percent("LOOP_RUNTIME_CANARY_PAUSE_PERCENT", 100),
 
 		DataPlanePollerEnabled:       envBool("LOOP_RUNTIME_DATA_PLANE_POLLER_ENABLED", false),
 		DataPlanePollerPrometheusURL: os.Getenv("LOOP_RUNTIME_DATA_PLANE_POLLER_PROMETHEUS_URL"),
@@ -696,20 +743,26 @@ func Load() Config {
 			MaxBatch:         l.int("LOOP_RUNTIME_CELL_GATEWAY_MAX_BATCH", 16),
 			MaxConnectionAge: l.duration("LOOP_RUNTIME_CELL_GATEWAY_MAX_CONNECTION_AGE", 5*time.Minute),
 		},
-		EnvReadinessChecker:      os.Getenv("LOOP_RUNTIME_ENV_READINESS_CHECKER") == "true",
-		BrokerToken:              os.Getenv("LOOP_RUNTIME_BROKER_TOKEN"),
-		BrokerTokens:             os.Getenv("LOOP_RUNTIME_BROKER_TOKENS"),
-		EdgeRouteToken:           os.Getenv("LOOP_RUNTIME_EDGE_ROUTE_TOKEN"),
-		PlanLimitsReaders:        listEnv("LOOP_RUNTIME_PLAN_LIMITS_READERS"),
-		TenantProvisioners:       listEnv("LOOP_RUNTIME_TENANT_PROVISIONERS"),
-		PlatformEventSourcesJSON: os.Getenv("LOOP_RUNTIME_PLATFORM_EVENT_SOURCES"),
-		EdgeKVSARN:               os.Getenv("LOOP_RUNTIME_EDGE_KVS_ARN"),
-		EdgeCanaryCells:          os.Getenv("LOOP_RUNTIME_EDGE_CANARY_CELLS"),
-		TenantRegistryECR:        os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_ECR") == "true",
-		RegistrySweepDryRun:      os.Getenv("LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN") != "false",
-		TrustedProxyCIDRs:        os.Getenv("LOOP_RUNTIME_TRUSTED_PROXY_CIDRS"),
-		BillingUpgradeURL:        os.Getenv("BILLING_UPGRADE_URL"),
-		BillingStanding:          l.billingStanding("LOOP_RUNTIME_BILLING_GRACE_PERIOD", 14*24*time.Hour),
+		EnvReadinessChecker:              os.Getenv("LOOP_RUNTIME_ENV_READINESS_CHECKER") == "true",
+		BrokerToken:                      os.Getenv("LOOP_RUNTIME_BROKER_TOKEN"),
+		BrokerTokens:                     os.Getenv("LOOP_RUNTIME_BROKER_TOKENS"),
+		EdgeRouteToken:                   os.Getenv("LOOP_RUNTIME_EDGE_ROUTE_TOKEN"),
+		PlanLimitsReaders:                listEnv("LOOP_RUNTIME_PLAN_LIMITS_READERS"),
+		TenantProvisioners:               listEnv("LOOP_RUNTIME_TENANT_PROVISIONERS"),
+		PlatformEventSourcesJSON:         os.Getenv("LOOP_RUNTIME_PLATFORM_EVENT_SOURCES"),
+		EdgeKVSARN:                       os.Getenv("LOOP_RUNTIME_EDGE_KVS_ARN"),
+		EdgeCanaryCells:                  os.Getenv("LOOP_RUNTIME_EDGE_CANARY_CELLS"),
+		TenantRegistryECR:                os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_ECR") == "true",
+		TenantRegistryRoleARN:            os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN"),
+		TenantRegistrySessionSeconds:     l.int("LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS", 3600),
+		TenantRegistryKMSKeyARN:          os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_KMS_KEY_ARN"),
+		TenantRegistryUntaggedExpireDays: l.int("LOOP_RUNTIME_TENANT_REGISTRY_UNTAGGED_EXPIRE_DAYS", 7),
+		TenantRegistryKeepTaggedCount:    l.int("LOOP_RUNTIME_TENANT_REGISTRY_KEEP_TAGGED_COUNT", 10),
+		BuildRegistryConfig:              os.Getenv("LOOP_RUNTIME_BUILD_REGISTRY_CONFIG"),
+		RegistrySweepDryRun:              os.Getenv("LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN") != "false",
+		TrustedProxyCIDRs:                os.Getenv("LOOP_RUNTIME_TRUSTED_PROXY_CIDRS"),
+		BillingUpgradeURL:                os.Getenv("BILLING_UPGRADE_URL"),
+		BillingStanding:                  l.billingStanding("LOOP_RUNTIME_BILLING_GRACE_PERIOD", 14*24*time.Hour),
 
 		// Roadmap 07 — Backpressure & Admission Control.
 		AdmissionControl:             os.Getenv("LOOP_RUNTIME_ADMISSION_CONTROL") == "true",
@@ -739,13 +792,17 @@ func Load() Config {
 	// The local k3d registry exists only in development; elsewhere an unset REGISTRY_URL
 	// is an error in Validate, not a push to a host that does not exist.
 	if cfg.RegistryURL == "" && cfg.Env == "development" {
-		cfg.RegistryURL = "k3d-loop-runtime-registry:5000"
+		cfg.RegistryURL = "k3d-loop-runtime-registry:5000/loop-runtime-tenants"
 	}
 	// The development callback secret is public, so only explicit local development
 	// falls back to it. Anywhere else an unset secret stays empty and Validate refuses it.
 	if cfg.ArgoCallbackSecret == "" && cfg.Env == "development" {
 		cfg.ArgoCallbackSecret = devDefaultArgoCallbackSecret
 	}
+	if cfg.GitHubWebhookWorkers < 1 || cfg.GitHubWebhookWorkers > maxGitHubWebhookWorkers {
+		l.errs = append(l.errs, fmt.Errorf("GITHUB_WEBHOOK_WORKERS=%d: between 1 and %d workers process GitHub webhook deliveries", cfg.GitHubWebhookWorkers, maxGitHubWebhookWorkers))
+	}
+	cfg.DeliveryPlane = l.deliveryPlane()
 	cfg.loadErrors = l.errs
 	cfg.loaded = true
 	return cfg
@@ -801,6 +858,21 @@ func isValidEnv(s string) bool {
 // Order matters: earlier checks establish invariants (e.g. c.Env is
 // valid) that later checks assume. Mirrors the pre-refactor order
 // verbatim so behavior is byte-identical for the existing test suite.
+// maxGitHubWebhookWorkers bounds GITHUB_WEBHOOK_WORKERS: past it, a pod's
+// workers would take more connections than any pool here gives the API.
+const maxGitHubWebhookWorkers = 64
+
+// ValidateGitHubWebhookWorkers refuses more webhook workers than the database
+// pool can serve: each holds a connection while it runs. Only the process that
+// runs them calls it (the API, with webhooks on); the controller loads the same
+// configuration and runs none (#879).
+func (c Config) ValidateGitHubWebhookWorkers() error {
+	if c.DBMaxConns > 0 && c.GitHubWebhookWorkers >= int(c.DBMaxConns) {
+		return fmt.Errorf("GITHUB_WEBHOOK_WORKERS (%d) must be below DB_MAX_CONNS (%d): each worker holds a database connection while it runs", c.GitHubWebhookWorkers, c.DBMaxConns)
+	}
+	return nil
+}
+
 func (c Config) Validate() error {
 	if len(c.loadErrors) > 0 {
 		return fmt.Errorf("config: unparseable environment variables: %w", errors.Join(c.loadErrors...))
@@ -830,6 +902,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.CellGateway.validate(); err != nil {
+		return err
+	}
+	if err := c.validateTenantRegistrySession(); err != nil {
 		return err
 	}
 	if err := c.validateRegistryURLs(); err != nil {
@@ -920,6 +995,37 @@ func (c Config) validateEnv() error {
 	return nil
 }
 
+// validateTenantRegistrySession refuses an ECR tenant registry without the tenant-registry
+// role, and a session that a build's push credential could outlive: the credential is
+// minted when the build is submitted and must stay valid through the image step's deadline
+// and the margin.
+func (c Config) validateTenantRegistrySession() error {
+	if !c.TenantRegistryECR {
+		return nil
+	}
+	if c.TenantRegistryRoleARN == "" {
+		return fmt.Errorf("LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN is required with LOOP_RUNTIME_TENANT_REGISTRY_ECR=true: the API acts on tenant repositories only through sessions of that role")
+	}
+	session := time.Duration(c.TenantRegistrySessionSeconds) * time.Second
+	// A push credential needs a session that still has the deadline plus the margin left, so a
+	// fresh session must last longer than that.
+	if need := buildlimits.StepDeadline + buildlimits.CredentialMargin; session <= need {
+		return fmt.Errorf("LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS=%d (%s) is not longer than a build's deadline (%s) plus the credential margin (%s): a push credential would expire during the build",
+			c.TenantRegistrySessionSeconds, session, buildlimits.StepDeadline, buildlimits.CredentialMargin)
+	}
+	// The API assumes the role from its own role session: AWS caps a chained session at one hour.
+	if session > time.Hour {
+		return fmt.Errorf("LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS=%d is longer than the one hour AWS allows a session assumed from another role session", c.TenantRegistrySessionSeconds)
+	}
+	if c.TenantRegistryUntaggedExpireDays < 1 {
+		return fmt.Errorf("LOOP_RUNTIME_TENANT_REGISTRY_UNTAGGED_EXPIRE_DAYS=%d: ECR expires untagged images after at least 1 day", c.TenantRegistryUntaggedExpireDays)
+	}
+	if c.TenantRegistryKeepTaggedCount < 1 {
+		return fmt.Errorf("LOOP_RUNTIME_TENANT_REGISTRY_KEEP_TAGGED_COUNT=%d: a tenant repository keeps at least 1 tagged image", c.TenantRegistryKeepTaggedCount)
+	}
+	return nil
+}
+
 // validateRegistryURLs rejects registry hosts that would break the
 // buildkitd.toml the build step writes them into (a quote, backslash or line
 // break ends or injects a TOML table header).
@@ -941,11 +1047,17 @@ func (c Config) validateEnvBlocklistMode() error {
 }
 
 func (c Config) validateRegistryURLs() error {
-	if c.RegistryURL == "" && c.Env != "development" {
+	// An install without a delivery plane builds nothing, so it has no tenant registry.
+	if c.RegistryURL == "" && c.Env != "development" && c.HasDeliveryPlane() {
 		return fmt.Errorf("REGISTRY_URL is required in %s: the registry builds push tenant images to, host[:port][/prefix]", c.Env)
 	}
 	if strings.ContainsAny(c.RegistryURL, "\"\\\r\n") {
 		return fmt.Errorf("REGISTRY_URL=%q contains a quote, backslash or line break; it must be host[:port][/prefix]", c.RegistryURL)
+	}
+	if c.RegistryURL != "" {
+		if _, err := naming.ParseTenantRegistry(c.RegistryURL); err != nil {
+			return fmt.Errorf("REGISTRY_URL: %w", err)
+		}
 	}
 	return nil
 }
@@ -1005,6 +1117,10 @@ func (c Config) validateTimeouts() error {
 // whoever presents this secret, and the development value is published in the
 // repository.
 func (c Config) validateArgoCallbackSecret() error {
+	// No Argo runs where there is no delivery plane, and the callback route is not served.
+	if !c.HasDeliveryPlane() {
+		return nil
+	}
 	if c.Env == "development" {
 		if c.ArgoCallbackSecret == devDefaultArgoCallbackSecret {
 			slog.Warn("using the development Argo callback secret, which is only acceptable for local development")
@@ -1055,17 +1171,28 @@ func (c Config) validateProductionCredentials() error {
 	if !c.IsProduction() {
 		return nil
 	}
-	if err := c.validateObjectStoreCredentials(); err != nil {
-		return err
+	if c.HasDeliveryPlane() {
+		if err := c.validateObjectStoreCredentials(); err != nil {
+			return err
+		}
+		if err := c.refuseDevelopmentObjectStoreKey(); err != nil {
+			return err
+		}
 	}
+	if c.BootstrapSecret == devDefaultBootstrapSecret {
+		return fmt.Errorf("LOOP_RUNTIME_BOOTSTRAP_SECRET using default dev value in production — override via LOOP_RUNTIME_BOOTSTRAP_SECRET env var")
+	}
+	return nil
+}
+
+// refuseDevelopmentObjectStoreKey refuses the published development MinIO key in production.
+// An install without a delivery plane stores no source and never signs with it.
+func (c Config) refuseDevelopmentObjectStoreKey() error {
 	if c.MinIOAccessKey == devDefaultMinIOAccessKey {
 		return fmt.Errorf("MINIO_ACCESS_KEY using default dev credentials in production — override via MINIO_ACCESS_KEY env var")
 	}
 	if c.MinIOSecretKey == devDefaultMinIOSecretKey {
 		return fmt.Errorf("MINIO_SECRET_KEY using default dev credentials in production — override via MINIO_SECRET_KEY env var")
-	}
-	if c.BootstrapSecret == devDefaultBootstrapSecret {
-		return fmt.Errorf("LOOP_RUNTIME_BOOTSTRAP_SECRET using default dev value in production — override via LOOP_RUNTIME_BOOTSTRAP_SECRET env var")
 	}
 	return nil
 }
@@ -1255,6 +1382,17 @@ func (l *envLoader) int(key string, defaultValue int) int {
 		return defaultValue
 	}
 	return i
+}
+
+// percent returns the variable as a whole percentage from 1 to 100, or defaultValue when it
+// is unset.
+func (l *envLoader) percent(key string, defaultValue int) int {
+	p := l.int(key, defaultValue)
+	if p < 1 || p > 100 {
+		l.errs = append(l.errs, fmt.Errorf("%s=%d is not a percentage from 1 to 100", key, p))
+		return defaultValue
+	}
+	return p
 }
 
 // duration returns the variable as a Go duration ("30s", "5m", "1h"), or

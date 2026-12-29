@@ -49,7 +49,7 @@ RUN --mount=type=cache,target=/root/go/pkg/mod \
     && mkdir -p /licenses/go && cp "$(go env GOROOT)/LICENSE" /licenses/go/LICENSE
 COPY THIRD_PARTY_NOTICES /licenses/THIRD_PARTY_NOTICES
 
-FROM gcr.io/distroless/static-debian12:nonroot@sha256:f5b485ea962d9bd1186b2f6b3a061191539b905b82ec395de78cbfae51f20e35
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 
 LABEL org.opencontainers.image.source="https://github.com/getloopscale/loop-runtime"
 LABEL org.opencontainers.image.title="loopruntime-ops"

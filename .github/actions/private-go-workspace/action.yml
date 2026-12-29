@@ -25,6 +25,9 @@ inputs:
   cache-scope:
     description: Scope of the Go cache to restore (see setup-go-cached).
     default: build
+  cache-lookup-only:
+    description: "'true' to only check that the exact key exists (see setup-go-cached)."
+    default: "false"
 
 outputs:
   cache-key:
@@ -88,7 +91,7 @@ runs:
         echo "contracts: $pkg_v ($ref)"
         echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
-    - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin; issue #233)
       with:
         persist-credentials: false
         repository: getloopscale/contracts
@@ -100,3 +103,4 @@ runs:
       uses: ./loop-runtime/.github/actions/setup-go-cached
       with:
         scope: ${{ inputs.cache-scope }}
+        lookup-only: ${{ inputs.cache-lookup-only }}

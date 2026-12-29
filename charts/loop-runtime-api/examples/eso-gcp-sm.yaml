@@ -37,6 +37,8 @@ spec:
       remoteRef: { key: "loop-runtime/api", property: "loop_runtime_worker_database_url" }
     - secretKey: LOOP_RUNTIME_API_DATABASE_URL
       remoteRef: { key: "loop-runtime/api", property: "loop_runtime_api_database_url" }
+    - secretKey: LOOP_RUNTIME_BUILD_REGISTRY_CONFIG
+      remoteRef: { key: "loop-runtime/api", property: "loop_runtime_build_registry_config" }
     - secretKey: GITEA_TOKEN
       remoteRef: { key: "loop-runtime/api", property: "gitea_token" }
     - secretKey: ARGOCD_TOKEN

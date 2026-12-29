@@ -33,6 +33,8 @@ func (a *AppSBOMStore) GetBuildAppSBOMs(ctx context.Context, tenantID, buildID s
 			SBOMComponentCount: in.SBOMComponentCount,
 			SBOMGeneratedAt:    in.SBOMGeneratedAt,
 			Signed:             in.Signed,
+			Status:             in.SBOMStatus,
+			Failure:            in.SBOMFailure,
 		})
 	}
 	return out, nil

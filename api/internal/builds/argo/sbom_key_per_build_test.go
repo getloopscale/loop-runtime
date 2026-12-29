@@ -19,7 +19,7 @@ func sbomKeyOf(t *testing.T, buildID, app string) string {
 	t.Helper()
 	spec := testSpec()
 	spec.BuildID = buildID
-	wf, err := NewWorkflowBuilder(testInfraParams()).Build(spec)
+	wf, err := NewWorkflowBuilder(attestParams()).Build(spec)
 	if err != nil {
 		t.Fatalf("build workflow of %s: %v", buildID, err)
 	}

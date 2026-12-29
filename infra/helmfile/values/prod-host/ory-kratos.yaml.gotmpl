@@ -1,0 +1,41 @@
+# prod-host overlay for ory-kratos. Its DSN and secrets come from the ory-kratos-credentials
+# Secret, which infra/prod-host/prod-host.sh secrets writes (database `kratos` on
+# platform-postgres).
+#
+# The accounts are the operator's and the factory's, created through the admin API at
+# install: nobody registers, and with no mail sender here no flow sends mail. A second
+# factor is required once an account has one (highest_available): TOTP, and recovery codes
+# (lookup_secret) for a lost authenticator.
+kratos:
+  config:
+    session:
+      cookie:
+        domain: {{ .Values.cookieDomain | quote }}
+        same_site: Lax
+      whoami:
+        required_aal: highest_available
+    selfservice:
+      methods:
+        totp:
+          enabled: true
+          config:
+            issuer: "LoopScale"
+        lookup_secret:
+          enabled: true
+        # No social login: its client secrets are not provisioned here.
+        oidc:
+          enabled: false
+      flows:
+        registration:
+          enabled: false
+        recovery:
+          enabled: false
+        verification:
+          enabled: false
+        settings:
+          required_aal: highest_available
+# No mail sender, so no Secret for one.
+deployment:
+  environmentSecretsName: ""
+statefulSet:
+  environmentSecretsName: ""

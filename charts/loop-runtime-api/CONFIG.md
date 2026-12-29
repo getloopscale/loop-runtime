@@ -117,6 +117,7 @@ This table is **set-equal** to the rendered ConfigMap keys (hermetic Go guard `T
 | `LOOP_RUNTIME_MAINTENANCE_MODE` | `false` | N | - | maintenance mode flag |
 | `LOOP_RUNTIME_PROGRESSIVE_DELIVERY` | `true` | N | - | progressive delivery (canary) flag; `false` is refused at start until #1212 |
 | `LOOP_RUNTIME_LEAN_RESOURCES` | `false` | N | - | lean resources mode |
+| `LOOP_RUNTIME_CANARY_PAUSE_PERCENT` | `100` | N | - | scales every canary pause, 1 to 100; the steps and weights do not change |
 | `LOOP_RUNTIME_ENV_BLOCKLIST_MODE` | (empty) | N | - | env blocklist mode |
 | `LOOP_RUNTIME_ENV_READINESS_CHECKER` | (empty) | N | - | env readiness checker mode |
 | `LOOP_RUNTIME_TRUSTED_PROXY_CIDRS` | (empty) | N | - | trusted proxy CIDRs |

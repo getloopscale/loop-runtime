@@ -40,7 +40,7 @@ func TestWorkflowUsesTheConfiguredSignerAndScannerImages(t *testing.T) {
 }
 
 func TestWorkflowFallsBackToTheBuiltInSignerImages(t *testing.T) {
-	wf, err := NewWorkflowBuilder(testInfraParams()).Build(testSpec())
+	wf, err := NewWorkflowBuilder(attestParams()).Build(testSpec())
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}

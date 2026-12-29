@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/api/internal/correlation"
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/validation"
@@ -135,7 +136,7 @@ func (h *MetricsProxyHandler) Get(w http.ResponseWriter, r *http.Request) {
 	// status.go:191.
 	project, err := h.projects.GetByName(r.Context(), uc.TenantID, name)
 	if err != nil {
-		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+		h.lookupFailed(w, r, name, err)
 		return
 	}
 	if project == nil {
@@ -335,4 +336,25 @@ func parseMetricsRange(s string) time.Duration {
 	default:
 		return 7 * 24 * time.Hour
 	}
+}
+
+// statusClientClosedRequest is the status nginx made for a request its client abandoned: no
+// one reads the answer, and it is not a server failure for the availability budget.
+const statusClientClosedRequest = 499
+
+// lookupFailed answers a project lookup that failed (#1833). A lookup cut short because the
+// client went away answers 499; any other failure answers 500 and is logged with its cause.
+func (h *MetricsProxyHandler) lookupFailed(w http.ResponseWriter, r *http.Request, project string, err error) {
+	log := h.log
+	if log == nil {
+		log = slog.Default()
+	}
+	log = log.With("project", project, "correlation_id", correlation.Read(r))
+	if errors.Is(err, context.Canceled) && r.Context().Err() != nil {
+		log.Info("project metrics: the client left before the project lookup ended", "error", err)
+		w.WriteHeader(statusClientClosedRequest)
+		return
+	}
+	log.Error("project metrics: the project lookup failed", "error", err)
+	httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 }

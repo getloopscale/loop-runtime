@@ -26,7 +26,7 @@ func TestStagingPlatformLogsHelmInToTheChartMirrorBeforeAnySync(t *testing.T) {
 	if login < 0 {
 		t.Fatal("taskfiles/staging.yml never runs infra/staging/chart-mirror.sh login")
 	}
-	for _, first := range []string{"infra/staging/retry.sh helmfile", "infra/staging/openbao.sh"} {
+	for _, first := range []string{"infra/staging/sync-changed.sh helmfile", "infra/staging/openbao.sh"} {
 		i := strings.Index(text, first)
 		if i < 0 {
 			t.Fatalf("taskfiles/staging.yml no longer runs %s: the pattern is stale", first)

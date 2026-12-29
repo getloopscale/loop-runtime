@@ -37,7 +37,7 @@ done
 log() { printf "%s [seed-chaos-mesh] %s\n" "$(date -u +%H:%M:%SZ)" "$*"; }
 
 # Idempotency pre-check: existing release detection
-if helm list -n chaos-mesh --kube-context "$CORE_CONTEXT" 2>/dev/null | grep -q '^chaos-mesh'; then
+if releases="$(helm list -n chaos-mesh --kube-context "$CORE_CONTEXT" 2>/dev/null)" && grep -q '^chaos-mesh' <<<"$releases"; then
   log "chaos-mesh release already exists (upgrade-no-op semantic for same chart version)"
 fi
 

@@ -51,6 +51,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -69,13 +70,22 @@ const (
 	scaleTimeout     = 2 * time.Minute
 	logStreamTimeout = 60 * time.Second
 	metricsTimeout   = 4 * time.Minute // the cells record the series every minute and the core federates it
-	// The waits of the deploying journeys (app-lifecycle, cli, mcp-platform, webhooks) poll at
-	// this pace. At 2 s (b3a890a to 7061e8b) the staging host ran out of memory and IO in
-	// every validate, so it stays at 5 s until that is understood.
-	pollInterval       = 5 * time.Second
-	secondSecretName   = "PROBE_BETA"
-	firstSecretName    = "PROBE_ALPHA"
-	replicasReadyQuery = "replicas_ready"
+	// The waits of the deploying journeys (app-lifecycle, cli, mcp-platform, webhooks) that
+	// read a cluster poll at this pace: each read starts kubectl, and at 2 s (b3a890a to
+	// 7061e8b) the staging host ran out of memory and IO in every validate, so it stays at 5 s
+	// until that is understood.
+	pollInterval = 5 * time.Second
+	// The waits of app-lifecycle that read the API or the app over HTTP poll at this pace: a
+	// request costs the host no process, and at 5 s a wait ended on average 2.5 s after what
+	// it waited for, about 40 s of the journey.
+	apiPollInterval = 2 * time.Second
+	// The requests that check a custom domain still serves after a promote and a rollback
+	// come this far apart. They were 5 s apart, 20 s of fixed sleep after each change; the
+	// change has landed by then (activeRelease), and four requests still check it holds.
+	keepServingInterval = time.Second
+	secondSecretName    = "PROBE_BETA"
+	firstSecretName     = "PROBE_ALPHA"
+	replicasReadyQuery  = "replicas_ready"
 
 	// The custom domain step. The verification record changes with every run and its
 	// TTL is one minute, so a resolver can answer the value of the run before for that long.
@@ -140,7 +150,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		must(step+": submit the build", err)
 		By(fmt.Sprintf("%s: build %s submitted", step, id))
 
-		must("", WaitFor(ctx, step+": build "+id+" succeeds", buildTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+		must("", WaitFor(ctx, step+": build "+id+" succeeds", buildTimeout, apiPollInterval, func(ctx context.Context) (bool, string) {
 			build, err := engine.GetBuild(ctx, id)
 			if err != nil {
 				return false, err.Error()
@@ -154,7 +164,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			return false, "build status " + build.Status
 		}))
 
-		must("", WaitFor(ctx, step+": the release of build "+id+" becomes the active one", releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+		must("", WaitFor(ctx, step+": the release of build "+id+" becomes the active one", releaseTimeout, apiPollInterval, func(ctx context.Context) (bool, string) {
 			status, err := engine.Status(ctx, target.Name, ProbeEnvironment)
 			if err != nil {
 				return false, err.Error()
@@ -176,7 +186,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 	activeRelease := func(step, releaseID, environment string) string {
 		GinkgoHelper()
 		var environmentURL string
-		must("", WaitFor(ctx, step+": release "+releaseID+" becomes the active one of "+environment, releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+		must("", WaitFor(ctx, step+": release "+releaseID+" becomes the active one of "+environment, releaseTimeout, apiPollInterval, func(ctx context.Context) (bool, string) {
 			status, err := engine.Status(ctx, target.Name, environment)
 			if err != nil {
 				return false, err.Error()
@@ -228,7 +238,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 
 		buildID = deploy("step 1", probeBuild(sourceID))
 
-		must("", WaitFor(ctx, "step 1: GET "+appURL+"/health answers 200", releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+		must("", WaitFor(ctx, "step 1: GET "+appURL+"/health answers 200", releaseTimeout, apiPollInterval, func(ctx context.Context) (bool, string) {
 			status, err := CallApp(ctx, env.HTTPClient, appURL, "/health")
 			if err != nil {
 				return false, err.Error()
@@ -267,7 +277,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		poolerHost, poolerPort, err := PoolerAddress(ctx, HostKubectl, os.Getenv(EdgeFleetContextEnv), poolerTarget)
 		must("step 1b: where the database pooler sits inside the network ("+poolerTarget+")", err)
 
-		for _, blocked := range []struct {
+		blocked := []struct {
 			host string
 			port int
 			what string
@@ -276,10 +286,18 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			{"smtp.gmail.com", 587, "mail submission on port 587"},
 			{"169.254.169.254", 80, "the instance metadata address"},
 			{poolerHost, poolerPort, "the database pooler inside the VPC (" + poolerTarget + ")"},
-		} {
-			answer := dial(blocked.host, blocked.port, false)
-			Expect(answer.TimedOut()).To(BeTrue(), "the tenant egress policy must drop %s (%s:%d); the app saw: %s",
-				blocked.what, blocked.host, blocked.port, answer)
+		}
+		// Each dropped dial waits out the app's connect timeout, so they run side by side.
+		targets := make([]DialTarget, len(blocked))
+		for i, b := range blocked {
+			targets[i] = DialTarget{Host: b.host, Port: b.port}
+		}
+		answers, err := ProbeDials(ctx, env.HTTPClient, appURL, targets)
+		must("step 1b: ask the app to dial the addresses its egress policy drops", err)
+		for i, b := range blocked {
+			By(fmt.Sprintf("step 1b: %s:%d from the app: %s", b.host, b.port, answers[i]))
+			Expect(answers[i].TimedOut()).To(BeTrue(), "the tenant egress policy must drop %s (%s:%d); the app saw: %s",
+				b.what, b.host, b.port, answers[i])
 		}
 	})
 
@@ -395,12 +413,13 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		Expect(SecretCopiesWrittenSince(before, after)).To(BeEmpty(), "setting a secret wrote a copy of its value on core")
 
 		// The source did not change, so this build reuses the image: the pods
-		// roll only because the release does.
+		// roll only because the release does. Events carry whole seconds.
+		canaryFrom := time.Now().Add(-2 * time.Second)
 		deploy("step 2", map[string]any{"redeploy_of": buildID})
 
 		for _, name := range []string{firstSecretName, secondSecretName} {
 			want := digests[name]
-			must("", WaitFor(ctx, "step 2: the app reads "+name+" with the value just set", releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			must("", WaitFor(ctx, "step 2: the app reads "+name+" with the value just set", releaseTimeout, apiPollInterval, func(ctx context.Context) (bool, string) {
 				answer, err := ProbeVariable(ctx, env.HTTPClient, appURL, name)
 				if err != nil {
 					return false, err.Error()
@@ -414,6 +433,33 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 				return true, ""
 			}))
 		}
+
+		// The redeploy is the app's first canary. The platform renders the plan's pauses at
+		// the environment's share of them (full on preprod, shorter on staging), and the
+		// Rollout must have taken each pause for about as long as it declares: arriving at
+		// ACTIVE alone would pass with the pauses skipped or with a share the API ignored.
+		rawPercent := os.Getenv(CanaryPausePercentEnv)
+		percent, err := strconv.Atoi(rawPercent)
+		if err != nil || percent < 1 || percent > 100 {
+			Fail(fmt.Sprintf("step 2: %s=%q, want the platform's canary pause share from 1 to 100", CanaryPausePercentEnv, rawPercent))
+		}
+		namespace := TenantNamespace(target.TenantID, target.Name, ProbeEnvironment)
+		rollout := target.Name + "-" + ProbeApp
+		_, cell, err := RolloutReplicas(ctx, HostKubectl, CellContexts(), namespace, rollout)
+		must("step 2: find the cell that runs Rollout "+namespace+"/"+rollout, err)
+		steps, err := RolloutCanarySteps(ctx, HostKubectl, cell, namespace, rollout)
+		must("step 2: read the canary steps of Rollout "+namespace+"/"+rollout, err)
+		var completions map[int]time.Time
+		must("", WaitFor(ctx, fmt.Sprintf("step 2: Rollout %s/%s records its %d canary steps completed", namespace, rollout, len(steps)), releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			completions, err = RolloutStepCompletions(ctx, HostKubectl, cell, namespace, rollout, canaryFrom)
+			if err != nil {
+				return false, err.Error()
+			}
+			return len(completions) >= len(steps), fmt.Sprintf("%d of %d steps completed", len(completions), len(steps))
+		}))
+		By(fmt.Sprintf("step 2: canary steps %+v completed at %v", steps, completions))
+		must(fmt.Sprintf("step 2: the canary of %s/%s takes the plan's pauses at %d%%", namespace, rollout, percent),
+			CheckCanaryPauses(steps, completions, percent))
 	})
 
 	// The platform stores one object per archive and tenant. A second upload of the same
@@ -455,7 +501,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 
 		promotedURL = promote("step 2b", ProbeEnvironment, PromotedEnvironment)
 
-		must("", WaitFor(ctx, "step 2b: the promoted app reads "+firstSecretName+" with the target's value and no "+secondSecretName, releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+		must("", WaitFor(ctx, "step 2b: the promoted app reads "+firstSecretName+" with the target's value and no "+secondSecretName, releaseTimeout, apiPollInterval, func(ctx context.Context) (bool, string) {
 			own, err := ProbeVariable(ctx, env.HTTPClient, promotedURL, firstSecretName)
 			if err != nil {
 				return false, err.Error()
@@ -496,14 +542,6 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		Expect(policies.IngressFrom).To(Equal([]string{"namespace traefik"}),
 			"step 2c: the policies of %s admit ingress from more than Traefik", other.Namespace)
 
-		dial := func(host string, port int, useTLS bool) DialAnswer {
-			GinkgoHelper()
-			answer, err := ProbeDial(ctx, env.HTTPClient, appURL, host, port, useTLS)
-			must(fmt.Sprintf("step 2c: ask the app to dial %s:%d", host, port), err)
-			By(fmt.Sprintf("step 2c: %s:%d from the app of %s: %s", host, port, ProbeEnvironment, answer))
-			return answer
-		}
-
 		// The controls: the promoted app is up and serves on its public URL.
 		status, err := CallApp(ctx, env.HTTPClient, promotedURL, "/health")
 		must("step 2c: call the promoted app on its public URL", err)
@@ -522,10 +560,17 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 				what string
 			}{ip, "a pod of the promoted app"})
 		}
-		for _, b := range blocked {
-			answer := dial(b.host, ProbePort, false)
-			Expect(answer.TimedOut()).To(BeTrue(), "step 2c: the network must drop %s (%s:%d) from another namespace; the app saw: %s",
-				b.what, b.host, ProbePort, answer)
+		// Each dropped dial waits out the app's connect timeout, so they run side by side.
+		targets := make([]DialTarget, len(blocked))
+		for i, b := range blocked {
+			targets[i] = DialTarget{Host: b.host, Port: ProbePort}
+		}
+		answers, err := ProbeDials(ctx, env.HTTPClient, appURL, targets)
+		must("step 2c: ask the app to dial the promoted app's addresses", err)
+		for i, b := range blocked {
+			By(fmt.Sprintf("step 2c: %s:%d from the app of %s: %s", b.host, ProbePort, ProbeEnvironment, answers[i]))
+			Expect(answers[i].TimedOut()).To(BeTrue(), "step 2c: the network must drop %s (%s:%d) from another namespace; the app saw: %s",
+				b.what, b.host, ProbePort, answers[i])
 		}
 	})
 
@@ -651,7 +696,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 
 		gone := func(step string) {
 			GinkgoHelper()
-			must("", WaitFor(ctx, step, domainGoneTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			must("", WaitFor(ctx, step, domainGoneTimeout, apiPollInterval, func(ctx context.Context) (bool, string) {
 				read, err := engine.GetDomain(ctx, domain)
 				if IsNotFound(err) {
 					return true, ""
@@ -705,7 +750,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 
 		dns := DNSZone{BaseURL: CloudflareAPI, Client: visitor, Zone: setup.Zone, TokenFile: setup.TokenFile}
 		must("step 7: write the verification record", dns.SetTXTRecord(ctx, setup.Record, created.Verification.TXTValue))
-		must("", WaitFor(ctx, "step 7: DNS answers the verification record at "+created.Verification.TXTName, dnsTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+		must("", WaitFor(ctx, "step 7: DNS answers the verification record at "+created.Verification.TXTName, dnsTimeout, apiPollInterval, func(ctx context.Context) (bool, string) {
 			found, err := TXTAnswers(ctx, created.Verification.TXTName, created.Verification.TXTValue)
 			if err != nil {
 				return false, err.Error()
@@ -720,7 +765,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			}
 			return verified.Status != "pending_verification", "status " + verified.Status + ": " + verified.VerificationError
 		}))
-		must("", WaitFor(ctx, "step 7: "+domain+" becomes active", domainActiveTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+		must("", WaitFor(ctx, "step 7: "+domain+" becomes active", domainActiveTimeout, apiPollInterval, func(ctx context.Context) (bool, string) {
 			read, err := engine.GetDomain(ctx, domain)
 			if err != nil {
 				return false, err.Error()
@@ -731,7 +776,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			return read.Status == "active", "status " + read.Status
 		}))
 
-		must("", WaitFor(ctx, "step 7: GET https://"+domain+"/health answers 200 with a valid certificate", domainServeTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+		must("", WaitFor(ctx, "step 7: GET https://"+domain+"/health answers 200 with a valid certificate", domainServeTimeout, apiPollInterval, func(ctx context.Context) (bool, string) {
 			status, err := CallApp(ctx, visitor, "https://"+domain, "/health")
 			if err != nil {
 				return false, err.Error()
@@ -751,7 +796,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			return status == http.StatusOK, fmt.Sprintf("HTTP %d", status)
 		}))
 
-		must("", WaitFor(ctx, "step 7: the API records the certificate of "+domain, certificateTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+		must("", WaitFor(ctx, "step 7: the API records the certificate of "+domain, certificateTimeout, apiPollInterval, func(ctx context.Context) (bool, string) {
 			read, err := engine.GetDomain(ctx, domain)
 			if err != nil {
 				return false, err.Error()
@@ -773,7 +818,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 				status, err := CallApp(ctx, visitor, "https://"+domain, "/health")
 				must("step 7: GET https://"+domain+"/health after "+change, err)
 				Expect(status).To(Equal(http.StatusOK), "step 7: "+domain+" still serves after "+change)
-				time.Sleep(pollInterval)
+				time.Sleep(keepServingInterval)
 			}
 			replicas, _, err := RolloutReplicas(ctx, HostKubectl, CellContexts(),
 				TenantNamespace(target.TenantID, target.Name, ProbeEnvironment), target.Name+"-"+ProbeApp)
@@ -795,7 +840,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		must("step 7: remove "+domain, engine.DeleteDomain(ctx, domain))
 		removed = true
 		gone("step 7: " + domain + " is gone from the API")
-		must("", WaitFor(ctx, "step 7: https://"+domain+" stops serving the app", domainGoneTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+		must("", WaitFor(ctx, "step 7: https://"+domain+" stops serving the app", domainGoneTimeout, apiPollInterval, func(ctx context.Context) (bool, string) {
 			status, err := CallApp(ctx, visitor, "https://"+domain, "/health")
 			if err != nil {
 				return true, ""
@@ -927,7 +972,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			}
 			return true, ""
 		}))
-		must("", WaitFor(ctx, "step 8: GET "+appURL+"/health no longer answers 200", projectGoneTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+		must("", WaitFor(ctx, "step 8: GET "+appURL+"/health no longer answers 200", projectGoneTimeout, apiPollInterval, func(ctx context.Context) (bool, string) {
 			status, err := CallApp(ctx, env.HTTPClient, appURL, "/health")
 			if err != nil {
 				return true, "" // nothing answers for the host any more

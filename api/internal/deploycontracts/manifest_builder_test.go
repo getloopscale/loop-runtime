@@ -43,6 +43,7 @@ func TestBuildManifestApps_NoDomainStore(t *testing.T) {
 		RegistryURL: "registry.example.com",
 		TenantID:    "tn-1",
 		ProjectID:   "my-app",
+		ProjectRef:  "proj-0a1b2c3d",
 		Environment: "production",
 		CommitSHA:   "abc123",
 		Apps: []db.BuildAppSpec{
@@ -80,6 +81,7 @@ func TestBuildManifestApps_WithCustomDomains(t *testing.T) {
 		RegistryURL: "registry.example.com",
 		TenantID:    "tn-1",
 		ProjectID:   "my-app",
+		ProjectRef:  "proj-0a1b2c3d",
 		Environment: "production",
 		CommitSHA:   "abc123",
 		Apps: []db.BuildAppSpec{
@@ -111,6 +113,7 @@ func TestBuildManifestApps_ExcludesDomain(t *testing.T) {
 		RegistryURL:   "registry.example.com",
 		TenantID:      "tn-1",
 		ProjectID:     "my-app",
+		ProjectRef:    "proj-0a1b2c3d",
 		Environment:   "production",
 		CommitSHA:     "abc123",
 		Apps:          []db.BuildAppSpec{{Name: "api", Type: "server", Port: 3000}},
@@ -139,6 +142,7 @@ func TestBuildManifestApps_DomainQueryError_ReturnsFatalError(t *testing.T) {
 		RegistryURL: "registry.example.com",
 		TenantID:    "tn-1",
 		ProjectID:   "my-app",
+		ProjectRef:  "proj-0a1b2c3d",
 		Environment: "production",
 		CommitSHA:   "abc123",
 		Apps:        []db.BuildAppSpec{{Name: "api", Type: "server", Port: 3000}},
@@ -156,6 +160,7 @@ func TestBuildManifestApps_MultipleApps(t *testing.T) {
 		RegistryURL: "registry.example.com",
 		TenantID:    "tn-1",
 		ProjectID:   "my-app",
+		ProjectRef:  "proj-0a1b2c3d",
 		Environment: "production",
 		CommitSHA:   "abc123",
 		Apps: []db.BuildAppSpec{
@@ -202,6 +207,7 @@ func TestBuildManifestApps_MissingDigest_FailsLoud(t *testing.T) {
 				RegistryURL: "registry.example.com",
 				TenantID:    "tn-1",
 				ProjectID:   "my-app",
+				ProjectRef:  "proj-0a1b2c3d",
 				Environment: "production",
 				CommitSHA:   "abc123",
 				Apps:        []db.BuildAppSpec{{Name: "api", Type: "server", Port: 3000}},
@@ -218,7 +224,7 @@ func TestBuildManifestApps_MissingDigest_FailsLoud(t *testing.T) {
 // --- BuildAppRelease tests ---
 
 func TestBuildAppRelease_ServerApp(t *testing.T) {
-	rel := BuildAppRelease("registry.example.com", "tn-1", "my-app", "api", "sha123", "build-0123456789abcdef", "production", "dev.getloopscale.com", "server", "container")
+	rel := BuildAppRelease("registry.example.com", "tn-1", "my-app", "proj-0a1b2c3d", "api", "sha123", "build-0123456789abcdef", "production", "dev.getloopscale.com", "server", "container")
 	if rel.Name != "api" {
 		t.Errorf("expected name 'api', got %q", rel.Name)
 	}
@@ -233,9 +239,9 @@ func TestBuildAppRelease_ServerApp(t *testing.T) {
 // The image reference a release records, which the signing audit logs, is the tag the
 // build's plan pushed.
 func TestBuildAppRelease_NamesTheTagTheBuildPlanPushed(t *testing.T) {
-	plan := CreateBuildPlan([]AppUnit{{Name: "api", Type: "server", Runtime: "node"}}, "tn-1", "my-app", "sha123", "build-0123456789abcdef", "registry.example.com")
+	plan := mustPlan(t, []AppUnit{{Name: "api", Type: "server", Runtime: "node"}})
 
-	rel := BuildAppRelease("registry.example.com", "tn-1", "my-app", "api", "sha123", "build-0123456789abcdef", "production", "dev.getloopscale.com", "server", "container")
+	rel := BuildAppRelease("registry.example.com/loop-runtime-tenants", "tn-1", "my-app", "proj-0a1b2c3d", "api", "sha123", "build-0123456789abcdef", "production", "dev.getloopscale.com", "server", "container")
 
 	if rel.ImageDigest != plan.Apps[0].ImageTag {
 		t.Errorf("release image reference = %q, want the tag the plan pushed %q", rel.ImageDigest, plan.Apps[0].ImageTag)
@@ -243,7 +249,7 @@ func TestBuildAppRelease_NamesTheTagTheBuildPlanPushed(t *testing.T) {
 }
 
 func TestBuildAppRelease_WorkerApp_NoURL(t *testing.T) {
-	rel := BuildAppRelease("registry.example.com", "tn-1", "my-app", "worker", "sha123", "build-0123456789abcdef", "production", "dev.getloopscale.com", "worker", "container")
+	rel := BuildAppRelease("registry.example.com", "tn-1", "my-app", "proj-0a1b2c3d", "worker", "sha123", "build-0123456789abcdef", "production", "dev.getloopscale.com", "worker", "container")
 	if rel.URL != "" {
 		t.Errorf("expected empty URL for worker app, got %q", rel.URL)
 	}
@@ -252,7 +258,7 @@ func TestBuildAppRelease_WorkerApp_NoURL(t *testing.T) {
 func TestBuildAppRelease_URLIsTheCanonicalAppURLEvenWhenTheHostIsTruncated(t *testing.T) {
 	long := "a-project-name-long-enough-to-push-the-subdomain-past-sixty-three"
 
-	rel := BuildAppRelease("registry.example.com", "tn-1", long, "api", "sha", "build-0123456789abcdef", "production", "example.com", "server", "container")
+	rel := BuildAppRelease("registry.example.com", "tn-1", long, "proj-0a1b2c3d", "api", "sha", "build-0123456789abcdef", "production", "example.com", "server", "container")
 
 	if want := naming.AppURL("tn-1", long, "api", "production", "example.com"); rel.URL != want {
 		t.Errorf("URL = %q, want the host the IngressRoute serves %q", rel.URL, want)
@@ -264,6 +270,7 @@ func TestBuildManifestApps_CarriesTheAutoscalingTargets(t *testing.T) {
 		RegistryURL: "registry.example.com",
 		TenantID:    "tn-1",
 		ProjectID:   "my-app",
+		ProjectRef:  "proj-0a1b2c3d",
 		Environment: "production",
 		CommitSHA:   "abc123",
 		Apps: []db.BuildAppSpec{{
@@ -291,6 +298,7 @@ func TestBuildManifestApps_CarriesTheStoredHealthPath(t *testing.T) {
 		RegistryURL: "registry.example.com",
 		TenantID:    "tn-1",
 		ProjectID:   "hello",
+		ProjectRef:  "proj-0a1b2c3d",
 		Environment: "production",
 		CommitSHA:   "abc123",
 		Apps: []db.BuildAppSpec{
@@ -311,5 +319,41 @@ func TestBuildManifestApps_CarriesTheStoredHealthPath(t *testing.T) {
 	}
 	if got["legacy"] != "" {
 		t.Errorf("legacy HealthPath = %q, want empty so the renderer applies its default", got["legacy"])
+	}
+}
+
+// The image a manifest runs is the project's own repository, named by its id, never by its
+// name: a project created again under a deleted project's name runs none of its images.
+func TestBuildManifestAppsRunsTheImageOfTheProjectsOwnRepository(t *testing.T) {
+	apps, err := BuildManifestApps(context.Background(), BuildManifestAppsInput{
+		RegistryURL: "registry.example.com/loop-runtime-tenants",
+		TenantID:    "tn-1",
+		ProjectID:   "my-app",
+		ProjectRef:  "proj-0a1b2c3d",
+		Environment: "production",
+		Apps:        []db.BuildAppSpec{{Name: "api", Type: "server", Port: 3000}},
+		AppDigests:  map[string]string{"api": digestFor("api")},
+	})
+	if err != nil {
+		t.Fatalf("BuildManifestApps: %v", err)
+	}
+	if want := "registry.example.com/loop-runtime-tenants/tn-1/proj-0a1b2c3d/api@sha256:" + digestFor("api"); apps[0].ImageRef != want {
+		t.Errorf("ImageRef = %q, want %q", apps[0].ImageRef, want)
+	}
+}
+
+// A build whose project row is gone (project_ref set to NULL) names no repository, so it
+// renders nothing rather than an image reference no repository holds.
+func TestBuildManifestAppsRefusesABuildWithoutAProjectID(t *testing.T) {
+	_, err := BuildManifestApps(context.Background(), BuildManifestAppsInput{
+		RegistryURL: "registry.example.com/loop-runtime-tenants",
+		TenantID:    "tn-1",
+		ProjectID:   "my-app",
+		Environment: "production",
+		Apps:        []db.BuildAppSpec{{Name: "api", Type: "server", Port: 3000}},
+		AppDigests:  map[string]string{"api": digestFor("api")},
+	})
+	if err == nil {
+		t.Fatal("a build without a project id rendered manifests")
 	}
 }

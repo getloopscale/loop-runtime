@@ -10,6 +10,8 @@
 package integration
 
 import (
+	"github.com/getloopscale/loop-runtime/pkg/naming"
+
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
@@ -42,7 +44,10 @@ func TestRuntimeStrategyEndToEnd(t *testing.T) {
 			}
 
 			// 2. real build-plan pipeline
-			plan := deploycontracts.CreateBuildPlan([]deploycontracts.AppUnit{unit}, "tn", "proj", "sha", "build-0123456789abcdef", "reg.io")
+			plan, planErr := deploycontracts.CreateBuildPlan([]deploycontracts.AppUnit{unit}, naming.TenantRegistry{Host: "reg.io", Prefix: "loop-runtime-tenants"}, "tn", "proj-0a1b2c3d", "sha", "build-0123456789abcdef")
+			if planErr != nil {
+				t.Fatalf("CreateBuildPlan: %v", planErr)
+			}
 			if len(plan.Apps) != 1 {
 				t.Fatalf("expected 1 app plan, got %d", len(plan.Apps))
 			}
@@ -76,7 +81,10 @@ func TestRuntimeStrategyEndToEnd_EmptyRuntimeFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NormalizeApp: %v", err)
 	}
-	plan := deploycontracts.CreateBuildPlan([]deploycontracts.AppUnit{unit}, "tn", "proj", "sha", "build-0123456789abcdef", "reg.io")
+	plan, planErr := deploycontracts.CreateBuildPlan([]deploycontracts.AppUnit{unit}, naming.TenantRegistry{Host: "reg.io", Prefix: "loop-runtime-tenants"}, "tn", "proj-0a1b2c3d", "sha", "build-0123456789abcdef")
+	if planErr != nil {
+		t.Fatalf("CreateBuildPlan: %v", planErr)
+	}
 	p := plan.Apps[0]
 	wfApp := deploycontracts.AppSpec{Name: p.AppName, Type: p.AppType, Port: p.Port, Runtime: p.Runtime}
 	if got := argo.ResolveStrategyForApp(wfApp).Name(); got != "unsupported" {

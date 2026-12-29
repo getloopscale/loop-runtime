@@ -1,0 +1,1 @@
+The first build of a new project is recorded under its project. Since the project row was ensured after the build insert, such a build had no project id and was left out of the project's build list. (#1251)

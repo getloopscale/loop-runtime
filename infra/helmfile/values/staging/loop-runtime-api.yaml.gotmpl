@@ -32,6 +32,11 @@ ingressRoute:
 
 config:
   loopRuntimeEnv: "production"
+  # Staging redeploys all day to check the platform; at 10% a pro canary pauses 3s, 6s and
+  # 3s instead of 30s, 60s and 30s, with the same steps and weights. The validate's canary
+  # check (app-lifecycle step 2) holds the Rollout to these pauses here and to the full
+  # ones on preprod, where the value stays at the chart's 100.
+  loopRuntimeCanaryPausePercent: 10
   # The admin routes (/api/v1/admin/*), which the validation run pins a tenant on every cell
   # with (#1002). They take the operator secret of loop-runtime-api-admin, an ExternalSecret
   # of the aws-secrets-manager release, and refuse every call without it.
@@ -63,6 +68,9 @@ config:
   # repositories (infra-live core-loop-runtime-api), and the redeploy of step 2 of the app
   # lifecycle journey goes through the check on every validation.
   tenantRegistryEcr: true
+  # Tenant repositories are created and pushed to through sessions of this role, one per
+  # tenant (infra-live identity/tenant-registry).
+  tenantRegistryRoleArn: {{ printf "arn:aws:iam::%s:role/%s-tenant-registry" .Values.aws.accountId .Values.aws.namePrefix | quote }}
   # Staging fills the emulated registry in a few runs (#1018): the sweep deletes.
   registrySweepDryRun: false
   # loopdatabases reads a tenant's plan and limits here to cap the size of its customer

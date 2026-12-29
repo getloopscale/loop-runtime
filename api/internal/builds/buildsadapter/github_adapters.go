@@ -5,12 +5,17 @@ package buildsadapter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 
+	"github.com/getloopscale/loop-runtime/api/internal/builds"
 	"github.com/getloopscale/loop-runtime/api/internal/db/dbtx"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/github"
+	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
+	errorshttp "github.com/getloopscale/loop-runtime/pkg/errors/http"
 )
 
 // BuildLookupAdapter bridges db.BuildStore → github.BuildLookup.
@@ -97,7 +102,11 @@ func (a *BuildSubmitterAdapter) SubmitBuildFromWebhook(ctx context.Context, req 
 		SourceSize:    req.SourceSize,
 	})
 	if err != nil {
-		return fmt.Errorf("build submit failed: %w", err)
+		err = fmt.Errorf("build submit failed: %w", err)
+		if reason, ok := buildRefusal(err); ok {
+			return &github.BuildRefusedError{Reason: reason, Err: err}
+		}
+		return err
 	}
 
 	a.Logger.Info("auto-deploy: build submitted successfully",
@@ -105,6 +114,31 @@ func (a *BuildSubmitterAdapter) SubmitBuildFromWebhook(ctx context.Context, req 
 		"sha", req.CommitSHA,
 	)
 	return nil
+}
+
+// buildRefusal says whether the orchestrator refused the build for what the
+// commit asks, so that no later attempt builds it either, and how to tell the
+// user (#879): an app the platform cannot build, or a domain refusal the API
+// answers with a 4xx. A conflict (a deploy in progress, a lock), a timeout or a
+// rate limit passes, and so does a fault of the platform.
+func buildRefusal(err error) (string, bool) {
+	if se, ok := builds.AsSubmitBuildError(err); ok {
+		if se.Stage == builds.StageNormalizeApp {
+			return se.Cause.Error(), true
+		}
+		return "", false
+	}
+	var refused *loopruntimeerrors.LoopRuntimeError
+	if !errors.As(err, &refused) {
+		return "", false
+	}
+	switch status := errorshttp.Status(refused); {
+	case status < 400 || status >= 500:
+		return "", false
+	case status == http.StatusRequestTimeout, status == http.StatusConflict, status == http.StatusTooEarly, status == http.StatusTooManyRequests:
+		return "", false
+	}
+	return refused.Message, true
 }
 
 // The ports these adapters satisfy, asserted at compile time.

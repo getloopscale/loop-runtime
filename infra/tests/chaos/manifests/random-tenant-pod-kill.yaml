@@ -1,8 +1,8 @@
 # Chaos Experiment: random tenant pod kill (T1.2 of chaos plan / §3.B.2)
 #
 # Per ADR D6 of original chaos-mesh-experiments-plan (superseded by
-# active-execution-plan): kills 30% of pods in any namespace matching
-# `loop-runtime-tn-*` (tenant namespaces). Validates that:
+# active-execution-plan): kills 30% of the tenant app pods, the pods that carry
+# the runtime.getloopscale.com/tenant label. Validates that:
 #   1. KEDA scale-to-zero correctly re-scales after partial outage
 #   2. Argo Rollouts canary state survives mid-deploy pod kill
 #   3. Tenant SLO isolation (one tenant's outage doesn't affect peers)
@@ -38,16 +38,13 @@ spec:
   mode: fixed-percent
   value: "30"
   selector:
-    # FIX 2026-05-14: tenant namespaces follow `loop-runtime-${TENANT_SLUG}-${ENV}`
-    # pattern per CLAUDE.md Multi-Cell section. Previous `loop-runtime-tn-acme` +
-    # `loop-runtime-tn-e2etest` didn't match deployed namespaces (e.g.,
-    # `loop-runtime-tn-e2etest-production`). Enumerate active tenant ns OR add
-    # new ns when seeding tenants for chaos suite.
-    namespaces:
-      - loop-runtime-tn-e2etest-production
-      - loop-runtime-e2e-tenant-production
-    # FIX 2026-05-14: label is `app.kubernetes.io/managed-by` (standard
-    # K8s recommended label per labels.go), not `runtime.getloopscale.com/managed-by`.
+    # A tenant namespace is named by pkg/naming (loop-runtime-<tenant>-<project>-<env>
+    # with a hash since #1387), so no literal list matches what a deploy creates
+    # (#1429). Select by the labels the manifests renderer sets on every tenant app
+    # pod instead, in every namespace.
+    expressionSelectors:
+      - key: runtime.getloopscale.com/tenant
+        operator: Exists
     labelSelectors:
       "app.kubernetes.io/managed-by": "loop-runtime"
   # PodChaos with action=pod-kill is instantaneous — duration governs

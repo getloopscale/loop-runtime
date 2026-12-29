@@ -64,23 +64,47 @@ func TestARunThatEndsBeforeItsTestsGivesNoVerdict(t *testing.T) {
 }
 
 // A mutant whose tests run past its timeout is a hung mutant: it counts as killed only when its
-// tests failed for its cause before it hung, and otherwise the problem says it hung, so one
+// tests failed for its cause before it hung, and otherwise the problem says it is inconclusive, so one
 // mutant stuck waiting neither passes for caught nor holds up the others' verdict.
 func TestAHungMutantCountsAsKilledOnlyIfItsTestFailed(t *testing.T) {
 	m := mutationtest.Mutant{Name: "a guard removed", CaughtBy: []string{"TestGuard"}, Cause: "want refused"}
 	failed := errors.New("exit status 2")
 	hung := "panic: test timed out after 4m0s\n\trunning tests:\n\t\tTestGuard (4m0s)\n"
 	problems := mutationtest.Judge(m, []byte(hung), failed)
-	if len(problems) == 0 || !strings.HasPrefix(problems[0], "mutant hung") {
+	if len(problems) == 0 || !strings.HasPrefix(problems[0], "inconclusive: ") {
 		t.Fatalf("a mutant that hung before its test failed: %q", problems)
 	}
 	late := "--- FAIL: TestGuard (0.10s)\n    guard_test.go:12: unrelated failure\n" + hung + "    diagnostic: want refused\n"
-	if problems := mutationtest.Judge(m, []byte(late), failed); len(problems) == 0 || !strings.HasPrefix(problems[0], "mutant hung") {
+	if problems := mutationtest.Judge(m, []byte(late), failed); len(problems) == 0 || !strings.HasPrefix(problems[0], "inconclusive: ") {
 		t.Fatalf("a mutant whose cause shows only after it hung: %q", problems)
 	}
 	caught := "--- FAIL: TestGuard (0.10s)\n    guard_test.go:12: allowed, want refused\n" + hung
 	if problems := mutationtest.Judge(m, []byte(caught), failed); len(problems) != 0 {
 		t.Fatalf("a mutant whose test failed for its cause before the run hung: %q", problems)
+	}
+}
+
+// A mutant whose tests run past the timeout before they show the catch is inconclusive: the
+// run proves neither that the tests catch it nor that they miss it. The verdict says so, in
+// one problem that names the timeout, and never reads as a survivor, "did not fail", which
+// would send whoever reads it after a test that is right and only slow.
+func TestAMutantThatTimesOutIsInconclusiveNeverSurvived(t *testing.T) {
+	m := mutationtest.Mutant{Name: "a guard removed", CaughtBy: []string{"TestGuard"}, Cause: "want refused"}
+	failed := errors.New("exit status 2")
+	hung := "panic: test timed out after 10m0s\n\trunning tests:\n\t\tTestGuard (10m0s)\n"
+	for _, tc := range []struct{ name, out string }{
+		{"no test failed before the timeout", hung},
+		{"the test failed for another reason before it", "--- FAIL: TestGuard (0.10s)\n    guard_test.go:12: unrelated failure\n" + hung + "    diagnostic: want refused\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			problems := mutationtest.Judge(m, []byte(tc.out), failed)
+			if len(problems) != 1 || !strings.HasPrefix(problems[0], "inconclusive: ") || !strings.Contains(problems[0], "timed out after 10m0s") {
+				t.Fatalf("want one problem, inconclusive and naming the timeout: %q", problems)
+			}
+			if strings.Contains(problems[0], "did not fail") || strings.Contains(problems[0], "survived") {
+				t.Fatalf("a mutant that timed out reads as a survivor: %q", problems[0])
+			}
+		})
 	}
 }
 

@@ -27,6 +27,187 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Longest first: GitHub hands out runners in the order of the matrix, and on run
+          # 52560377895 the slowest groups waited up to 328 s for one, behind groups of a minute.
+          - group: status-version-liveness
+            script: formal/delivery/check.sh
+            minutes: 20
+            job-minutes: 23
+          - group: apply-design-handoff
+            script: formal/delivery/check.sh
+            minutes: 13
+            job-minutes: 16
+          - group: status-version-certification-drops
+            script: formal/delivery/check.sh
+            minutes: 16
+            job-minutes: 19
+          - group: runs-induction-mutants-1
+            script: formal/runs/induction.sh
+            minutes: 22
+            job-minutes: 25
+          - group: runs-induction-mutants-3
+            script: formal/runs/induction.sh
+            minutes: 25
+            job-minutes: 28
+          # StatusVersion, one job per check that takes minutes (formal/delivery/check.sh,
+          # group_of). Each step budget is at least the TLC budget of its longest check.
+          # On run 52126706435: status-version 485s plus the mutants (about 20s),
+          # status-version-liveness 569s.
+          - group: status-version
+            script: formal/delivery/check.sh
+            minutes: 20
+            job-minutes: 23
+          - group: status-version-certification-liveness
+            script: formal/delivery/check.sh
+            minutes: 16
+            job-minutes: 19
+          - group: runs-live-dark
+            script: formal/runs/check.sh
+            minutes: 8
+            job-minutes: 11
+          # The inductive invariant of WorkflowRun.tla, checked by Apalache
+          # (formal/runs/induction.sh): the protocol with the checks of each
+          # lemma, and the mutants in three groups. On the EC2 test runner
+          # (commit 24d62d030) the groups took 280s, 315s, 343s and 354s. The
+          # limits are 1.5 times that scaled by the ratio above, plus two
+          # minutes for the pull of the Apalache image (370 MB), and each job gets
+          # three more minutes; the first run on a GitHub runner replaces them.
+          - group: runs-induction
+            script: formal/runs/induction.sh
+            minutes: 20
+            job-minutes: 23
+          # The single execution of workflow runs, one job per group of
+          # formal/runs/runs-checks.txt. Run 51716052103 (commit 487c3d1, the
+          # agent's reads at two moments) measured runs-outputs 293s, runs-late
+          # 150s, without-success-needs-bound 308s and runs-live-late 31s of TLC,
+          # about 2.5 times the EC2 test runner (5 CPU). The other limits are 1.5
+          # times the test runner's time scaled by that ratio, and each job gets
+          # three more minutes; the next run on a GitHub runner replaces them.
+          - group: runs-outputs
+            script: formal/runs/check.sh
+            minutes: 10
+            job-minutes: 13
+          - group: runs-induction-mutants-2
+            script: formal/runs/induction.sh
+            minutes: 24
+            job-minutes: 27
+          # The progress checks and the mutants of ApplyDesign, apart from its safety
+          # checks: together they ran past the group's 22 minutes once the core ended
+          # operations on its own (run 51964291192: 21m39s for 99 of 101 checks).
+          - group: apply-design-mutants-progress
+            script: formal/delivery/check.sh
+            minutes: 12
+            job-minutes: 15
+          - group: runs-late
+            script: formal/runs/check.sh
+            minutes: 14
+            job-minutes: 17
+          - group: runs-commands
+            script: formal/runs/check.sh
+            minutes: 7
+            job-minutes: 10
+          - group: runs-mutants
+            script: formal/runs/check.sh
+            minutes: 12
+            job-minutes: 15
+          # The certification of ACTIVE. On run 52126706435: safety 430s (57,695,197
+          # distinct states, 10m47s on run 51379563279), the liveness 136s with the
+          # reactivation mutants 68s and 92s, and the liveness under drops 243s. The
+          # safety check took 648s of TLC on run 52529082515 and runs in the deep
+          # profile; quick checks it with one creation of the release and with one
+          # apply, 86s together on 2 CPUs of the test runner host, where the deep one
+          # took 1762s on 3 CPUs.
+          # The decision that activates or cancels an operation: safety took 9s
+          # (450,442 distinct states) and liveness 7s on the test runner host
+          # (2 workers).
+          # Measured on run 51251074762 and on the first run of the pull request
+          # that moved the models to develop, the slower of the two: apply-protocol
+          # 33s, apply-design 10m57s, apply-design-scale 6m03s and
+          # apply-design-scale-pause-two 5m46s.
+          # One job checks these groups of under a minute each, one after the other: a job of
+          # its own costs about 25 s of setup and a runner the slow groups wait for (run
+          # 52560377895). Its step budget is the sum of theirs.
+          - group: status-version-certification
+            also: activation-decision delivery-progress-faults apply-protocol delivery-cell-lost
+            script: formal/delivery/check.sh
+            minutes: 24
+            job-minutes: 27
+          - group: apply-design-alternate-traffic
+            script: formal/delivery/check.sh
+            minutes: 7
+            job-minutes: 10
+          # Liveness with outside deletions and no outputs (runs-live-outside-alone,
+          # 38,896 distinct states) and with a create sent twice
+          # (runs-live-creates-outside, 66,244): 187s for the group on 3 CPUs of the
+          # test runner host, about 150s on a GitHub runner by the ratio of the check
+          # with outputs, which took 1511s of TLC on merge group run 52450276781
+          # (569,144 distinct states) and 2896s on 2 CPUs of that host, and moved to
+          # the deep profile.
+          - group: runs-live-outside
+            script: formal/runs/check.sh
+            minutes: 5
+            job-minutes: 8
+          # apply-design took 17 minutes on pull request run 52427859257 and ran past its
+          # 22 minute step in merge group run 52432889340, so it is four groups now
+          # (group_of in check.sh): its handoff checks, its alternation checks, its other
+          # progress checks with the mutants, and the rest. The limits are the ones measured
+          # before the split into four, an upper bound for each group until they are measured
+          # again: each is the time of its checks times 1.6, the merge group's ratio to a pull
+          # request run, plus four minutes for the job's setup and the slowest runner.
+          - group: apply-design
+            script: formal/delivery/check.sh
+            minutes: 14
+            job-minutes: 17
+          - group: delivery-progress
+            script: formal/delivery/check.sh
+            minutes: 5
+            job-minutes: 8
+          - group: runs-mutants-bound
+            script: formal/runs/check.sh
+            minutes: 6
+            job-minutes: 9
+          # Postgres restore, cell rebuild, the restore fence per object and
+          # operator upgrade (phase 8 of #1062): 4m19s on 2 workers of the test
+          # runner host, the fence's checks 3 to 21 seconds each.
+          - group: evolution
+            script: formal/delivery/check.sh
+            minutes: 8
+            job-minutes: 11
+          - group: apply-design-converge
+            script: formal/delivery/check.sh
+            minutes: 7
+            job-minutes: 10
+          # The alternation checks took 566s of TLC as one group on run 52529082515 and
+          # are three groups now (group_of in check.sh), each at most 195s of TLC there;
+          # the limits are those times times 1.6 plus four minutes, as above.
+          - group: apply-design-alternate
+            script: formal/delivery/check.sh
+            minutes: 7
+            job-minutes: 10
+          # runs-mutants-success took 529s of TLC on run 52529082515 and 877s on 2 CPUs
+          # of the test runner host. Its mutant of SuccessFirstRecorded runs without
+          # outside deletions now (the one with them is deep), and the mutant of
+          # SuccessNeedsBound, 189s on that run, has a job of its own: the group took
+          # 90s on the test runner host, the bound 301s.
+          # One job checks these groups of under a minute each, one after the other: a job of
+          # its own costs about 25 s of setup and a runner the slow groups wait for (run
+          # 52560377895). Its step budget is the sum of theirs.
+          - group: runs-mutants-success
+            also: runs-live-late
+            script: formal/runs/check.sh
+            minutes: 6
+            job-minutes: 9
+          - group: absence-proof
+            script: formal/delivery/check.sh
+            minutes: 5
+            job-minutes: 8
+          # runs-core took 556s of TLC on run 52529082515 and 812s on 2 CPUs of the
+          # test runner host; with runs-dark and runs-retry in the deep profile and
+          # three smaller checks in their place it took 169s there.
+          - group: runs-core
+            script: formal/runs/check.sh
+            minutes: 5
+            job-minutes: 8
           # The step's minutes are about twice the job's measured time on
           # ubuntu-latest (4 processors), setup included: 4m21s, 6m53s and 30s
           # on run 51231687979. Sources keeps 5 minutes for the download of TLC
@@ -44,60 +225,10 @@ jobs:
             script: formal/delivery/check.sh
             minutes: 5
             job-minutes: 8
-          - group: delivery-cell-lost
+          - group: apply-design-scale
             script: formal/delivery/check.sh
-            minutes: 5
-            job-minutes: 8
-          - group: delivery-progress
-            script: formal/delivery/check.sh
-            minutes: 5
-            job-minutes: 8
-          - group: delivery-progress-faults
-            script: formal/delivery/check.sh
-            minutes: 5
-            job-minutes: 8
-          - group: absence-proof
-            script: formal/delivery/check.sh
-            minutes: 5
-            job-minutes: 8
-          - group: absence-recreate
-            script: formal/delivery/check.sh
-            minutes: 5
-            job-minutes: 8
-          # StatusVersion, one job per check that takes minutes (formal/delivery/check.sh,
-          # group_of). Each step budget is at least the TLC budget of its longest check.
-          # On run 52126706435: status-version 485s plus the mutants (about 20s),
-          # status-version-liveness 569s.
-          - group: status-version
-            script: formal/delivery/check.sh
-            minutes: 20
-            job-minutes: 23
-          - group: status-version-liveness
-            script: formal/delivery/check.sh
-            minutes: 20
-            job-minutes: 23
-          # The certification of ACTIVE. On run 52126706435: safety 430s (57,695,197
-          # distinct states, 10m47s on run 51379563279), the liveness 136s with the
-          # reactivation mutants 68s and 92s, and the liveness under drops 243s.
-          - group: status-version-certification
-            script: formal/delivery/check.sh
-            minutes: 32
-            job-minutes: 35
-          - group: status-version-certification-liveness
-            script: formal/delivery/check.sh
-            minutes: 16
-            job-minutes: 19
-          - group: status-version-certification-drops
-            script: formal/delivery/check.sh
-            minutes: 16
-            job-minutes: 19
-          # The decision that activates or cancels an operation: safety took 9s
-          # (450,442 distinct states) and liveness 7s on the test runner host
-          # (2 workers).
-          - group: activation-decision
-            script: formal/delivery/check.sh
-            minutes: 5
-            job-minutes: 8
+            minutes: 11
+            job-minutes: 14
           # The deadlines under the cells' observation: each of the nine checks took
           # 2s or less on the test runner (2 workers); the largest is 106,156
           # distinct states.
@@ -105,120 +236,20 @@ jobs:
             script: formal/delivery/check.sh
             minutes: 5
             job-minutes: 8
-          # Postgres restore, cell rebuild, the restore fence per object and
-          # operator upgrade (phase 8 of #1062): 4m19s on 2 workers of the test
-          # runner host, the fence's checks 3 to 21 seconds each.
-          - group: evolution
-            script: formal/delivery/check.sh
-            minutes: 8
-            job-minutes: 11
-          - group: sources
-            script: formal/sources/check.sh
-            minutes: 5
-            job-minutes: 8
-          # The single execution of workflow runs, one job per group of
-          # formal/runs/runs-checks.txt. Run 51716052103 (commit 487c3d1, the
-          # agent's reads at two moments) measured runs-outputs 293s, runs-late
-          # 150s, without-success-needs-bound 308s and runs-live-late 31s of TLC,
-          # about 2.5 times the EC2 test runner (5 CPU). The other limits are 1.5
-          # times the test runner's time scaled by that ratio, and each job gets
-          # three more minutes; the next run on a GitHub runner replaces them.
-          - group: runs-outputs
-            script: formal/runs/check.sh
-            minutes: 10
-            job-minutes: 13
-          - group: runs-core
-            script: formal/runs/check.sh
-            minutes: 13
-            job-minutes: 16
-          - group: runs-late
-            script: formal/runs/check.sh
-            minutes: 14
-            job-minutes: 17
-          - group: runs-mutants-success
-            script: formal/runs/check.sh
-            minutes: 15
-            job-minutes: 18
-          - group: runs-mutants
-            script: formal/runs/check.sh
-            minutes: 12
-            job-minutes: 15
-          - group: runs-live-dark
-            script: formal/runs/check.sh
-            minutes: 8
-            job-minutes: 11
-          - group: runs-live-late
-            script: formal/runs/check.sh
-            minutes: 3
-            job-minutes: 6
-          # Liveness with outside deletions: 594s on the test runner, about 27
-          # minutes on a GitHub runner by the ratio above.
-          - group: runs-live-outside
-            script: formal/runs/check.sh
-            minutes: 40
-            job-minutes: 43
-          - group: runs-commands
-            script: formal/runs/check.sh
-            minutes: 7
-            job-minutes: 10
-          # The inductive invariant of WorkflowRun.tla, checked by Apalache
-          # (formal/runs/induction.sh): the protocol with the checks of each
-          # lemma, and the mutants in three groups. On the EC2 test runner
-          # (commit 24d62d030) the groups took 280s, 315s, 343s and 354s. The
-          # limits are 1.5 times that scaled by the ratio above, plus two
-          # minutes for the pull of the Apalache image (370 MB), and each job gets
-          # three more minutes; the first run on a GitHub runner replaces them.
-          - group: runs-induction
-            script: formal/runs/induction.sh
-            minutes: 20
-            job-minutes: 23
-          - group: runs-induction-mutants-1
-            script: formal/runs/induction.sh
-            minutes: 22
-            job-minutes: 25
-          - group: runs-induction-mutants-2
-            script: formal/runs/induction.sh
-            minutes: 24
-            job-minutes: 27
-          - group: runs-induction-mutants-3
-            script: formal/runs/induction.sh
-            minutes: 25
-            job-minutes: 28
-          # Measured on run 51251074762 and on the first run of the pull request
-          # that moved the models to develop, the slower of the two: apply-protocol
-          # 33s, apply-design 10m57s, apply-design-scale 6m03s and
-          # apply-design-scale-pause-two 5m46s.
-          - group: apply-protocol
+          - group: absence-recreate
             script: formal/delivery/check.sh
             minutes: 5
             job-minutes: 8
-          # apply-design took 17 minutes on pull request run 52427859257 and ran past its
-          # 22 minute step in merge group run 52432889340, so it is three groups now
-          # (group_of in check.sh): 363s, 317s and 329s of checks on that pull request run.
-          # Each limit is that time times 1.6, the merge group's ratio to it, plus four
-          # minutes for the job's setup and the slowest runner.
-          - group: apply-design
-            script: formal/delivery/check.sh
-            minutes: 14
-            job-minutes: 17
-          - group: apply-design-handoff
-            script: formal/delivery/check.sh
-            minutes: 13
-            job-minutes: 16
-          - group: apply-design-alternate
-            script: formal/delivery/check.sh
-            minutes: 13
-            job-minutes: 16
-          - group: apply-design-scale
-            script: formal/delivery/check.sh
-            minutes: 11
-            job-minutes: 14
           - group: apply-design-scale-pause-two
             script: formal/delivery/check.sh
             minutes: 12
             job-minutes: 15
+          - group: sources
+            script: formal/sources/check.sh
+            minutes: 5
+            job-minutes: 8
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
         with:
           # The head of a pull request, not the merge GitHub synthesizes, so the
           # result belongs to the commit that lands.
@@ -228,28 +259,46 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      # The group, then each group of matrix.also, with the same script. Every group runs even
+      # when one before it failed, so the log names every failure of the job.
       - name: Check the models of the group
         timeout-minutes: ${{ matrix.minutes }}
         env:
           FORMAL_LOG_DIR: ${{ runner.temp }}/formal-logs
-          FORMAL_GROUP: ${{ matrix.script != 'formal/sources/check.sh' && matrix.group || '' }}
+          JOB_GROUPS: ${{ matrix.group }} ${{ matrix.also }}
           SCRIPT: ${{ matrix.script }}
-        run: '"$SCRIPT" quick'
+        run: |
+          set -uo pipefail
+          if [ "$SCRIPT" = formal/sources/check.sh ]; then
+            exec "$SCRIPT" quick
+          fi
+          failed=""
+          for group in $JOB_GROUPS; do
+            echo "::group::${group}"
+            FORMAL_GROUP="$group" "$SCRIPT" quick || failed+=" ${group}"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::groups that failed:${failed}"
+            exit 1
+          fi
       # Written only after the script passed: the job "TLC (quick)" requires one
       # for each group the scripts know, whatever the matrix lists. It names the
       # commit of the checkout, the head of a pull request, never GITHUB_SHA,
       # which on a pull request is the merge GitHub synthesizes.
       - name: Record that the group passed
         env:
-          GROUP: ${{ matrix.group }}
+          JOB_GROUPS: ${{ matrix.group }} ${{ matrix.also }}
           SCRIPT: ${{ matrix.script }}
           PASSED: ${{ runner.temp }}/formal-passed
         run: |
           set -euo pipefail
           commit=$(git rev-parse HEAD)
           mkdir -p "$PASSED"
-          printf '%s quick %s\n' "$SCRIPT" "$commit" >"$PASSED/$GROUP"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (SHA-pin)
+          for group in $JOB_GROUPS; do
+            printf '%s quick %s\n' "$SCRIPT" "$commit" >"$PASSED/$group"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (SHA-pin)
         with:
           name: formal-passed-${{ matrix.group }}
           path: ${{ runner.temp }}/formal-passed
@@ -258,7 +307,7 @@ jobs:
           if-no-files-found: error
       - name: Keep the TLC logs of a failed run
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (SHA-pin)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (SHA-pin)
         with:
           name: formal-logs-${{ matrix.group }}
           path: ${{ runner.temp }}/formal-logs
@@ -271,11 +320,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (SHA-pin)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 (SHA-pin)
         if: needs.group.result == 'success'
         with:
           pattern: formal-passed-*
