@@ -952,3 +952,7 @@
 0	TestEachEnvironmentTellsTheJourneyTheCanaryPausesItsAPIRenders	5.00
 1	TestProductionAndPreprodKeepTheFullCanaryPauses	0.00
 2	TestStagingShortensTheCanaryPauses	0.00
+1	TestBackupEnrollKeepsTheClientKeyAndDestroysTheCAKey	0.20
+1	TestBackupInstallHelperRefusesABinaryThatIsNotThePinnedRelease	0.20
+1	TestBackupRefreshLeavesTheSecretWhenTheHelperFails	0.20
+1	TestBackupRefreshWritesTheSessionToTheSecretOnly	0.20
