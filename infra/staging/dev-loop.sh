@@ -253,7 +253,11 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Stub).serve_forever()
   curl -fsS -o /dev/null -X POST "http://127.0.0.1:${stub_port}/ready" || { echo "dev-loop: the status stub on port ${stub_port} never answered" >&2; exit 1; }
 fi
 journey_status=0
+# The journey runs on the dev image on purpose, so validate's refusal of a platform with a dev
+# image left on it reads an empty directory of the round; the official validate reads the real one.
+mkdir -p "$work/no-dev-images-left"
 (cd "$work/src" && change timeout --kill-after=30 "$journey_max" env DEPLOY_STATE_DIR="$work/state" \
+  VALIDATE_DEV_IMAGES_LEFT_DIR="$work/no-dev-images-left" \
   DEPLOY_GITHUB_API="http://127.0.0.1:${stub_port}" GITHUB_APP_API=https://api.github.com \
   VALIDATE_JOURNEYS="$journey" VALIDATE_BIND_CMD=true VALIDATE_SCREENS_CMD=true \
   bash infra/validate/validate.sh staging "$sha") || journey_status=$?
