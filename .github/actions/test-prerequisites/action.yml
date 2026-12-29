@@ -21,8 +21,19 @@ description: Install the pinned go-task and trufflehog the cmd/loop-runtime-ops 
 runs:
   using: composite
   steps:
+    # The downloads of the tools of the step below, kept by the hash of the locks: with a
+    # hit it installs without the network, and install-tools.sh checks each against the
+    # lock as it does a download (#1883).
+    - name: Restore the tool downloads
+      id: tool-downloads-test-prerequisites
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/tool-downloads
+        key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-test-prerequisites-${{ hashFiles('**/infra/tools/*.lock') }}
     - name: go-task and trufflehog (from infra/tools/test-tools.lock, SHA-256 verified)
       shell: bash
+      env:
+        INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
       run: |
         set -euo pipefail
         dir="${RUNNER_TEMP}/test-tools"
@@ -35,3 +46,9 @@ runs:
         sudo install -m 0755 "${dir}/task" "${dir}/trufflehog" /usr/local/bin/
         task --version
         trufflehog --version
+    - name: Save the tool downloads
+      if: github.event_name != 'merge_group' && steps.tool-downloads-test-prerequisites.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/tool-downloads
+        key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-test-prerequisites-${{ hashFiles('**/infra/tools/*.lock') }}

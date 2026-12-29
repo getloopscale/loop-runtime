@@ -82,13 +82,30 @@ jobs:
       - name: Build
         run: docker build -f infra/images/heavy-job/Dockerfile -t heavy-job:ci .
 
+      # The downloads of the tools of the step below, kept by the hash of the locks: with a
+      # hit it installs without the network, and install-tools.sh checks each against the
+      # lock as it does a download (#1883).
+      - name: Restore the tool downloads
+        id: tool-downloads-trivy
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-trivy-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
       - name: trivy (from infra/tools/tools.lock, SHA-256 verified)
+        env:
+          INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
         run: |
           set -euo pipefail
           lock="${RUNNER_TEMP}/trivy.lock"
           grep -P '^trivy\t' infra/tools/tools.lock >"${lock}"
           bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
           echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+      - name: Save the tool downloads
+        if: github.event_name != 'merge_group' && steps.tool-downloads-trivy.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-trivy-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
 
       - name: CVE gate with the image's exceptions
         run: trivy image --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 --ignorefile infra/images/heavy-job/trivyignore.yaml heavy-job:ci
