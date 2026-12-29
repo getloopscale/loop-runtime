@@ -663,3 +663,48 @@ func TestEngine_CreateProjectReturnsItsTeamOrTheRefusal(t *testing.T) {
 		t.Errorf("CreateProject over the plan = %v, want the 402", err)
 	}
 }
+
+// The dials of a step run side by side: four dials the network drops cost one connect
+// timeout, not four, and each answer stays with its target.
+func TestProbeDialsAsksForEveryTargetAtOnce(t *testing.T) {
+	const wait = 300 * time.Millisecond
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(wait)
+		ms := len(r.URL.Query().Get("host"))
+		fmt.Fprintf(w, `{"connected":false,"error":"ETIMEDOUT","ms":%d}`, ms)
+	}))
+	defer app.Close()
+	targets := []DialTarget{{Host: "a", Port: 1}, {Host: "bb", Port: 2}, {Host: "ccc", Port: 3}, {Host: "dddd", Port: 4}}
+
+	started := time.Now()
+	answers, err := ProbeDials(context.Background(), app.Client(), app.URL, targets)
+	took := time.Since(started)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if took >= 2*wait {
+		t.Errorf("four dials took %s, about one dial each after the other (%s each)", took, wait)
+	}
+	for i, answer := range answers {
+		if answer.MS != len(targets[i].Host) {
+			t.Errorf("answer %d is %+v, the answer of another target", i, answer)
+		}
+	}
+}
+
+// A dial the app cannot answer fails the call, naming the target.
+func TestProbeDialsFailsWhenADialFails(t *testing.T) {
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("host") == "bad" {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		fmt.Fprint(w, `{"connected":true,"ms":1}`)
+	}))
+	defer app.Close()
+	_, err := ProbeDials(context.Background(), app.Client(), app.URL, []DialTarget{{Host: "good", Port: 1}, {Host: "bad", Port: 2}})
+	if err == nil || !strings.Contains(err.Error(), "bad:2") {
+		t.Fatalf("a failed dial gave %v, want an error that names bad:2", err)
+	}
+}

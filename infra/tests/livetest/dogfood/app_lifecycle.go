@@ -926,6 +926,31 @@ func ProbeDial(ctx context.Context, client *http.Client, appURL, host string, po
 	return answer, nil
 }
 
+// DialTarget is one host:port ProbeDials asks the probe app to open.
+type DialTarget struct {
+	Host   string
+	Port   int
+	UseTLS bool
+}
+
+// ProbeDials asks the probe app to dial every target at once and returns the answers in the
+// order of targets. A dial the network drops takes the app's whole connect timeout, 5 s, so
+// four of them one after another took 20 s of a step and side by side take 5.
+func ProbeDials(ctx context.Context, client *http.Client, appURL string, targets []DialTarget) ([]DialAnswer, error) {
+	answers := make([]DialAnswer, len(targets))
+	errs := make([]error, len(targets))
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			answers[i], errs[i] = ProbeDial(ctx, client, appURL, target.Host, target.Port, target.UseTLS)
+		}()
+	}
+	wg.Wait()
+	return answers, errors.Join(errs...)
+}
+
 // SplitHostPort reads a host:port value, such as DatabaseEntryEnv's.
 func SplitHostPort(value string) (string, int, error) {
 	host, rawPort, err := net.SplitHostPort(value)
