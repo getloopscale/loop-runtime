@@ -60,7 +60,36 @@ if clusters="$(kind get clusters)" && grep -qxF -- "$cluster" <<<"$clusters"; th
 fi
 sudo rm -rf "$audit_dir"
 mkdir -p "$audit_dir"
+# phase <name>: the seconds since the script started, so a slow step shows in the CI log.
+phase() { echo "install.sh: $1 at +${SECONDS}s"; }
 kind create cluster --name "$cluster" --config "$here/kind.yaml" --wait 120s
+phase "cluster created"
+
+# Every controller image the charts below run, pulled into the node by the digest images.lock
+# pins, all at once and while the API server restarts for its audit log: one after another,
+# inside each `helm install --wait`, the pulls held most of the 4.3 min this script took
+# (run 52490962021, Inferido from the waits on each install). The charts reference the same
+# tag@digest with IfNotPresent, so the kubelet finds them; check-images.sh below still holds
+# every container's imageID to the lock.
+prepull_pids=()
+prepull_refs=()
+while read -r repository _ digest; do
+  docker exec "$node" crictl pull "$repository@$digest" >"$work/prepull.${#prepull_pids[@]}.log" 2>&1 &
+  prepull_pids+=("$!")
+  prepull_refs+=("$repository@$digest")
+done < <(grep -vE '^[[:space:]]*(#|$)' "$images")
+prepull() {
+  local i failed=0
+  for i in "${!prepull_pids[@]}"; do
+    if ! wait "${prepull_pids[i]}"; then
+      cat "$work/prepull.$i.log" >&2
+      echo "${prepull_refs[i]} did not pull into $node" >&2
+      failed=1
+    fi
+  done
+  (( failed == 0 )) || exit 1
+  phase "images pulled"
+}
 
 # The tests read the in-flight sidecars as the operator does, at the pods' addresses, but they
 # run on the runner: route the node's pod range through the node. A route the host already has
@@ -99,6 +128,8 @@ docker exec "$node" chmod 0644 /var/log/kubernetes/audit/audit.log
 test -r "$audit_dir/audit.log" && grep -q '"auditID"' "$audit_dir/audit.log" || { echo "the runner cannot read the audit log at $audit_dir/audit.log" >&2; exit 1; }
 kubectl get --raw /readyz >/dev/null
 
+phase "audit log on"
+prepull
 cm_controller=$(pinned quay.io/jetstack/cert-manager-controller)
 cm_webhook=$(pinned quay.io/jetstack/cert-manager-webhook)
 cm_cainjector=$(pinned quay.io/jetstack/cert-manager-cainjector)
@@ -110,6 +141,7 @@ helm install cert-manager "$work/cert-manager.tgz" --namespace cert-manager --cr
   --set image.digest="${cm_controller#*@}" --set webhook.image.digest="${cm_webhook#*@}" \
   --set cainjector.image.digest="${cm_cainjector#*@}" \
   --wait --timeout 5m
+phase "cert-manager installed"
 
 # External Secrets, which writes the Secret of each ExternalSecret into the environments'
 # namespaces: a controller the barrier fences, like cert-manager. Its three containers run one
@@ -125,8 +157,10 @@ helm install external-secrets "$work/external-secrets.tgz" --namespace external-
   --set webhook.image.repository=ghcr.io/external-secrets/external-secrets --set webhook.image.tag="$eso" \
   --set certController.image.repository=ghcr.io/external-secrets/external-secrets --set certController.image.tag="$eso" \
   --wait --timeout 5m
+phase "external-secrets installed"
 
 helm install traefik-crds "$repo/infra/helm/traefik-crds" --namespace kube-system --wait --timeout 3m
+phase "traefik-crds installed"
 # The middlewares the cell's routes use, before the router: the websecure entry point puts the
 # rate limit in front of every route (values-cell.yaml), and Traefik disables a route whose
 # middleware does not exist. kind trusts no forwarded peer, so the plain file is the one
@@ -141,6 +175,7 @@ helm install traefik "$work/traefik.tgz" --namespace traefik --create-namespace 
   --set image.registry=mirror.gcr.io --set image.repository=library/traefik \
   --set image.tag="$(pinned mirror.gcr.io/library/traefik)" \
   --wait --timeout 5m
+phase "traefik installed"
 
 # The platform's wrapper chart, with the dependency its Chart.lock names. The package digest
 # is the one argo-helm's index.yaml publishes for argo-rollouts 2.38.1 (Argo Rollouts 1.7.2).
@@ -155,6 +190,7 @@ helm install argo-rollouts "$work/argo-rollouts-wrapper" --namespace argo-rollou
   --values "$repo/infra/helm/argo-rollouts/values.yaml" \
   --set argo-rollouts.controller.image.tag="$(pinned quay.io/argoproj/argo-rollouts)" \
   --wait --timeout 5m
+phase "argo-rollouts installed"
 
 # KEDA, the autoscaler of every workload of a cell, with the platform's values: the scale tests
 # run its real ScaledObject controller and the HPA it derives.
@@ -166,6 +202,7 @@ helm install keda "$work/keda.tgz" --namespace keda --create-namespace \
   --set image.metricsApiServer.tag="$(pinned ghcr.io/kedacore/keda-metrics-apiserver)" \
   --set image.webhooks.tag="$(pinned ghcr.io/kedacore/keda-admission-webhooks)" \
   --wait --timeout 5m
+phase "keda installed"
 
 # The KEDA HTTP add-on, which serves the apps that scale to zero: its CRDs from the release the
 # cell helmfile installs them with (infra/helm/keda-http-addon-crds), then the chart with the
@@ -173,6 +210,7 @@ helm install keda "$work/keda.tgz" --namespace keda --create-namespace \
 # one tag for its three images, so they are pulled by the tag the values set, which must be the
 # one images.lock pins; the imageID check below holds each to its pinned digest.
 helm install keda-http-addon-crds "$repo/infra/helm/keda-http-addon-crds" --namespace keda --wait --timeout 2m
+phase "keda-http-addon-crds installed"
 v=$(chart_version kedacore/keda-add-ons-http)
 fetch keda-add-ons-http.tgz "https://kedacore.github.io/charts/keda-add-ons-http-$v.tgz" "$(locked_sha keda-add-ons-http "$v")"
 addon_tag=$(yq -e '.images.tag' "$repo/infra/helm/keda-http-addon/values.yaml")
@@ -185,6 +223,7 @@ helm install keda-http-addon "$work/keda-add-ons-http.tgz" --namespace keda \
   --set images.tag="$addon_tag" \
   --set interceptor.pullPolicy=IfNotPresent --set operator.pullPolicy=IfNotPresent --set scaler.pullPolicy=IfNotPresent \
   --wait --timeout 5m
+phase "keda-http-addon installed"
 bash "$repo/infra/staging/keda-http-addon-crd-check.sh" "$(kubectl config current-context)"
 
 # The cell delivery RBAC, rendered by helm from the chart the cell helmfile installs: the
