@@ -333,8 +333,7 @@ func TestNothingIsRetiredBeforeTheCoreActivatesTheCandidate(t *testing.T) {
 	if got, want := stableBackend(t, f.release.Namespace), deploymentsByRoot(t, f.release.Namespace)["web-workload-r2"].Name; got != want {
 		t.Fatalf("the stable route leads to %s once revision 2 is activated, want its instance %s", got, want)
 	}
-	// Each pass takes one step of the retirement: the replaced routes root goes first, then
-	// the instance it led to.
+	// Each pass takes at most one step of the retirement of revision 1's workload root.
 	for pass := 1; ; pass++ {
 		st := f.rootRecord(t, "web-workload-r1").State
 		if st != roots.StateRetained && st != roots.StatePreparing {
