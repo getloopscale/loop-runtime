@@ -301,9 +301,16 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if err != nil {
 		return certified, err
 	}
+	// The certification may have written the status, so the retirement's own status write
+	// follows a fresh read; a release whose spec moved since the pass read it is the next
+	// pass's to retire on.
+	current, err := a.sameSpec(ctx, release)
+	if err != nil || current == nil {
+		return certified, err
+	}
 	// Once it is the confirmed one, its routes lead to its instances, and what no revision
 	// uses is retired.
-	retired, err := a.retire(ctx, release, snap, objects, placement)
+	retired, err := a.retire(ctx, current, snap, objects, placement)
 	if err != nil {
 		return retired, err
 	}
@@ -877,6 +884,19 @@ func (a *Applier) RecoverStatus(ctx context.Context, release *loopruntimev1.Envi
 		return fmt.Errorf("recover the status of release %s/%s: %w", release.Namespace, release.Name, err)
 	}
 	return nil
+}
+
+// sameSpec reads release again and returns it, or nil when the object is another one or its
+// spec moved since release was read.
+func (a *Applier) sameSpec(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (*loopruntimev1.EnvironmentRelease, error) {
+	live := &loopruntimev1.EnvironmentRelease{}
+	if err := a.Reader.Get(ctx, client.ObjectKeyFromObject(release), live); err != nil {
+		return nil, fmt.Errorf("read release %s/%s again: %w", release.Namespace, release.Name, err)
+	}
+	if live.UID != release.UID || live.Generation != release.Generation {
+		return nil, nil
+	}
+	return live, nil
 }
 
 // RecordStatus writes the apply RecordStatus builds as an attempt of the barrier, to the

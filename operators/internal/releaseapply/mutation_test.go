@@ -295,6 +295,10 @@ var mutants = []mutationtest.Mutant{
 		{File: "routeprobe.go", From: "c != nil && c.ObservedGeneration != release.Generation {\n\t\tmeta.RemoveStatusCondition", To: "c != nil && false {\n\t\tmeta.RemoveStatusCondition"}},
 		CaughtBy: []string{"TestADeadlineOfAnEarlierRevisionDoesNotCount"},
 		Cause:    "want False RouteConverging"},
+	{Name: "the retirement writes the status on the read the certification wrote over", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "retired, err := a.retire(ctx, current, snap, objects, placement)", To: "retired, err := a.retire(ctx, release, snap, objects, placement)"}},
+		CaughtBy: []string{"TestASucceededCandidateIsConfirmedAndTakesTheTraffic"},
+		Cause:    "the apply conflicts with the object as it now is"},
 	{Name: "a pass of a candidate retires the revision the core still serves", Edits: []mutationtest.Edit{
 		{File: "routeprobe.go", From: "if rec.Candidate != 0 || rec.Confirmed != release.Spec.Revision {", To: "if rec.Confirmed == 0 {"}},
 		CaughtBy: []string{"TestNothingIsRetiredBeforeTheCoreActivatesTheCandidate"},
