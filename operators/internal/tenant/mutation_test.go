@@ -14,6 +14,7 @@ const (
 	argoProvisioner = "../argocd/real_provisioner.go"
 	orphanTest      = "TestTheApplicationOfAnOperatorDeliveredEnvironmentGoesAndItsWorkloadStays"
 	orphanFailure   = "is still there"
+	gitopsPathTest  = "TestATenantNeedsTheGitOpsPathOnlyForAnEnvironmentOnIt"
 )
 
 func TestMutationsAreCaught(t *testing.T) {
@@ -27,5 +28,11 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "the removal skips the Applications of delivered environments", Edits: []mutationtest.Edit{
 			{File: gitopsSteps, From: "		if !delivered[name] {", To: "		if delivered[name] {"}},
 			CaughtBy: []string{orphanTest}, Cause: orphanFailure},
+		{Name: "a preview alone makes no GitOps path", Edits: []mutationtest.Edit{
+			{File: gitopsSteps, From: "	if len(previews) > 0 {\n\t\treturn true", To: "	if false {\n\t\treturn true"}},
+			CaughtBy: []string{gitopsPathTest}, Cause: "a preview alone: needs the GitOps path false"},
+		{Name: "an environment of the operator makes the GitOps path", Edits: []mutationtest.Edit{
+			{File: gitopsSteps, From: "		if onTheGitOpsPath(&tenant.Spec.Environments[i]) {\n\t\t\treturn true", To: "		if !onTheGitOpsPath(&tenant.Spec.Environments[i]) || true {\n\t\t\treturn true"}},
+			CaughtBy: []string{gitopsPathTest}, Cause: "only environments of the operator: needs the GitOps path true"},
 	})
 }
