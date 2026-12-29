@@ -507,6 +507,10 @@ func languageTasks(spec deploycontracts.WorkflowSpec, g languageGroup) []*forge.
 	// workspace, and beside the image build, which only reads it. Best effort: its failure is
 	// tolerated (continueOn, and bestEffortStepPrefixes for the build's outcome) and no step
 	// waits for it.
+	//
+	// A build that fails before the Dockerfile step saves no cache. The onExit it replaced
+	// saved one after every build, failed or not, but that cache held a workspace the build
+	// had not finished writing.
 	saveCache := cwtTask("save-cache"+suffix, "loop-runtime-cache-save", "save-cache", []string{dockerfileName}, map[string]string{
 		"tenant-id":  spec.TenantID,
 		"project-id": spec.ProjectID,
