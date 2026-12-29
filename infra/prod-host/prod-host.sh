@@ -250,6 +250,8 @@ WantedBy=multi-user.target" >"$UNITS/$(mount_unit "$where")"
 # the new filesystems with k3s stopped, the originals kept as *.pre-disks.
 copy_onto_disks() {
   systemctl is-active --quiet "$UNIT" && fail "$UNIT is running: stop it first (prod-host.sh stop)"
+  # A pod still running writes to the state being copied, and the copy is not consistent.
+  [[ -z "$(pod_pids)" ]] || fail "production's pods are still running: stop them first (prod-host.sh stop)"
   local new="$ROOT$DISKS/new"
   install -d -m 700 "$new"
   mount -o loop,noatime "$ROOT$DISKS/runtime.img" "$new"
@@ -298,11 +300,41 @@ disks() {
   echo "prod-host.sh: $DATA ($RUNTIME_SIZE), $STORAGE ($STORAGE_SIZE) and $POD_LOGS on production's own disks"
 }
 
-# stop_k3s: the unit, then the processes left in its cgroup (KillMode=process keeps the
-# containers' shims running when k3s stops; they are this unit's, by their cgroup).
+# The pods' processes live in kubepods.slice, outside the unit's cgroup, so stopping the unit
+# leaves them running: a database among them keeps writing to its volume. Only production's
+# kubelet uses this slice; the staging kind nodes keep theirs inside their containers' scopes.
+PODS_CGROUP="$ROOT/sys/fs/cgroup/kubepods.slice"
+POD_STOP_SECONDS=90
+if [[ -n $ROOT ]]; then
+  POD_STOP_SECONDS="${TEST_POD_STOP_SECONDS:-$POD_STOP_SECONDS}"
+fi
+
+# pod_pids: every process in production's pod cgroups, one per line.
+pod_pids() {
+  [[ -d $PODS_CGROUP ]] || return 0
+  find "$PODS_CGROUP" -name cgroup.procs -exec cat {} + 2>/dev/null | sort -u
+}
+
+# stop_k3s: the unit, then the pods: SIGTERM, which shuts PostgreSQL down cleanly, and
+# SIGKILL for what is left after POD_STOP_SECONDS. Last, the containers' shims in the unit's
+# cgroup (KillMode=process keeps them running when k3s stops).
 stop_k3s() {
   if systemctl is-active --quiet "$UNIT"; then
     systemctl stop "$UNIT"
+  fi
+  local pids i
+  mapfile -t pids < <(pod_pids)
+  # env runs kill(1), not the shell's builtin, so the tests' stub sees what is signalled.
+  if ((${#pids[@]})); then
+    env kill -TERM "${pids[@]}" 2>/dev/null || true
+    for ((i = 0; i < POD_STOP_SECONDS; i++)); do
+      [[ -z "$(pod_pids)" ]] && break
+      sleep 1
+    done
+    mapfile -t pids < <(pod_pids)
+    if ((${#pids[@]})); then
+      env kill -KILL "${pids[@]}" 2>/dev/null || true
+    fi
   fi
   if [[ -r $CGROUP ]]; then
     local pid

@@ -507,6 +507,7 @@
 1	TestProdHostInstallRunsK3sWithItsOwnStateAndLeavesDockerAlone	1.00
 1	TestProdHostSecretsNamesTheOwnerFilesThatAreMissing	1.00
 1	TestProdHostSecretsWritesEverySecretTheReleasesReadAndPrintsNoValue	1.00
+1	TestProdHostStopEndsThePodsTheUnitLeavesRunning	1.00
 1	TestProductionAndPreprodKeepTheFullCanaryPauses	0.00
 1	TestProvisionDBRolesRefusesARoleThatBypassesRowSecurity	11.45
 1	TestPublicEdgeRefusesTheCloudInternalRoutes	0.00

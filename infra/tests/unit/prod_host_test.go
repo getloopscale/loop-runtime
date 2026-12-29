@@ -443,6 +443,20 @@ func TestProdHostDisksCopyAnEarlierInstallOntoTheDisks(t *testing.T) {
 	if err := os.Remove(filepath.Join(h.stub.dir, "active")); err != nil {
 		t.Fatal(err)
 	}
+	// k3s is stopped, but a pod outlived it: its database still writes to the volume.
+	procs := h.path("sys/fs/cgroup/kubepods.slice/kubepods-burstable.slice/pod-1/cgroup.procs")
+	if err := os.MkdirAll(filepath.Dir(procs), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(procs, []byte("4242\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := h.run("disks"); err == nil || !strings.Contains(out, "pods are still running") {
+		t.Fatalf("disks copied the state while a pod was running: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(procs, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := h.run("disks"); err != nil {
 		t.Fatalf("disks: %v\n%s", err, out)
 	}
@@ -475,5 +489,30 @@ func TestProdHostDisksCopyAnEarlierInstallOntoTheDisks(t *testing.T) {
 	}
 	if _, err := os.Stat(h.path("var/lib/loopscale-prod.pre-disks")); err == nil {
 		t.Error("drop-pre-disks left the original state")
+	}
+}
+
+// Stopping the unit leaves the pods running in kubepods.slice; stop ends them, gently first,
+// so PostgreSQL shuts down cleanly before anything copies its volume.
+func TestProdHostStopEndsThePodsTheUnitLeavesRunning(t *testing.T) {
+	t.Setenv("TEST_POD_STOP_SECONDS", "1")
+	h := newProdHost(t, map[string]string{"active": ""})
+	procs := h.path("sys/fs/cgroup/kubepods.slice/kubepods-burstable.slice/pod-1/cgroup.procs")
+	if err := os.MkdirAll(filepath.Dir(procs), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(procs, []byte("4242\n4343\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := h.run("stop"); err != nil {
+		t.Fatalf("stop: %v\n%s", err, out)
+	}
+	calls := h.stub.calls()
+	term, kill := strings.Index(calls, "kill -TERM 4242 4343"), strings.Index(calls, "kill -KILL 4242 4343")
+	if term < 0 || kill < 0 || term > kill {
+		t.Errorf("stop did not end the pods with SIGTERM, then SIGKILL for what was left:\n%s", calls)
+	}
+	if !strings.Contains(calls, "systemctl stop loopscale-prod-k3s.service") {
+		t.Errorf("stop did not stop the unit:\n%s", calls)
 	}
 }
