@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -474,48 +475,25 @@ func unverifiedDSN(dsn string) string {
 	return ""
 }
 
-// Each pod that connects to platform-postgres from outside its namespace mounts the
-// authority where its DSN looks for it, in every container: the migrations run in init
-// containers and Jobs.
+// Each pod of our own charts that connects to platform-postgres from outside its namespace
+// mounts the authority where its DSN looks for it, in every container: database-bootstrap
+// runs its migrations in an init container.
 func TestProdHostPostgresClientsMountTheServerAuthority(t *testing.T) {
-	for _, release := range []string{"loop-runtime-api", "loop-console", "database-bootstrap", "ory-kratos", "ory-hydra"} {
+	outputs := environmentOutputs(prodHost)
+	for release, chart := range map[string]string{
+		"loop-runtime-api":   "charts/loop-runtime-api",
+		"loop-console":       "charts/loop-console",
+		"database-bootstrap": "infra/helm/database-bootstrap",
+	} {
 		t.Run(release, func(t *testing.T) {
-			out := helmfileRun(t, environmentOutputs(prodHost), "-f", "infra/helmfile/core.helmfile.yaml.gotmpl", "-e", prodHost,
-				"--selector", "name="+release, "template", "--skip-tests")
+			out := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", prodHost, release, chart, outputs...)
 			pods := 0
-			for _, kind := range []string{"Deployment", "StatefulSet", "Job"} {
+			for _, kind := range []string{"Deployment", "Job"} {
 				for _, workload := range renderedObjectsOfKind(t, out, kind) {
-					name, _ := dig(workload, "metadata", "name").(string)
-					if strings.Contains(name, "maester") {
-						continue // Hydra's client controller: no database
-					}
 					pods++
-					spec := dig(workload, "spec", "template", "spec")
-					volume := ""
-					volumes, _ := dig(spec, "volumes").([]any)
-					for _, v := range volumes {
-						if dig(v, "configMap", "name") == prodHostPostgresCAConfigMap {
-							volume, _ = dig(v, "name").(string)
-						}
-					}
-					if volume == "" {
-						t.Errorf("%s %s mounts no ConfigMap %s", kind, name, prodHostPostgresCAConfigMap)
-						continue
-					}
-					for _, field := range []string{"initContainers", "containers"} {
-						containers, _ := dig(spec, field).([]any)
-						for _, c := range containers {
-							mounted := false
-							mounts, _ := dig(c, "volumeMounts").([]any)
-							for _, m := range mounts {
-								if dig(m, "name") == volume && dig(m, "mountPath") == filepath.Dir(prodHostPostgresCAPath) {
-									mounted = true
-								}
-							}
-							if !mounted {
-								t.Errorf("%s %s: container %v does not mount the authority at %s", kind, name, dig(c, "name"), filepath.Dir(prodHostPostgresCAPath))
-							}
-						}
+					name, _ := dig(workload, "metadata", "name").(string)
+					for _, problem := range unmountedAuthority(dig(workload, "spec", "template", "spec")) {
+						t.Errorf("%s %s: %s", kind, name, problem)
 					}
 				}
 			}
@@ -524,6 +502,66 @@ func TestProdHostPostgresClientsMountTheServerAuthority(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Kratos and Hydra are remote charts, so their values are judged, not their render. Both
+// charts (0.61.0) put deployment.extraVolumes and deployment.extraVolumeMounts in every pod
+// that reaches the database: the server, its migration init container and Job, and
+// Kratos's courier unless statefulSet.extraVolumes replaces them.
+func TestProdHostAuthServersMountTheServerAuthority(t *testing.T) {
+	outputs := environmentOutputs(prodHost)
+	for _, release := range []string{"ory-kratos", "ory-hydra"} {
+		t.Run(release, func(t *testing.T) {
+			values := helmfileValues(t, "core.helmfile.yaml.gotmpl", prodHost, release, outputs...)
+			key := strings.TrimPrefix(release, "ory-")
+			deployment := dig(values, key, "deployment")
+			if deployment == nil {
+				deployment = dig(values, "deployment")
+			}
+			spec := map[string]any{
+				"volumes":    dig(deployment, "extraVolumes"),
+				"containers": []any{map[string]any{"name": "every container", "volumeMounts": dig(deployment, "extraVolumeMounts")}},
+			}
+			for _, problem := range unmountedAuthority(spec) {
+				t.Errorf("deployment: %s", problem)
+			}
+			if replaced, _ := dig(values, "statefulSet", "extraVolumes").([]any); len(replaced) > 0 {
+				t.Errorf("statefulSet.extraVolumes %v replaces the deployment's in Kratos's courier", replaced)
+			}
+		})
+	}
+}
+
+// unmountedAuthority says which containers of a pod spec do not mount the ConfigMap with
+// platform-postgres's authority where the DSNs look for it.
+func unmountedAuthority(spec any) []string {
+	volume := ""
+	volumes, _ := dig(spec, "volumes").([]any)
+	for _, v := range volumes {
+		if dig(v, "configMap", "name") == prodHostPostgresCAConfigMap {
+			volume, _ = dig(v, "name").(string)
+		}
+	}
+	if volume == "" {
+		return []string{"mounts no ConfigMap " + prodHostPostgresCAConfigMap}
+	}
+	var problems []string
+	for _, field := range []string{"initContainers", "containers"} {
+		containers, _ := dig(spec, field).([]any)
+		for _, c := range containers {
+			mounted := false
+			mounts, _ := dig(c, "volumeMounts").([]any)
+			for _, m := range mounts {
+				if dig(m, "name") == volume && dig(m, "mountPath") == filepath.Dir(prodHostPostgresCAPath) {
+					mounted = true
+				}
+			}
+			if !mounted {
+				problems = append(problems, fmt.Sprintf("container %v does not mount the authority at %s", dig(c, "name"), filepath.Dir(prodHostPostgresCAPath)))
+			}
+		}
+	}
+	return problems
 }
 
 // cert-manager issues platform-postgres's server certificate from an authority of its own,
