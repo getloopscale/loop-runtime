@@ -584,6 +584,22 @@ BEGIN
 END
 $$;
 
+-- Name: delivery_claim_ended_rollbacks(integer); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_claim_ended_rollbacks(p_batch integer) RETURNS TABLE(tenant_id text, environment text, status text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+    UPDATE public.rollbacks b SET counted_at = clock_timestamp()
+    WHERE b.id IN (
+        SELECT r.id FROM public.rollbacks r
+        WHERE r.operation_id IS NOT NULL AND r.counted_at IS NULL AND r.status <> 'IN_PROGRESS'
+        ORDER BY r.finished_at, r.id
+        LIMIT p_batch
+        FOR UPDATE SKIP LOCKED)
+    RETURNING b.tenant_id, b.environment, b.status;
+$$;
+
 -- Name: delivery_commands_guard(); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.delivery_commands_guard() RETURNS trigger
@@ -975,6 +991,47 @@ BEGIN
     ELSE
         PERFORM public.delivery_step_release(rel.id, rel.tenant_id, 'PENDING', 'CANCELLED');
     END IF;
+END
+$$;
+
+-- Name: delivery_end_rollback(text, uuid, uuid, text, text, text, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_end_rollback(p_tenant_id text, p_environment_uid uuid, p_operation_id uuid, p_release_id text, p_transition text, p_reason_code text, p_reason text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    env        public.delivery_environments;
+    rel_status TEXT;
+    failure    TEXT;
+BEGIN
+    -- The releases this end may change, the target and the environment's ACTIVE one, are
+    -- locked in id order before any is read, as delivery_end_release locks a deploy's.
+    SELECT * INTO env FROM public.delivery_environments e WHERE e.environment_uid = p_environment_uid;
+    PERFORM 1 FROM public.releases r
+    WHERE r.tenant_id = p_tenant_id AND r.project_id = env.project_id AND r.environment = env.environment
+      AND (r.id = p_release_id OR r.status = 'ACTIVE')
+    ORDER BY r.id
+    FOR UPDATE;
+    rel_status := public.delivery_release_of(p_tenant_id, p_environment_uid, p_operation_id, p_release_id);
+    IF p_transition = 'succeeded' AND rel_status = 'SUPERSEDED' THEN
+        UPDATE public.releases r SET status = 'SUPERSEDED'
+        WHERE r.tenant_id = p_tenant_id AND r.project_id = env.project_id
+          AND r.environment = env.environment AND r.status = 'ACTIVE' AND r.id <> p_release_id;
+        PERFORM public.delivery_step_release(p_release_id, p_tenant_id, 'SUPERSEDED', 'ACTIVE');
+        rel_status := 'ACTIVE';
+    END IF;
+    IF p_transition = 'succeeded' AND rel_status = 'ACTIVE' THEN
+        failure := '';
+    ELSIF p_transition = 'succeeded' THEN
+        failure := format('the target release %s is %s and was not made active', p_release_id, rel_status);
+    ELSE
+        failure := COALESCE(NULLIF(p_reason, ''), NULLIF(p_reason_code, ''), 'the rollback ended ' || p_transition);
+    END IF;
+    UPDATE public.rollbacks b
+    SET status = CASE WHEN failure = '' THEN 'SUCCEEDED' ELSE 'FAILED' END,
+        failure_reason = failure, finished_at = clock_timestamp()
+    WHERE b.tenant_id = p_tenant_id AND b.operation_id = p_operation_id AND b.status = 'IN_PROGRESS';
 END
 $$;
 
@@ -1625,9 +1682,12 @@ BEGIN
         || CASE WHEN is_cfg THEN jsonb_build_object('configuration', op.configuration) ELSE '{}'::jsonb END,
         'loop-runtime-api')
     RETURNING id INTO ev;
-    IF op.operation_kind = 'deploy' THEN
+    IF op.operation_kind IN ('deploy', 'promote') THEN
         PERFORM public.delivery_end_release(p_tenant_id, p_environment_uid, p_operation_id, op.release_id,
             p_transition);
+    ELSIF op.operation_kind = 'rollback' THEN
+        PERFORM public.delivery_end_rollback(p_tenant_id, p_environment_uid, p_operation_id, op.release_id,
+            p_transition, p_reason_code, p_reason);
     END IF;
     PERFORM set_config('app.tenant_id', COALESCE(prev, ''), true);
     UPDATE public.delivery_operations o
@@ -6128,7 +6188,7 @@ CREATE UNIQUE INDEX delivery_operations_configuration_order ON public.delivery_o
 
 -- Name: delivery_operations_deploy_release; Type: INDEX; Schema: public; Owner: -
 
-CREATE INDEX delivery_operations_deploy_release ON public.delivery_operations USING btree (tenant_id, release_id) WHERE (operation_kind = 'deploy'::text);
+CREATE INDEX delivery_operations_deploy_release ON public.delivery_operations USING btree (tenant_id, release_id) WHERE (operation_kind = ANY (ARRAY['deploy'::text, 'promote'::text]));
 
 -- Name: delivery_operations_members; Type: INDEX; Schema: public; Owner: -
 
@@ -6569,6 +6629,14 @@ CREATE INDEX idx_workspace_webhook_deliveries_webhook ON public.workspace_webhoo
 -- Name: idx_workspace_webhooks_owner; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_workspace_webhooks_owner ON public.workspace_webhooks USING btree (tenant_id, subject) WHERE (revoked_at IS NULL);
+
+-- Name: rollbacks_operation_id; Type: INDEX; Schema: public; Owner: -
+
+CREATE UNIQUE INDEX rollbacks_operation_id ON public.rollbacks USING btree (operation_id) WHERE (operation_id IS NOT NULL);
+
+-- Name: rollbacks_to_count; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX rollbacks_to_count ON public.rollbacks USING btree (finished_at, id) WHERE ((operation_id IS NOT NULL) AND (counted_at IS NULL) AND (status <> 'IN_PROGRESS'::text));
 
 -- Name: storage_objects_tenant_prefix; Type: INDEX; Schema: public; Owner: -
 
@@ -7729,6 +7797,14 @@ ALTER TABLE public.rollbacks ENABLE ROW LEVEL SECURITY;
 -- Name: rollbacks rollbacks_tenant_isolation; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY rollbacks_tenant_isolation ON public.rollbacks USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: rollbacks rollbacks_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY rollbacks_worker_cross_tenant ON public.rollbacks FOR SELECT TO loop_runtime_worker USING (true);
+
+-- Name: rollbacks rollbacks_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY rollbacks_worker_functions ON public.rollbacks TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
 
 -- Name: scale_sync_queue; Type: ROW SECURITY; Schema: public; Owner: -
 
