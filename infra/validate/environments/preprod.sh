@@ -64,6 +64,9 @@ JOURNEY_DURATIONS=""
 # Every round runs every journey: a pre-production install is validated whole, once.
 JOURNEY_IMPACT=""
 FULL_EVERY_SECONDS=""
+# The runner runs no part of the platform, so the screen pass runs on its own Docker.
+SCREENS_DOCKER_ZONE=""
+SCREENS_DOCKER_HOSTS_FILE=""
 # The machine runs no part of the platform, so the screen pass does not wait for it.
 SCREENS_MAX_MEMORY_PRESSURE=""
 SCREENS_MAX_IO_PRESSURE=""

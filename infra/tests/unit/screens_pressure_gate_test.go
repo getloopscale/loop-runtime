@@ -238,7 +238,9 @@ func pressureGateRun(t *testing.T, pressureDir string, extraEnv ...string) (vali
 	}
 	env := []string{"DEPLOY_GITHUB_API=" + h.server.URL, "DEPLOY_STATUS_TOKEN_FILE=" + token, "VALIDATE_TOKEN_CMD=seed_token",
 		"VALIDATE_CHECKOUT=" + seedCheckout(t), "LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE=" + password,
-		"VALIDATE_SCREENS_CMD=run_screens", "DOCKER_DOUBLE=" + double, "SLEEP_DOUBLE=yes", "VALIDATE_PRESSURE_DIR=" + pressureDir}
+		"VALIDATE_SCREENS_CMD=run_screens", "DOCKER_DOUBLE=" + double, "SLEEP_DOUBLE=yes", "VALIDATE_PRESSURE_DIR=" + pressureDir,
+		// The gate reads this host whichever Docker runs the pass; this Docker is the simpler double.
+		"VALIDATE_SCREENS_DOCKER_ZONE="}
 	run := runValidate(t, "infra/staging/validate.sh", []string{validatedSHA}, append(env, extraEnv...)...)
 	return run, h
 }

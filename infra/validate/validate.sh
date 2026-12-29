@@ -1076,17 +1076,61 @@ run_screens() {
   kube_env
   bash "$CHECKOUT/infra/staging/grant-early-access.sh" core validate "delivered+screens-$run@resend.dev" >/dev/null ||
     { echo "the screen pass's registration address was not granted early access" >&2; return 1; }
-  docker run --rm --init --ipc=host --network host \
-    --user "$(id -u):$(id -g)" -e HOME=/work \
-    -e SCREENS_RUN="$run" \
-    -v "$dir:/screens:ro" -v "$work:/work" -v "$LOOP_RUNTIME_DOGFOOD_SESSION_PATH:/session:ro" \
-    -v "$CHECKOUT/infra/tests/livetest/dogfood/fixtures/env-probe:/probe:ro" -e SCREENS_PROBE_DIR=/probe \
-    -e SCREENS_SESSION_FILE=/session -e SCREENS_BASE_URL="$LOOP_RUNTIME_DOGFOOD_APP_URL" \
-    -e SCREENS_AUTH_URL="$LOOP_RUNTIME_DOGFOOD_AUTH_URL" -e SCREENS_MCP_URL="$LOOP_RUNTIME_DOGFOOD_MCP_URL" \
-    -e SCREENS_IDENTITY_EMAIL="$LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL" -e SCREENS_MEMBER_EMAIL="$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL" \
-    -e SCREENS_REPORT_FILE=/work/report.json -w /work \
-    mcr.microsoft.com/playwright:v1.66.1-noble \
-    bash -c 'cp /screens/package.json /screens/package-lock.json /screens/pillars.json /screens/*.mjs . && npm ci --no-audit --no-fund && npx playwright test'
+  local image=mcr.microsoft.com/playwright:v1.66.1-noble
+  local pass='cp /screens/package.json /screens/package-lock.json /screens/pillars.json /screens/*.mjs . && npm ci --no-audit --no-fund && npx playwright test'
+  local env=(-e HOME=/work -e SCREENS_RUN="$run"
+    -e SCREENS_PROBE_DIR=/probe -e SCREENS_SESSION_FILE=/session -e SCREENS_BASE_URL="$LOOP_RUNTIME_DOGFOOD_APP_URL"
+    -e SCREENS_AUTH_URL="$LOOP_RUNTIME_DOGFOOD_AUTH_URL" -e SCREENS_MCP_URL="$LOOP_RUNTIME_DOGFOOD_MCP_URL"
+    -e SCREENS_IDENTITY_EMAIL="$LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL" -e SCREENS_MEMBER_EMAIL="$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL"
+    -e SCREENS_REPORT_FILE=/work/report.json)
+  if [[ -z "${SCREENS_DOCKER_ZONE:-}" ]]; then
+    docker run --rm --init --ipc=host --network host --user "$(id -u):$(id -g)" \
+      -v "$dir:/screens:ro" -v "$work:/work" -v "$LOOP_RUNTIME_DOGFOOD_SESSION_PATH:/session:ro" \
+      -v "$CHECKOUT/infra/tests/livetest/dogfood/fixtures/env-probe:/probe:ro" \
+      "${env[@]}" -w /work "$image" bash -c "$pass"
+    return
+  fi
+  run_screens_on_zone_host "$run" "$image" "$pass" "${env[@]}"
+}
+
+# run_screens_on_zone_host <run> <image> <pass> <docker -e flags>...: the screen pass in a
+# container on the Docker of the zone host of SCREENS_DOCKER_ZONE, read from
+# SCREENS_DOCKER_HOSTS_FILE, so the browser takes no CPU from the host that runs the
+# platform. A daemon on another host cannot bind this host's files, so the pass's files, the
+# session and the probe app are copied into the container before it starts, and its report
+# is copied back; the container is removed on every exit, so the session, a credential, never
+# stays on the zone host. A zone host that cannot be reached fails the pass: it never runs on
+# this host instead. The pressure gate above still reads this host, where the API and Kratos
+# answer the pass, and where every 5xx it met came with memory and IO stalls (#1113).
+run_screens_on_zone_host() {
+  local run=$1 image=$2 pass=$3 docker_host code=0
+  shift 3
+  docker_host=$(jq -er --arg zone "$SCREENS_DOCKER_ZONE" '.zones[$zone].docker_host // empty' "$SCREENS_DOCKER_HOSTS_FILE") ||
+    { echo "no Docker host is recorded for zone $SCREENS_DOCKER_ZONE in $SCREENS_DOCKER_HOSTS_FILE; the screen pass did not run" >&2; return 1; }
+  export DOCKER_HOST=$docker_host
+  SCREENS_CONTAINER="screens-$run"
+  # shellcheck disable=SC2317 # run by the traps
+  remove_screens_container() {
+    [[ -n "${SCREENS_CONTAINER:-}" ]] || return 0
+    docker rm -f "$SCREENS_CONTAINER" >/dev/null ||
+      echo "error: the screen pass's container $SCREENS_CONTAINER could not be removed from $DOCKER_HOST" >&2
+    SCREENS_CONTAINER=""
+  }
+  trap remove_screens_container EXIT
+  trap 'exit 143' TERM INT
+  docker create --name "$SCREENS_CONTAINER" --init --ipc=host --network host "$@" -w /work "$image" bash -c "$pass" >/dev/null ||
+    { echo "the screen pass's container could not be created on $DOCKER_HOST (zone $SCREENS_DOCKER_ZONE)" >&2; return 1; }
+  docker cp -q "$CHECKOUT/infra/staging/screens/." "$SCREENS_CONTAINER:/screens" &&
+    docker cp -q "$CHECKOUT/infra/tests/livetest/dogfood/fixtures/env-probe/." "$SCREENS_CONTAINER:/probe" &&
+    docker cp -q "$LOOP_RUNTIME_DOGFOOD_SESSION_PATH" "$SCREENS_CONTAINER:/session" ||
+    { echo "the screen pass's files could not be copied into its container on $DOCKER_HOST" >&2; return 1; }
+  docker start -a "$SCREENS_CONTAINER" || code=$?
+  if ! docker cp -q "$SCREENS_CONTAINER:/work/report.json" "$STATE_DIR/screens/report.json"; then
+    echo "the screen pass left no report.json in its container on $DOCKER_HOST" >&2
+    (( code != 0 )) || code=1
+  fi
+  remove_screens_container
+  return "$code"
 }
 
 status pending "validating $short${scope_note:+: $scope_note}"

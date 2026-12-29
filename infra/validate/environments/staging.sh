@@ -36,6 +36,11 @@ JOURNEY_DURATIONS=staging-journey-durations.json
 # time, so it runs every three hours until the builds are faster.
 JOURNEY_IMPACT=journey-impact.json
 FULL_EVERY_SECONDS=10800
+# The screen pass runs on the Docker of the zone host of SCREENS_DOCKER_ZONE, as
+# SCREENS_DOCKER_HOSTS_FILE records it (infra/staging/zone-host), so its browser takes no CPU
+# from this host, which runs the platform. Empty runs it on this host's Docker.
+SCREENS_DOCKER_ZONE="${VALIDATE_SCREENS_DOCKER_ZONE-us-east-1c}"
+SCREENS_DOCKER_HOSTS_FILE="${VALIDATE_SCREENS_DOCKER_HOSTS_FILE:-/etc/loop-runtime-staging/zone-docker-hosts.json}"
 # The host also runs the whole platform. Every 5xx the screen pass met came with memory and
 # IO stalls, never with the load alone. On 2026-12-23, 6 runs passed at loads up to 12.9 and
 # 539c0e65b was refused at 14.5, all with IO pressure at or below 2.22% over five minutes, while
