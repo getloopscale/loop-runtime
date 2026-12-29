@@ -37,6 +37,10 @@ case "$*" in
   *"get job loop-runtime-clone-runner-check"*)
     image=$(yq -r '.spec.template.spec.containers[0].image' "$FAKE_DIR/applied")
     echo "${FAKE_SEEN_UID:-uid-1} ${FAKE_SEEN_IMAGE:-$image} $FAKE_JOB"; exit 0 ;;
+  # kubectl reads the DeleteOptions from stdin. A stand-in that exits without reading them
+  # breaks the pipe the check writes them into, and under load its pipefail failed the delete.
+  *"delete --raw "*)
+    cat >"$FAKE_DIR/deleted"; exit 0 ;;
 esac
 exit 0
 `
@@ -47,6 +51,7 @@ type runnerCheck struct {
 	calls   string
 	applied string
 	names   string
+	deleted string
 }
 
 func runRunnerCheck(t *testing.T, stateValues string, env ...string) runnerCheck {
@@ -83,7 +88,7 @@ func runRunnerCheck(t *testing.T, stateValues string, env ...string) runnerCheck
 		b, _ := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // inside the test's directory
 		return string(b)
 	}
-	return runnerCheck{out: string(out), err: err, calls: read("calls"), applied: read("applied"), names: read("names")}
+	return runnerCheck{out: string(out), err: err, calls: read("calls"), applied: read("applied"), names: read("names"), deleted: read("deleted")}
 }
 
 func TestTheRunnerIsCheckedBeforeThePlatformMoves(t *testing.T) {
@@ -134,6 +139,19 @@ func TestTheRunnerIsCheckedBeforeThePlatformMoves(t *testing.T) {
 		}
 		if !strings.Contains(r.calls, "delete --raw /apis/batch/v1/namespaces/argo/jobs/"+strings.TrimSpace(r.names)) {
 			t.Fatalf("the check did not delete its Job through the API with a UID precondition:\n%s", r.calls)
+		}
+		if !strings.Contains(r.deleted, `"preconditions":{"uid":"uid-1"}`) {
+			t.Fatalf("the delete does not hold the UID of the Job the check created: %q", r.deleted)
+		}
+	})
+	// A body larger than a pipe's buffer (64 KiB on Linux) is still being written when a reader
+	// that does not read it exits, so the write always breaks the pipe: what a loaded host did
+	// now and then to the short body (#1941).
+	t.Run("deletes its Job whatever the size of the delete body", func(t *testing.T) {
+		uid := strings.Repeat("u", 70*1024)
+		r := runRunnerCheck(t, pinned, "FAKE_NAMESPACE=present", "FAKE_JOB=Complete", "FAKE_UID="+uid, "FAKE_SEEN_UID="+uid)
+		if r.err != nil {
+			t.Fatalf("check: %v\n%s", r.err, r.out)
 		}
 	})
 	t.Run("fails when the Job it reads is not the one it created", func(t *testing.T) {
