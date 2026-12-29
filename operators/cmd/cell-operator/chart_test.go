@@ -539,20 +539,25 @@ func TestChartKeepsTheBarrierAvailable(t *testing.T) {
 		t.Errorf("the budget's selector %v does not select the barrier's pods %v (%v)", pdb.Spec.Selector, pods, err)
 	}
 
-	perNode := false
+	// Each pod on a node and in a zone of its own, counted among the pods of its revision: a
+	// spread that also counts the ReplicaSet a rollout replaces lets the new pods end two on
+	// one node (#1889, operators/internal/kindspread).
+	spread := map[string]bool{}
 	for _, c := range dep.Spec.Template.Spec.TopologySpreadConstraints {
 		sel, err := metav1.LabelSelectorAsSelector(c.LabelSelector)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c.TopologyKey == corev1.LabelHostname && c.WhenUnsatisfiable == corev1.DoNotSchedule && c.MaxSkew == 1 &&
-			!sel.Empty() && sel.Matches(pods) {
-			perNode = true
+		if c.WhenUnsatisfiable == corev1.DoNotSchedule && c.MaxSkew == 1 && !sel.Empty() && sel.Matches(pods) &&
+			slices.Equal(c.MatchLabelKeys, []string{appsv1.DefaultDeploymentUniqueLabelKey}) {
+			spread[c.TopologyKey] = true
 		}
 	}
-	if !perNode {
-		t.Errorf("no spread constraint keeps the barrier's pods on separate nodes (hostname, DoNotSchedule, maxSkew 1, its own pods): %+v",
-			dep.Spec.Template.Spec.TopologySpreadConstraints)
+	for _, key := range []string{corev1.LabelHostname, corev1.LabelTopologyZone} {
+		if !spread[key] {
+			t.Errorf("no spread constraint keeps the barrier's pods of one revision apart by %s (DoNotSchedule, maxSkew 1, its own pods, matchLabelKeys pod-template-hash): %+v",
+				key, dep.Spec.Template.Spec.TopologySpreadConstraints)
+		}
 	}
 
 	if got := dep.Spec.Template.Spec.PriorityClassName; got != "system-cluster-critical" {

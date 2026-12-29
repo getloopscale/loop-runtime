@@ -66,7 +66,7 @@ func TestCIRunsTheOperatorKindTestsWhenAPullRequestChangesWhatTheyCover(t *testi
 	if err := yaml.Unmarshal([]byte(filters), &parsed); err != nil {
 		t.Fatalf("the changes filters are not YAML: %v", err)
 	}
-	for _, path := range []string{"operators/**", "infra/tests/kind/operator-apply/**", ".github/workflows/operator-apply-kind.yml",
+	for _, path := range []string{"operators/**", "infra/tests/kind/operator-apply/**", "infra/tests/kind/spread/**", ".github/workflows/operator-apply-kind.yml",
 		"infra/helm/cert-manager/**", "infra/helm/traefik/**", "infra/helm/traefik-crds/**", "infra/helm/argo-rollouts/**",
 		"infra/helmfile/cell.helmfile.yaml.gotmpl", "infra/helmfile/environments/preprod.charts.lock",
 		"taskfiles/staging.yml", "infra/tools/tools.lock", "infra/tools/install-tools.sh", ".github/actions/setup-go-cached/**"} {
