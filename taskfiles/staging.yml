@@ -577,7 +577,9 @@ tasks:
         # when a cluster, the scripts, the seeds or the Gitea and Argo CD releases changed.
         # Their ServiceAccount tokens do not expire on staging, where scoped-kubeconfig.sh
         # finds no OpenBao address. With BAO_ADDR set it mints tokens of an hour, and the
-        # last probe prints the time so that the step runs on every deploy.
+        # last probe prints the time so that the step runs on every deploy. The helm probe
+        # names its context by HELM_KUBECONTEXT: a `--kube-context` here would be counted as a
+        # helmfile invocation by loop-runtime-ops' helmfile context parity check.
         OPERATOR_CELLS="$(yq -r '.cells[] | select(.delivery == "Operator") | .id' infra/helmfile/environments/staging.yaml | tr '\n' ' ')" \
           bash infra/staging/on-change.sh post-core \
           --file infra/helmfile/scripts/bootstrap-aws-clusters.sh --file infra/helmfile/scripts/lib/scoped-kubeconfig.sh \
@@ -586,7 +588,7 @@ tasks:
           --env OPERATOR_CELLS --env CELL_CONTEXTS --env LOOP_RUNTIME_INGRESS_DOMAIN --env ARGOCD_SECRET_FROM_STORE \
           --context core --context build --context cell-0 --context cell-1 \
           --probe 'bash infra/helmfile/scripts/bootstrap-aws-clusters.sh ops-fingerprint' \
-          --probe "helm --kube-context core list --all-namespaces --filter '^(gitea|argocd)\$' -o json | jq -c '[.[] | {name, namespace, revision}]'" \
+          --probe "HELM_KUBECONTEXT=core helm list --all-namespaces --filter '^(gitea|argocd)\$' -o json | jq -c '[.[] | {name, namespace, revision}]'" \
           --probe '[ -z "${BAO_ADDR:-}" ] || date +%s%N' \
           -- bash infra/helmfile/scripts/bootstrap-aws-clusters.sh post-core
       - task: platform:verify

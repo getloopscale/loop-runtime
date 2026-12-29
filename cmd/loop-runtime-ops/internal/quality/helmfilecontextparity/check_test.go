@@ -380,3 +380,28 @@ func TestCheck_ConsecutiveInvocationsDoNotShareOperands(t *testing.T) {
 		t.Errorf("each invocation must be paired with ITS OWN helmfile; compared=%d", out.ComparedCount)
 	}
 }
+
+// A path that runs through infra/helmfile/ is not a helmfile command. Measured false positive:
+// taskfiles/staging.yml hands infra/staging/on-change.sh `--file infra/helmfile/scripts/...` as
+// an input and a probe that runs `helm --kube-context core list`, and the scan read the script
+// as a helmfile that declares no context.
+func TestCheck_AHelmfileDirectoryInAPathIsNotAnInvocation(t *testing.T) {
+	cfg := tree(t,
+		"      - helmfile -f infra/helmfile/a.gotmpl --kube-context k3d-loop-runtime-core sync\n"+
+			"      - |\n        bash infra/staging/on-change.sh post-core \\\n"+
+			"          --file infra/helmfile/scripts/bootstrap.sh \\\n"+
+			"          --probe \"helm --kube-context core list -o json\" \\\n"+
+			"          -- bash infra/helmfile/scripts/bootstrap.sh post-core\n",
+		map[string]string{
+			"infra/helmfile/a.gotmpl":              declaresCore,
+			"infra/helmfile/scripts/bootstrap.sh": "#!/bin/bash\n",
+		},
+	)
+	out, err := violationOf(Check(cfg))
+	if err != nil {
+		t.Fatalf("a script under infra/helmfile/ named as an input is not an invocation; got %v out=%+v", err, out)
+	}
+	if out.ComparedCount != 1 {
+		t.Errorf("the one helmfile invocation must be compared, and only it; got %d", out.ComparedCount)
+	}
+}

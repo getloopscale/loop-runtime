@@ -121,8 +121,11 @@ func (o Outcome) Verdict() verdict.Verdict {
 	return verdict.Pass
 }
 
-// helmfileTokenRe finds the start of an invocation.
-var helmfileTokenRe = regexp.MustCompile(`\bhelmfile\b`)
+// helmfileTokenRe finds the start of an invocation: helmfile as a word of the command line,
+// not a directory of a path. `\bhelmfile\b` also matched infra/helmfile/scripts/x.sh, so a
+// script under infra/helmfile/ handed to another command, near a `--kube-context` of a helm
+// call, read as a helmfile that declares no context.
+var helmfileTokenRe = regexp.MustCompile(`(?:^|[\s;&|(])helmfile(?:\s|$)`)
 
 // fileFlagRe and contextFlagRe read the two operands out of the window.
 var fileFlagRe = regexp.MustCompile(`(?:^|\s)(?:-f|--file)[\s=]+"?([^\s"\\]+)"?`)
