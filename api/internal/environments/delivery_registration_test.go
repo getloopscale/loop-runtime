@@ -21,6 +21,7 @@ type fakeEntries struct {
 	plain     []string
 	delivered map[string]apiv1.EnvironmentDelivery
 	hosts     []string
+	secrets   []string
 	hostsErr  error
 }
 
@@ -41,8 +42,9 @@ func (f *fakeEntries) HasProjectEnvironment(context.Context, string, string, str
 	return f.existing, nil
 }
 
-func (f *fakeEntries) AuthorizeDeliveryHosts(_ context.Context, _, project, envName string, hosts []string) (bool, error) {
+func (f *fakeEntries) AuthorizeDeliveryRoutes(_ context.Context, _, project, envName string, hosts, secrets []string) (bool, error) {
 	f.hosts = append(f.hosts, hosts...)
+	f.secrets = append(f.secrets, secrets...)
 	return true, f.hostsErr
 }
 
@@ -171,29 +173,36 @@ func TestAnOperatorCellEnvironmentIsRefusedWithoutWhatItNeeds(t *testing.T) {
 	}
 }
 
-// A worker has no route, so it adds no host.
-func TestTheAppsHostsAreTheOnesTheRendererGivesThem(t *testing.T) {
+// A routed app adds its host and the Secret its certificate is written to, both as the
+// renderer names them; the cell refuses a route that names a Secret the registration does
+// not list (#1884). A worker has no route, so it adds neither, and a run renders nothing.
+func TestTheAppsRoutesAreTheOnesTheRendererGivesThem(t *testing.T) {
 	entries := &fakeEntries{}
 	d := &DeliveryRegistration{Entries: entries, BaseDomain: "apps.example"}
-	apps := []ports.DeployedApp{{Name: "web"}, {Name: "api", Type: manifests.ServiceTypeServer}, {Name: "jobs", Type: manifests.ServiceTypeWorker}}
-	if err := d.AuthorizeAppHosts(context.Background(), "tn-a", "shop", "production", apps); err != nil {
+	apps := []ports.DeployedApp{{Name: "web"}, {Name: "api", Type: manifests.ServiceTypeServer},
+		{Name: "jobs", Type: manifests.ServiceTypeWorker}, {Name: "nightly", Type: manifests.ServiceTypeRun}}
+	if err := d.AuthorizeAppRoutes(context.Background(), "tn-a", "shop", "production", apps); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
-		naming.AppHostname("tn-a", "shop", "web", "production", "apps.example"),
 		naming.AppHostname("tn-a", "shop", "api", "production", "apps.example"),
+		naming.AppHostname("tn-a", "shop", "web", "production", "apps.example"),
 	}
+	slices.Sort(want)
 	if !slices.Equal(entries.hosts, want) {
 		t.Errorf("authorized hosts = %v, want %v", entries.hosts, want)
+	}
+	if want := []string{"tls-shop-api", "tls-shop-web"}; !slices.Equal(entries.secrets, want) {
+		t.Errorf("authorized secrets = %v, want %v", entries.secrets, want)
 	}
 }
 
 func TestTheAppsHostsAreRefusedWithoutABaseDomainOrAWrite(t *testing.T) {
-	if err := (&DeliveryRegistration{Entries: &fakeEntries{}}).AuthorizeAppHosts(context.Background(), "tn-a", "shop", "production", []ports.DeployedApp{{Name: "web"}}); err == nil {
+	if err := (&DeliveryRegistration{Entries: &fakeEntries{}}).AuthorizeAppRoutes(context.Background(), "tn-a", "shop", "production", []ports.DeployedApp{{Name: "web"}}); err == nil {
 		t.Error("hosts were authorized with no base domain")
 	}
 	failing := &fakeEntries{hostsErr: errors.New("conflict budget spent")}
-	if err := (&DeliveryRegistration{Entries: failing, BaseDomain: "apps.example"}).AuthorizeAppHosts(context.Background(), "tn-a", "shop", "production", []ports.DeployedApp{{Name: "web"}}); err == nil {
+	if err := (&DeliveryRegistration{Entries: failing, BaseDomain: "apps.example"}).AuthorizeAppRoutes(context.Background(), "tn-a", "shop", "production", []ports.DeployedApp{{Name: "web"}}); err == nil {
 		t.Error("a failed write of the hosts was reported as success")
 	}
 }

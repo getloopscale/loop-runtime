@@ -261,7 +261,7 @@ func main() {
 	// orchestrator, i.e. with a database.
 	var projectEnvEnsurer promotehttp.EnvironmentEnsurer
 	if buildHandler != nil && envCreator != nil {
-		buildHandler = buildHandler.WithDeliveryHosts(envCreator)
+		buildHandler = buildHandler.WithDeliveryRoutes(envCreator)
 	}
 	if buildHandler != nil && envEnsurer != nil {
 		buildHandler = buildHandler.WithEnvironmentEnsurer(envEnsurer)

@@ -41,7 +41,7 @@ type EnvironmentEntryWriter interface {
 	AddEnvironment(ctx context.Context, tenantID, project, envName string) error
 	AddDeliveredEnvironment(ctx context.Context, tenantID, project, envName string, delivery apiv1.EnvironmentDelivery) error
 	HasProjectEnvironment(ctx context.Context, tenantID, project, envName string) (bool, error)
-	AuthorizeDeliveryHosts(ctx context.Context, tenantID, project, envName string, hosts []string) (bool, error)
+	AuthorizeDeliveryRoutes(ctx context.Context, tenantID, project, envName string, hosts, secrets []string) (bool, error)
 }
 
 // DeliveryRegistration creates environments. In a cell that delivers through GitOps it adds
@@ -130,26 +130,30 @@ func (d *DeliveryRegistration) CreateEnvironment(ctx context.Context, tenantID, 
 	return ports.CreatedEnvironment{UID: registered.UID, CellID: registered.CellID}, nil
 }
 
-// AuthorizeAppHosts adds the hostname the renderer routes each app at to the delivery record
-// of the environment, before a release of those apps is built: a cell that delivers by
-// operator admits routes and certificates only for the hosts of the environment's
-// registration. A worker has no route and adds none. An environment without a delivery
-// record is left as it is.
-func (d *DeliveryRegistration) AuthorizeAppHosts(ctx context.Context, tenantID, project, envName string, apps []ports.DeployedApp) error {
+// AuthorizeAppRoutes adds what the apps' routes name to the delivery record of the
+// environment, before a release of those apps is built: the host the renderer routes each
+// app at and the Secret its certificate is written to (manifests.AuthorizationOf). A cell
+// that delivers by operator admits routes and certificates only for the hosts and Secrets of
+// the environment's registration, and the names come from the environment's own project and
+// apps. A worker has no route and adds none. An environment without a delivery record is left
+// as it is.
+func (d *DeliveryRegistration) AuthorizeAppRoutes(ctx context.Context, tenantID, project, envName string, apps []ports.DeployedApp) error {
 	if d.BaseDomain == "" {
 		return fmt.Errorf("environment %s/%s: no base domain to name the apps' hosts under", project, envName)
 	}
-	hosts := make([]string, 0, len(apps))
+	input := manifests.RenderInput{TenantID: tenantID, ProjectID: project, Environment: envName, BaseDomain: d.BaseDomain}
 	for _, app := range apps {
-		if host, routed := manifests.AppHost(tenantID, project, app.Name, app.Type, envName, d.BaseDomain); routed {
-			hosts = append(hosts, host)
-		}
+		input.Apps = append(input.Apps, manifests.AppManifestInput{Name: app.Name, Type: app.Type})
 	}
-	if len(hosts) == 0 {
+	auth, err := manifests.AuthorizationOf(input)
+	if err != nil {
+		return fmt.Errorf("environment %s/%s: %w", project, envName, err)
+	}
+	if len(auth.Hosts) == 0 && len(auth.Secrets) == 0 {
 		return nil
 	}
-	if _, err := d.Entries.AuthorizeDeliveryHosts(ctx, tenantID, project, envName, hosts); err != nil {
-		return fmt.Errorf("environment %s/%s: authorize the apps' hosts: %w", project, envName, err)
+	if _, err := d.Entries.AuthorizeDeliveryRoutes(ctx, tenantID, project, envName, auth.Hosts, auth.Secrets); err != nil {
+		return fmt.Errorf("environment %s/%s: authorize the apps' routes: %w", project, envName, err)
 	}
 	return nil
 }

@@ -98,6 +98,14 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: deliveryRBACTemplate, From: `resources: ["ownershiproots/finalizers"]`, To: `resources: ["ownershiproots/status"]`}},
 			CaughtBy: []string{"TestOwnershipRootsAreTheCellOperatorsAlone"},
 			Cause:    "may update the finalizers of a root"},
+		{Name: "a Certificate may write any Secret", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: "(variables.resource != 'certificates' || object.spec.secretName in variables.secrets)", To: "(variables.resource != 'certificates' || true)"}},
+			CaughtBy: []string{"TestRenderedReleasesAreAdmittedAfterPreparation"},
+			Cause:    "operator writes a copy of the Certificate naming the namespace's registry token"},
+		{Name: "a route may serve any Secret", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: "          object.spec.tls.secretName in variables.secrets)", To: "          true)"}},
+			CaughtBy: []string{"TestRenderedReleasesAreAdmittedAfterPreparation"},
+			Cause:    "operator writes a copy of the IngressRoute naming another app's certificate"},
 		{Name: "an ExternalName Service is admitted under any name", Edits: []mutationtest.Edit{
 			{File: releasePolicyTemplate, From: "(object.metadata.name in ['interceptor', 'paused']) == (has(object.spec.type) && object.spec.type == 'ExternalName') &&", To: "(!(object.metadata.name in ['interceptor', 'paused']) || (has(object.spec.type) && object.spec.type == 'ExternalName')) &&"}},
 			CaughtBy: []string{"TestRenderedReleasesAreAdmittedAfterPreparation"},
