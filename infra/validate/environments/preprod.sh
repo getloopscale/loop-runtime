@@ -58,6 +58,11 @@ esac
 
 # Two, as on staging, until a run on real AWS says how many first deploys the nodes take.
 JOURNEY_GROUPS_MAX_PARALLEL=2
+JOURNEY_GROUPS_PRESSURE_DIR=""
+JOURNEY_GROUPS_MAX_CPU_PRESSURE=""
+JOURNEY_GROUPS_MAX_MEMORY_PRESSURE=""
+JOURNEY_GROUPS_START_GAP=""
+JOURNEY_PLAN_PLACES=""
 # No round on real AWS has measured the groups yet: they run in the order JOURNEY_GROUPS gives,
 # with no deadline of their own, until one does (infra/staging/journey-plan.sh).
 JOURNEY_DURATIONS=""

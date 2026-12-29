@@ -58,6 +58,7 @@ func (r validateRun) journeys() []string {
 const recordSuite = `for g in "${JOURNEY_GROUPS[@]}"; do echo "$g"; done >"$RECORD/groups"
 env | grep ^LOOP_RUNTIME_DOGFOOD_ >"$RECORD/env"
 echo "${JOURNEY_GROUPS_DEADLINE:-} ${JOURNEY_GROUPS_DURATIONS:-}" >"$RECORD/plan"
+env | grep ^JOURNEY_GROUPS_ | sort >"$RECORD/admission"
 `
 
 // runValidate runs script with commands of the machine replaced: aws writes a secret,

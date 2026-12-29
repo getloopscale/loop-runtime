@@ -15,6 +15,16 @@
 # groups start in the order given, the next one as soon as a running one ends, so the
 # longest groups go first.
 #
+# JOURNEY_GROUPS_PRESSURE_DIR, a directory laid out as /proc/pressure, holds the next group back
+# while the host is under pressure: while the avg10 of the "some" line of its cpu file is above
+# JOURNEY_GROUPS_MAX_CPU_PRESSURE, or that of its memory file above
+# JOURNEY_GROUPS_MAX_MEMORY_PRESSURE (percent of the time some task stalled), it reads them again
+# every JOURNEY_GROUPS_PRESSURE_POLL seconds (default 5). A group also waits until
+# JOURNEY_GROUPS_START_GAP seconds (default 0) passed since the one before it started, so the
+# first deploy of that group shows in the pressure before the next is let in. A group starts
+# whatever the pressure when no other group runs, so a loaded host slows the round and never
+# stops it. Each hold is named in the output as it starts and ends.
+#
 # JOURNEY_GROUPS_DURATIONS names the file that records how long each group takes
 # (journey-plan.sh), and JOURNEY_GROUPS_DEADLINE the time, in seconds since the epoch, by which
 # the round must end. A group whose recorded time would take it past the deadline is not started:
@@ -32,6 +42,62 @@ cmd=$1
 shift
 max_parallel=${JOURNEY_GROUPS_MAX_PARALLEL:-$#}
 [[ "$max_parallel" =~ ^[1-9][0-9]*$ ]] || { echo "journey-groups.sh: JOURNEY_GROUPS_MAX_PARALLEL is not a positive number: $max_parallel" >&2; exit 2; }
+
+pressure_dir=${JOURNEY_GROUPS_PRESSURE_DIR:-}
+max_cpu=${JOURNEY_GROUPS_MAX_CPU_PRESSURE:-}
+max_memory=${JOURNEY_GROUPS_MAX_MEMORY_PRESSURE:-}
+poll=${JOURNEY_GROUPS_PRESSURE_POLL:-5}
+start_gap=${JOURNEY_GROUPS_START_GAP:-0}
+number='^[0-9]+([.][0-9]+)?$'
+[[ "$start_gap" =~ $number ]] || { echo "journey-groups.sh: JOURNEY_GROUPS_START_GAP is not a number of seconds: $start_gap" >&2; exit 2; }
+if [[ -n "$pressure_dir" ]]; then
+  [[ "$max_cpu" =~ $number && "$max_memory" =~ $number ]] ||
+    { echo "journey-groups.sh: JOURNEY_GROUPS_PRESSURE_DIR needs JOURNEY_GROUPS_MAX_CPU_PRESSURE and JOURNEY_GROUPS_MAX_MEMORY_PRESSURE in percent, not '$max_cpu' and '$max_memory'" >&2; exit 2; }
+  [[ "$poll" =~ $number ]] || { echo "journey-groups.sh: JOURNEY_GROUPS_PRESSURE_POLL is not a number of seconds: $poll" >&2; exit 2; }
+fi
+
+# stall <resource>: the avg10 of the "some" line of the pressure file of the resource. A file that
+# cannot be read or holds no such line ends the run: a gate that cannot see the host must not
+# let every group in.
+stall() {
+  local value
+  value=$(awk '$1 == "some" { for (i = 2; i <= NF; i++) if ($i ~ /^avg10=/) { sub(/^avg10=/, "", $i); print $i } }' "$pressure_dir/$1" 2>/dev/null)
+  [[ "$value" =~ $number ]] || { echo "journey-groups.sh: no avg10 on the some line of $pressure_dir/$1" >&2; exit 2; }
+  echo "$value"
+}
+above() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a > b) }'; }
+
+# admit <n> <filter>: returns once group n may start, by the start gap and the host's pressure,
+# or at once when no other group runs.
+last_start=""
+admit() {
+  local label="journey group $(( $1 + 1 )) ($2)" waited="" cpu memory reason
+  if [[ -n "$last_start" ]] && (( $(jobs -rp | wc -l) > 0 )); then
+    local gap_left
+    gap_left=$(awk -v gap="$start_gap" -v last="$last_start" -v now="$EPOCHREALTIME" 'BEGIN { left = gap - (now - last); printf "%.3f", (left > 0 ? left : 0) }')
+    above "$gap_left" 0 && sleep "$gap_left"
+  fi
+  [[ -n "$pressure_dir" ]] || return 0
+  local held_at=$SECONDS
+  while (( $(jobs -rp | wc -l) > 0 )); do
+    # The groups already running end first, so none outlives the run that started it.
+    cpu=$(stall cpu) || { wait; exit 2; }
+    memory=$(stall memory) || { wait; exit 2; }
+    reason=""
+    above "$cpu" "$max_cpu" && reason="CPU pressure ${cpu}% is above ${max_cpu}%"
+    above "$memory" "$max_memory" && reason="${reason:+$reason and }memory pressure ${memory}% is above ${max_memory}%"
+    [[ -n "$reason" ]] || break
+    [[ -n "$waited" ]] || echo "$label held: $reason (avg10)"
+    waited=yes
+    sleep "$poll"
+  done
+  [[ -z "$waited" ]] || echo "$label let in after $(( SECONDS - held_at ))s held by the host's pressure"
+}
+
+if [[ -n "$pressure_dir" ]]; then
+  stall cpu >/dev/null || exit 2
+  stall memory >/dev/null || exit 2
+fi
 
 durations=${JOURNEY_GROUPS_DURATIONS:-}
 deadline=${JOURNEY_GROUPS_DEADLINE:-}
@@ -59,6 +125,7 @@ for i in "${!filters[@]}"; do
   while (( $(jobs -rp | wc -l) >= max_parallel )); do
     wait -n
   done
+  admit "$i" "${filters[$i]}"
   if [[ -n "$deadline" ]]; then
     expected=$(recorded "${filters[$i]}")
     now=$(date +%s)
@@ -82,6 +149,7 @@ for i in "${!filters[@]}"; do
     echo "$code $((SECONDS - start))" >"$work/$i.result"
   ) &
   pids+=("$!")
+  last_start=$EPOCHREALTIME
 done
 (( ${#pids[@]} == 0 )) || wait "${pids[@]}"
 

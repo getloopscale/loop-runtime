@@ -334,15 +334,21 @@ JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || 
 #   - app-lifecycle deletes its project at the end, and j10, j11 and j14 use that project;
 #   - db-entry and db-restore change the validation team's one database;
 #   - team-roles adds the member identity to the validation team.
+# probe-failure and image-size-cap each deploy for about 8 minutes, so each has a group of its
+# own; image-size-cap signs up an account of its own and never acts as the probe identity.
 # Spec times of a serial run on 31c8f3d (2026-12-11): 345 s for app-lifecycle, 290 s for the
 # sample journeys, 270 s for webhooks, 255 s for the CLI, 50 s for mcp-platform and 180 s for
 # the rest. Side by side, the first deploy of each team took 3 to 4 minutes instead of 40
 # seconds, so each deploying journey has a group of its own.
 #
-# At most JOURNEY_GROUPS_MAX_PARALLEL groups run at a time. Where the environment records how
-# long each group takes (JOURNEY_DURATIONS), they start longest first by it and the round has a
-# deadline of its own (plan_round below); elsewhere they start in this order.
-export JOURNEY_GROUPS_MAX_PARALLEL
+# At most JOURNEY_GROUPS_MAX_PARALLEL groups run at a time, all of them when it is empty, and
+# where the environment names a JOURNEY_GROUPS_PRESSURE_DIR the next group waits for the host's
+# pressure to fall under the ceilings it sets (journey-groups.sh). Where the environment records
+# how long each group takes (JOURNEY_DURATIONS), they start longest first by it and the round has
+# a deadline of its own, counted on JOURNEY_PLAN_PLACES groups at a time (plan_round below);
+# elsewhere they start in this order.
+export JOURNEY_GROUPS_MAX_PARALLEL JOURNEY_GROUPS_PRESSURE_DIR JOURNEY_GROUPS_MAX_CPU_PRESSURE \
+  JOURNEY_GROUPS_MAX_MEMORY_PRESSURE JOURNEY_GROUPS_START_GAP
 JOURNEY_GROUPS=(
 "sample: j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || webhook-inbox"
 "pair: gitops-pair"
@@ -351,7 +357,8 @@ JOURNEY_GROUPS=(
 "webhooks: webhooks"
 "cli: cli"
 "mcp: mcp-platform"
-"probe: probe-failure || image-size-cap"
+"probe: probe-failure"
+"probe: image-size-cap"
 "cells: every-cell"
 "cells: cell-identity || cell-barrier"
 "cells: cell-operator-deploy"
@@ -425,7 +432,7 @@ if [[ -n "${JOURNEY_DURATIONS:-}" ]] && declared_round; then
   JOURNEY_PLAN="$VALIDATE_DIR/../staging/journey-plan.sh"
   if ! ordered=$(bash "$JOURNEY_PLAN" order "$JOURNEY_GROUPS_DURATIONS" "${JOURNEY_GROUPS[@]}" 2>&1); then
     plan_problem=$ordered
-  elif ! round_budget=$(bash "$JOURNEY_PLAN" budget "$JOURNEY_GROUPS_DURATIONS" "${JOURNEY_GROUPS_MAX_PARALLEL:-${#JOURNEY_GROUPS[@]}}" \
+  elif ! round_budget=$(bash "$JOURNEY_PLAN" budget "$JOURNEY_GROUPS_DURATIONS" "${JOURNEY_PLAN_PLACES:-${JOURNEY_GROUPS_MAX_PARALLEL:-${#JOURNEY_GROUPS[@]}}}" \
     "$SCREENS_IDENTITY" "${JOURNEY_GROUPS[@]}" 2>&1); then
     plan_problem=$round_budget round_budget=""
   else

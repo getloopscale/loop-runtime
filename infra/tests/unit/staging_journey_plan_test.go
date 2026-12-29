@@ -189,9 +189,9 @@ func TestStagingValidateRunsTheLongestGroupsFirst(t *testing.T) {
 		t.Fatalf("the deadline %q is no time: %v", plan[0], err)
 	}
 	settings := readRepoFile(t, "infra", "validate", "environments", "staging.sh")
-	slots := regexp.MustCompile(`(?m)^JOURNEY_GROUPS_MAX_PARALLEL=(\d+)$`).FindStringSubmatch(settings)
+	slots := regexp.MustCompile(`(?m)^JOURNEY_PLAN_PLACES=(\d+)$`).FindStringSubmatch(settings)
 	if slots == nil {
-		t.Fatal("staging sets no JOURNEY_GROUPS_MAX_PARALLEL")
+		t.Fatal("staging sets no JOURNEY_PLAN_PLACES")
 	}
 	out, err := journeyPlan(t, append([]string{"budget", filepath.Join(repoRoot(), stagingDurations), slots[1], "validate"}, groups...)...)
 	if err != nil {
@@ -220,9 +220,9 @@ func TestTheValidateUnitAllowsTheBudgetOfTheRecordedDurations(t *testing.T) {
 		t.Fatalf("%v\n%s", run.err, run.out)
 	}
 	settings := readRepoFile(t, "infra", "validate", "environments", "staging.sh")
-	slots := regexp.MustCompile(`(?m)^JOURNEY_GROUPS_MAX_PARALLEL=(\d+)$`).FindStringSubmatch(settings)
+	slots := regexp.MustCompile(`(?m)^JOURNEY_PLAN_PLACES=(\d+)$`).FindStringSubmatch(settings)
 	if slots == nil {
-		t.Fatal("staging sets no JOURNEY_GROUPS_MAX_PARALLEL")
+		t.Fatal("staging sets no JOURNEY_PLAN_PLACES")
 	}
 	args := append([]string{"budget", filepath.Join(repoRoot(), stagingDurations), slots[1], "validate"}, strings.Split(strings.TrimSpace(run.groups), "\n")...)
 	out, err := journeyPlan(t, args...)

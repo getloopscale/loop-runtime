@@ -37,9 +37,13 @@
       "seconds": 254,
       "measured_on": "e05964f (rounds compared: 09ff36b, 3179067, 2fa0db1, d9870df, 8298630, e05964f, bc38e77, 32ce93b)"
     },
-    "probe: probe-failure || image-size-cap": {
-      "seconds": 998,
-      "measured_on": "8298630, the only round in which the group exited 0 (32ce93b was cut at 954 s with one spec and the clean-up left)"
+    "probe: probe-failure": {
+      "seconds": 545,
+      "measured_on": "not measured as a group of its own yet: 535 s, the longest total of its specs while it shared a group with image-size-cap (rounds compared: 94fb990, 6ca6ddc, a40c436, ed25095; that group took 958 to 1059 s), plus 10 s; replace it with the longest of its first rounds"
+    },
+    "probe: image-size-cap": {
+      "seconds": 536,
+      "measured_on": "not measured as a group of its own yet: 526 s, the longest total of its specs while it shared a group with probe-failure (rounds compared: 94fb990, 6ca6ddc, a40c436, ed25095), plus 10 s; replace it with the longest of its first rounds"
     },
     "cells: every-cell": {
       "seconds": 223,
