@@ -9,15 +9,15 @@
     "clean": "rm -rf .next"
   },
   "dependencies": {
+    "@dogfood/shared-utils": "*",
     "next": "^16.5.3",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "@dogfood/shared-utils": "*"
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "typescript": "^5.4.0",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
-    "@types/react-dom": "^19.3.0"
+    "@types/react-dom": "^19.3.0",
+    "typescript": "^5.4.0"
   }
 }
