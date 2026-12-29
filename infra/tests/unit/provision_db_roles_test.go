@@ -175,6 +175,7 @@ func TestProvisionDBRolesRefusesARoleThatBypassesRowSecurity(t *testing.T) {
 // and Postgres lets only a role with CREATEDB name the attribute in ALTER ROLE, even to turn
 // it off. The SQL stopped there and database-bootstrap never reached the migrations.
 func TestProvisionDBRolesRunsAsAnOwnerWithoutCreatedb(t *testing.T) {
+	dockertest.Require(t)
 	pg := startRolesPostgres(t)
 	pg.mustPsql("postgres", "postgres", "-c", "CREATE ROLE cnpg_owner LOGIN NOSUPERUSER NOCREATEDB CREATEROLE")
 	pg.mustPsql("postgres", "postgres", "-c", "ALTER DATABASE app OWNER TO cnpg_owner")
@@ -192,6 +193,7 @@ func TestProvisionDBRolesRunsAsAnOwnerWithoutCreatedb(t *testing.T) {
 // A role created earlier with CREATEDB, by hand or by a fixture, still loses it: the SQL
 // takes it away when it is there. The superuser runs it, as on staging.
 func TestProvisionDBRolesTakesCreatedbFromARoleThatHasIt(t *testing.T) {
+	dockertest.Require(t)
 	pg := startRolesPostgres(t)
 	pg.mustPsql("postgres", "postgres", "-c", "CREATE ROLE loop_console LOGIN CREATEDB")
 
