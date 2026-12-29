@@ -17,7 +17,8 @@
 #       Installs aws_signing_helper SIGNING_HELPER_VERSION, checked against its sha256.
 #   backup-credentials.sh install-timer
 #       install-helper, then copies this script to /usr/local/sbin/loopscale-prod-backup-credentials
-#       and enables loopscale-prod-backup-credentials.timer.
+#       and backup-credentials.env, versioned beside it, to /etc/loopscale-prod, and enables
+#       loopscale-prod-backup-credentials.timer.
 #   backup-credentials.sh refresh
 #       Buys a session of at most one hour with the client certificate and writes it to the
 #       Secret the barman-cloud ObjectStore reads (ACCESS_KEY_ID, ACCESS_SECRET_KEY and
@@ -25,8 +26,9 @@
 #       are never written to disk, printed or logged. The timer runs it every 20 minutes, so a
 #       session is replaced long before it ends.
 #
-# The ARNs and the Secret's place come from /etc/loopscale-prod/backup-credentials.env (not
-# secret): TRUST_ANCHOR_ARN, PROFILE_ARN, ROLE_ARN, SECRET_NAMESPACE and SECRET_NAME.
+# The ARNs and the Secret's place come from /etc/loopscale-prod/backup-credentials.env, a copy of
+# the versioned infra/prod-host/backup-credentials.env (not secret): TRUST_ANCHOR_ARN,
+# PROFILE_ARN, ROLE_ARN, SECRET_NAMESPACE and SECRET_NAME.
 # HOST_ROOT prefixes every path, for the tests.
 set -euo pipefail
 
@@ -97,6 +99,8 @@ install_timer() {
   install_helper
   install -d -m 755 "$(dirname "$SBIN")" "$UNITS"
   install -m 755 "$HERE/backup-credentials.sh" "$SBIN"
+  install -d -m 755 "$(dirname "$CONFIG")"
+  install -m 644 "$HERE/backup-credentials.env" "$CONFIG"
   install -m 644 "$HERE/systemd/loopscale-prod-backup-credentials.service" "$HERE/systemd/loopscale-prod-backup-credentials.timer" "$UNITS/"
   systemctl daemon-reload
   systemctl enable --now --quiet loopscale-prod-backup-credentials.timer

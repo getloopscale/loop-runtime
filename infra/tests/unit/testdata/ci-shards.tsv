@@ -1025,3 +1025,4 @@
 1	TestRegistryRefreshLeavesTheSecretOnAnyFailure	1.00
 1	TestRegistryRefreshTwiceAppliesTheSameSecret	1.00
 1	TestRegistryRefreshWritesTheECRLoginToThePullSecret	1.00
+1	TestBackupInstallTimerInstallsTheVersionedConfig	1.00
