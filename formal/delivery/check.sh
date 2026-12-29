@@ -119,10 +119,18 @@ group_of() {
     CellDeadlines) echo cell-deadlines ;;
     AlternationReach) echo apply-design ;;
     RestoreRecovery|RestorePerEnvironment|RestoreCellFence|OperatorUpgrade) echo evolution ;;
+    # The rest of ApplyDesign goes in three groups balanced by the time each check took on
+    # pull request run 52427859257, led by its three slowest: handoff-safety (200s), with the
+    # other checks of the handoff, 317s in all; scale-alternate-safety (114s), with the other
+    # scale and alternation checks, the longest witness and barrier-safety, 329s;
+    # recovery-safety (59s), with everything else, 363s. As one group they took 1009s, and the merge group ran past its
+    # 22 minute step (#1246).
     ApplyDesign)
       case "$2" in
         apply-design-scale-safety) echo apply-design-scale ;;
         apply-design-scale-pause-two-safety) echo apply-design-scale-pause-two ;;
+        apply-design-handoff-safety|apply-design-progress-handoff|apply-design-progress-handoff-without-recovery) echo apply-design-handoff ;;
+        apply-design-scale-alternate-safety|apply-design-scale-alternate-traffic-safety|apply-design-scale-objects-safety|apply-design-progress-converge|apply-design-witness-10|apply-design-barrier-safety) echo apply-design-alternate ;;
         *) echo apply-design ;;
       esac ;;
     *) echo "" ;;
@@ -354,7 +362,7 @@ while read -r scope config expected; do
     # The configurations with a job of their own (group_of) take most of it:
     # 292s and 339s on ubuntu-latest (run 51251074762).
     case "$(group_of ApplyDesign "$config")" in
-      apply-design) minutes=20 ;;
+      apply-design|apply-design-handoff|apply-design-alternate) minutes=20 ;;
       *) minutes=10 ;;
     esac
     check "$config" ApplyDesign "$expected" "$minutes"
