@@ -205,7 +205,7 @@ config:
   loopRuntimeLeanResources: "false"
   # Scales every pause of the canary steps the API renders, from 1 to 100; the steps and
   # their weights stay the plan's. Production keeps 100.
-  loopRuntimeCanaryPausePercent: "100"
+  loopRuntimeCanaryPausePercent: 100
   loopRuntimeEnvBlocklistMode: ""
   loopRuntimeEnvReadinessChecker: ""
   loopRuntimeTrustedProxyCidrs: ""

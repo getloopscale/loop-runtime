@@ -561,6 +561,11 @@
         "loopRuntimeLeanResources": {
           "type": "string"
         },
+        "loopRuntimeCanaryPausePercent": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
         "loopRuntimeEnvBlocklistMode": {
           "type": "string"
         },
