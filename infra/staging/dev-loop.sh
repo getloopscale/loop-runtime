@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+# Copyright 2025-2026 The LoopRuntime Authors
+#
+# dev-loop.sh [--dry-run] [--keep] <sha> <journey> <component>...
+#
+# One round of the inner loop on the staging host. The dev images of <sha>, which
+# .github/workflows/dev-image.yml published as ghcr.io/getloopscale/<image>:dev-<sha7>, replace the
+# images of the named components, one journey of infra/validate/validate.sh runs against them,
+# and the components go back to the helm revision they had before, the one the last deploy
+# applied. --keep leaves the dev images in place; the next deploy and the 06:00 rebuild undo them.
+# The round writes no status to GitHub: validate's status calls go to a stub on 127.0.0.1.
+#
+# Components:
+#   api            release loop-runtime-api (loop-runtime-system, core), image.tag
+#   cell-operator  release admission-policies (cosign-system, cell-1): the release operator, the
+#                  barrier and the delivery agent, which run one build (#1247, #1466)
+#
+# Locks. deploy.sh, the official validate and the rebuild hold
+# /run/loop-runtime-staging-platform.lock exclusively. A round holds it shared, so rounds on
+# different components run side by side and none runs beside a deploy, a validate or a rebuild,
+# and it holds /run/loop-runtime-staging-dev-<component>.lock exclusively, so two rounds never
+# swap the same component. Each step has its own timeout, so a round holds the locks at most
+# about DEV_LOOP_JOURNEY_SECONDS plus 10 minutes, and a round that could reach 05:30 UTC, the
+# rebuild's window, does not start.
+#
+# --dry-run takes no lock and changes nothing: it reads the releases and prints every command
+# that would change something.
+set -euo pipefail
+
+usage() { echo "usage: $0 [--dry-run] [--keep] <sha> <journey> <component>..." >&2; exit 2; }
+
+dry=false keep=false
+while [[ "${1:-}" == --* ]]; do
+  case "$1" in
+    --dry-run) dry=true ;;
+    --keep) keep=true ;;
+    *) usage ;;
+  esac
+  shift
+done
+[[ $# -ge 3 ]] || usage
+sha="$1" journey="$2"
+shift 2
+components=("$@")
+[[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "dev-loop: '$sha' is not a full commit SHA" >&2; exit 2; }
+tag="dev-${sha:0:7}"
+
+platform_lock=/run/loop-runtime-staging-platform.lock
+lock_wait="${DEV_LOOP_LOCK_WAIT_SECONDS:-3600}"
+journey_max="${DEV_LOOP_JOURNEY_SECONDS:-600}"
+checkout="${DEV_LOOP_DEPLOY_CHECKOUT:-/var/lib/loop-runtime-staging/deploy/checkout}"
+repo_url="${DEV_LOOP_REPO:-https://github.com/getloopscale/loop-runtime.git}"
+registry="${DEV_LOOP_REGISTRY:-ghcr.io/getloopscale}"
+stub_port="${DEV_LOOP_STUB_PORT:-18999}"
+kenv="${DEV_LOOP_KENV:-/root/kenv.sh}"
+
+declare -A release=([api]=loop-runtime-api [cell-operator]=admission-policies)
+declare -A namespace=([api]=loop-runtime-system [cell-operator]=cosign-system)
+declare -A context=([api]=core [cell-operator]=cell-1)
+declare -A image=([api]=loopruntime-api [cell-operator]=loopruntime-cell-operator)
+declare -A lock_fd=([api]=7 [cell-operator]=8)
+declare -A keys=([api]="image.tag" [cell-operator]="cellDelivery.operator.image.tag cellBarrier.image.tag cellDelivery.agent.image.tag")
+for c in "${components[@]}"; do
+  [[ -n "${release[$c]:-}" ]] || { echo "dev-loop: unknown component '$c' (${!release[*]})" >&2; exit 2; }
+done
+
+started=$(date +%s)
+mark() { printf 'dev-loop: %4ds %s\n' "$(( $(date +%s) - started ))" "$*"; }
+# Runs a command that changes the platform, or prints it under --dry-run. What it runs gets no
+# lock descriptor, so a leftover child never keeps the locks after the round.
+change() {
+  if $dry; then
+    printf 'dry-run:'; printf ' %q' "$@"; printf '\n'
+  else
+    "$@" 7>&- 8>&- 9>&-
+  fi
+}
+helm_c() { local c="$1"; shift; helm --kube-context "${context[$c]}" -n "${namespace[$c]}" "$@"; }
+
+# Refuses a round that could still hold the locks when the rebuild's window opens at 05:30 UTC.
+window_check() {
+  local now start budget=$(( journey_max + 600 ))
+  now=$(date -u +%s)
+  start=$(date -u -d "$(date -u +%F) 05:30" +%s)
+  (( now >= start + 3600 )) && start=$(( start + 86400 ))
+  if (( now >= start - budget && now < start + 3600 )); then
+    echo "dev-loop: a round of up to ${budget}s started now could hold the lock between 05:30 and 06:30 UTC" >&2
+    exit 1
+  fi
+}
+
+# The tag must exist before any swap: a missing one would roll out pull errors.
+image_exists() {
+  local repo="${registry#ghcr.io/}/$1" token
+  token=$(curl -fsS "https://ghcr.io/token?scope=repository:${repo}:pull" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+  curl -fsS -o /dev/null -H "Authorization: Bearer ${token}" \
+    -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+    "https://ghcr.io/v2/${repo}/manifests/${tag}"
+}
+
+# shellcheck disable=SC1090
+[[ -r "$kenv" ]] && . "$kenv" >/dev/null 2>&1
+window_check
+for c in "${components[@]}"; do
+  image_exists "${image[$c]}" || { echo "dev-loop: ${registry}/${image[$c]}:${tag} is not published (dev-image.yml)" >&2; exit 1; }
+done
+mark "images ${tag} published"
+
+if $dry; then
+  echo "dry-run: flock -s --wait $lock_wait $platform_lock, then flock --wait $lock_wait /run/loop-runtime-staging-dev-<component>.lock for ${components[*]}"
+else
+  exec 9>"$platform_lock"
+  flock -s --wait "$lock_wait" 9 || { echo "dev-loop: $platform_lock not free within ${lock_wait}s" >&2; exit 75; }
+  window_check
+  for c in "${components[@]}"; do
+    eval "exec ${lock_fd[$c]}>/run/loop-runtime-staging-dev-${c}.lock"
+    flock --wait "$lock_wait" "${lock_fd[$c]}" || { echo "dev-loop: a round on $c still runs after ${lock_wait}s" >&2; exit 75; }
+  done
+  mark "locks held"
+fi
+
+work="$(mktemp -d /var/tmp/dev-loop.XXXXXX)"
+declare -A before=()
+swapped=()
+stub=""
+
+restore() {
+  local status=$?
+  [[ -n "$stub" ]] && kill "$stub" 2>/dev/null
+  if ! $keep; then
+    for c in "${swapped[@]}"; do
+      change helm_c "$c" rollback "${release[$c]}" "${before[$c]}" --wait --timeout 240s || status=1
+      mark "$c back at revision ${before[$c]}"
+    done
+  fi
+  mark "round done, exit $status; work in $work"
+  exit "$status"
+}
+trap restore EXIT
+trap 'exit 130' INT TERM
+
+# The charts the components run now, from the commit deploy.sh last applied, built in a copy:
+# the deploy checkout stays as deploy.sh left it.
+cp -a "$checkout/charts" "$work/charts"
+for c in "${components[@]}"; do
+  chart="$work/charts/$(helm_c "$c" get metadata "${release[$c]}" -o json | python3 -c 'import json,sys; print(json.load(sys.stdin)["chart"])')"
+  [[ -d "$chart" ]] || { echo "dev-loop: no chart $chart in the deploy checkout" >&2; exit 1; }
+  helm dependency build "$chart" >/dev/null
+  before[$c]=$(helm_c "$c" history "${release[$c]}" --max 1 -o json | python3 -c 'import json,sys; print(json.load(sys.stdin)[-1]["revision"])')
+  sets=()
+  for k in ${keys[$c]}; do sets+=(--set "$k=$tag"); done
+  swapped+=("$c")
+  change helm_c "$c" upgrade "${release[$c]}" "$chart" --reuse-values "${sets[@]}" --timeout 240s
+  mark "$c: ${release[$c]} upgraded to $tag from revision ${before[$c]}"
+done
+for c in "${components[@]}"; do
+  while read -r d images; do
+    [[ "$images" == *":${tag}"* || $dry == true ]] || continue
+    change kubectl --context "${context[$c]}" -n "${namespace[$c]}" rollout status "deploy/$d" --timeout=240s
+  done < <(kubectl --context "${context[$c]}" -n "${namespace[$c]}" get deploy -o jsonpath='{range .items[*]}{.metadata.name} {.spec.template.spec.containers[*].image}{"\n"}{end}' |
+    grep " .*/${image[$c]}:")
+done
+mark "rolled out"
+
+# The journey, from the commit under test, with validate's status calls answered by the stub.
+git clone --quiet --shared "$checkout" "$work/src"
+git -C "$work/src" fetch --quiet "$repo_url" "$sha"
+git -C "$work/src" -c advice.detachedHead=false checkout --quiet "$sha"
+mkdir -p "$work/state/logs"
+if ! $dry; then
+  python3 -c '
+import http.server, sys
+log = open(sys.argv[2], "a", buffering=1)
+class Stub(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        size = int(self.headers.get("Content-Length") or 0)
+        log.write(self.path + " " + self.rfile.read(size).decode(errors="replace") + "\n")
+        self.send_response(201); self.send_header("Content-Type", "application/json"); self.end_headers()
+        self.wfile.write(b"{}")
+    def do_GET(self):
+        self.send_response(404); self.end_headers()
+    def log_message(self, *args): pass
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Stub).serve_forever()
+' "$stub_port" "$work/state/status-calls.log" 7>&- 8>&- 9>&- &
+  stub=$!
+fi
+journey_status=0
+(cd "$work/src" && change timeout --kill-after=30 "$journey_max" env DEPLOY_STATE_DIR="$work/state" \
+  DEPLOY_GITHUB_API="http://127.0.0.1:${stub_port}" GITHUB_APP_API=https://api.github.com \
+  VALIDATE_JOURNEYS="$journey" VALIDATE_BIND_CMD=true VALIDATE_SCREENS_CMD=true \
+  bash infra/validate/validate.sh staging "$sha") || journey_status=$?
+mark "journey $journey exit $journey_status; log $work/state/logs/${sha}.validate.log"
+exit "$journey_status"
