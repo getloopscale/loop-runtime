@@ -114,9 +114,10 @@ jobs:
   #           2026-12-27, 24 of 26 develop pushes in 24 hours were merge-group commits. The jobs
   #           that save develop's caches (go, race, public-checks, envtest-cache) still run:
   #           pull requests restore what develop saves.
-  #   formal  formal/, formal.yml and this file. A merge group that does not touch them proves
-  #           what develop's head proved: 44 of 45 merge groups that day, about 22 of the
-  #           run's 52 jobs and half its runner minutes.
+  #   formal  formal/, formal.yml, and of this file the formal-models job and the lines above
+  #           `jobs:`, comments left out. A merge group that does not touch them proves what
+  #           develop's head proved: 44 of 45 merge groups that day, about 22 of the run's 52 jobs
+  #           and half its runner minutes.
   # Every doubt (an API error, no green full-tier gate on the candidate, one differing object)
   # answers "run". Not on a pull request, whose tier is narrower and whose head moves.
   prior-verdict:
