@@ -263,7 +263,9 @@ func TestStagingLeavesNoJourneyOut(t *testing.T) {
 	if run.err != nil {
 		t.Fatalf("%v\n%s", run.err, run.out)
 	}
-	nowhere := []string{"dp-lens", "dp-memory", "dp-rag", "j26"}
+	// cell-operator-rollback waits for slice 1, the second deploy and the rollback through the
+	// cell operator: it joins a group once each of its steps passes on staging.
+	nowhere := []string{"cell-operator-rollback","dp-lens", "dp-memory", "dp-rag", "j26"}
 	var want []string
 	specs, err := filepath.Glob(filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/*_live_test.go"))
 	if err != nil {
