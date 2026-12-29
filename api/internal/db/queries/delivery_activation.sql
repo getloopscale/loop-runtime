@@ -1,6 +1,7 @@
 -- queries/delivery_activation.sql: what a delivery deploy's activation does besides ending
--- its operation (#1664). The decision worker runs the first three in the transaction of the
--- decision; the effects consumer runs the last two.
+-- its operation (#1664), and what a failure on the progress deadline does (#1630). The
+-- decision worker runs the first four in the transaction of the decision; the effects
+-- consumer runs the last two.
 
 -- tenantpredicate:exempt
 -- name: DeliveredDeployRelease :one
@@ -13,6 +14,17 @@ FROM delivery_operations o
 JOIN releases r ON r.id = o.release_id AND r.tenant_id = o.tenant_id
 WHERE o.environment_uid = @environment_uid::uuid AND o.operation_id = @operation_id::uuid
   AND o.operation_kind = 'deploy' AND r.status = 'ACTIVE';
+
+-- tenantpredicate:exempt
+-- name: FailedDeployRelease :one
+-- Worker pool, across tenants: the release a deploy names, read in the transaction of the
+-- decision that failed it on its progress deadline, when the end of the operation left it
+-- SYNC_FAILED. No row for an operation of another kind nor for a release the end did not move.
+SELECT r.*
+FROM delivery_operations o
+JOIN releases r ON r.id = o.release_id AND r.tenant_id = o.tenant_id
+WHERE o.environment_uid = @environment_uid::uuid AND o.operation_id = @operation_id::uuid
+  AND o.operation_kind = 'deploy' AND r.status = 'SYNC_FAILED';
 
 -- name: SetDeliveredEnvironmentTarget :exec
 -- The environment target follows a delivery deploy's activation: the release is the one

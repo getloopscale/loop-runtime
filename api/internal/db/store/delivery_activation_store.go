@@ -34,11 +34,21 @@ type DeliveredDeploy struct {
 	Release        *db.Release
 }
 
-// DeliveryActivationAnnouncer writes, in tx, the transaction of the decision that activated
-// deploy, what the activation tells the rest of the platform. An error rolls the decision
-// back with it.
+// FailedDeploy is a delivery deploy the decision just failed on its progress deadline, read
+// in the decision's transaction: its release is SYNC_FAILED. Reason names what held it back.
+type FailedDeploy struct {
+	EnvironmentUID string
+	OperationID    string
+	Release        *db.Release
+	Reason         string
+}
+
+// DeliveryActivationAnnouncer writes, in tx, the transaction of the decision that ended
+// deploy, what the end tells the rest of the platform: an activation, or a failure on the
+// progress deadline (#1630). An error rolls the decision back with it.
 type DeliveryActivationAnnouncer interface {
 	AnnounceDeliveryActivation(ctx context.Context, tx db.DBTX, deploy DeliveredDeploy) error
+	AnnounceDeliveryFailure(ctx context.Context, tx db.DBTX, deploy FailedDeploy) error
 }
 
 // announceActivation hands the deploy the decision activated in tx to the announcer. An
@@ -59,6 +69,28 @@ func (o *PostgresDeliveryOutbox) announceActivation(ctx context.Context, tx pgx.
 	}
 	if err := o.Announcer.AnnounceDeliveryActivation(ctx, &db.PgxTxAdapter{Tx: tx}, deploy); err != nil {
 		return fmt.Errorf("announce the activation of deploy %s: %w", deploy.OperationID, err)
+	}
+	return nil
+}
+
+// announceFailure hands the deploy the decision failed in tx to the announcer. An operation
+// of another kind than deploy moves no release, and has nothing to announce.
+func (o *PostgresDeliveryOutbox) announceFailure(ctx context.Context, tx pgx.Tx, environmentUID pgtype.UUID, operationID pgtype.UUID, reason string) error {
+	row, err := generated.New().FailedDeployRelease(ctx, tx, generated.FailedDeployReleaseParams{
+		EnvironmentUid: environmentUID, OperationID: operationID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read the release of the deploy it failed: %w", err)
+	}
+	deploy := FailedDeploy{
+		EnvironmentUID: pgtypeUUIDToString(environmentUID), OperationID: pgtypeUUIDToString(operationID),
+		Release: generatedRowToRelease(row), Reason: reason,
+	}
+	if err := o.Announcer.AnnounceDeliveryFailure(ctx, &db.PgxTxAdapter{Tx: tx}, deploy); err != nil {
+		return fmt.Errorf("announce the failure of deploy %s: %w", deploy.OperationID, err)
 	}
 	return nil
 }

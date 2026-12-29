@@ -11,6 +11,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
+	"github.com/getloopscale/loop-runtime/api/internal/events"
 )
 
 // The activation of a deploy delivered through the operator (#1664). The decision worker
@@ -67,6 +68,30 @@ func (a DeliveryActivation) AnnounceDeliveryActivation(ctx context.Context, tx d
 		DurationSeconds: duration, ReleaseCreatedAt: r.CreatedAt,
 	}); err != nil {
 		return fmt.Errorf("delivery activation: %w", err)
+	}
+	return nil
+}
+
+// AnnounceDeliveryFailure writes, in tx, the deploy.failed the CLI and the dashboard end a
+// failed deploy on, with reason_code PROGRESS_DEADLINE_EXCEEDED and the reason that names
+// what held the deploy back, as the release reaper writes a deploy it times out (#1630). The
+// build's deploy error reads it. Any error rolls the failure back: the next pass decides
+// again.
+func (a DeliveryActivation) AnnounceDeliveryFailure(ctx context.Context, tx db.DBTX, deploy store.FailedDeploy) error {
+	r := deploy.Release
+	if r == nil {
+		return fmt.Errorf("delivery failure: operation %s names no release", deploy.OperationID)
+	}
+	data := events.SafeJSONMarshal(map[string]string{
+		"deploy_id":   deriveDeployID(r.ID),
+		"release_id":  r.ID,
+		"status":      "failed",
+		"reason":      deploy.Reason,
+		"reason_code": string(events.FailureProgressDeadline),
+		"error":       deploy.Reason,
+	})
+	if _, err := store.NewPostgresEventStore(tx, tx).Append(ctx, r.BuildID, "deploy.failed", data); err != nil {
+		return fmt.Errorf("delivery failure: deploy.failed of build %s: %w", r.BuildID, err)
 	}
 	return nil
 }

@@ -201,12 +201,21 @@ func (o *PostgresDeliveryOutbox) FailOnProgressDeadline(ctx context.Context, env
 	if err != nil {
 		return ports.DeliveryDecision{}, err
 	}
+	if o.Announcer == nil {
+		return ports.DeliveryDecision{}, fmt.Errorf("delivery outbox: %s: no announcer for a failure", what)
+	}
 	// The failure is a terminal transition, which runs under READ COMMITTED only (000113,
-	// LD035), and is repeated on a refusal the database says is transient.
+	// LD035), and is repeated on a refusal the database says is transient. It is announced
+	// in the same transaction, as an activation is: the failure and its deploy.failed commit
+	// together, or neither does.
 	row, err := InDeliveryWorkerTransaction(ctx, pool, func(tx pgx.Tx) (generated.FailDeliveryOnProgressDeadlineRow, error) {
-		return generated.New().FailDeliveryOnProgressDeadline(ctx, tx, generated.FailDeliveryOnProgressDeadlineParams{
+		row, err := generated.New().FailDeliveryOnProgressDeadline(ctx, tx, generated.FailDeliveryOnProgressDeadlineParams{
 			EnvironmentUid: envUID, OperationID: opID, BudgetSeconds: o.Deadlines.progress().Seconds(),
 		})
+		if err != nil || row.Outcome != string(ports.DeliveryDecisionFailed) {
+			return row, err
+		}
+		return row, o.announceFailure(ctx, tx, envUID, row.OperationID, row.Reason)
 	})
 	if err != nil {
 		return ports.DeliveryDecision{}, deliveryError(what, err)

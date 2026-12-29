@@ -1,1 +1,1 @@
-The delivery decision worker fails an operation whose progress deadline ran out: the release goes to SYNC_FAILED and the serving revision stays active (#1630)
+The delivery decision worker fails an operation whose progress deadline ran out: the release goes to SYNC_FAILED, the serving revision stays active, and the build streams `deploy.failed` with reason code `PROGRESS_DEADLINE_EXCEEDED`, which `GET /api/v1/builds/{id}` shows as its deploy error (#1630)
