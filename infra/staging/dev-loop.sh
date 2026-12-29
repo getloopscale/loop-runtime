@@ -77,6 +77,7 @@ journey_max="${DEV_LOOP_JOURNEY_SECONDS:-${journey_seconds[$journey]:-}}"
   exit 2
 }
 checkout="${DEV_LOOP_DEPLOY_CHECKOUT:-/var/lib/loop-runtime-staging/deploy/checkout}"
+deploy_state="${DEV_LOOP_DEPLOY_STATE:-/var/lib/loop-runtime-staging/deploy}"
 repo_url="${DEV_LOOP_REPO:-https://github.com/getloopscale/loop-runtime.git}"
 registry="${DEV_LOOP_REGISTRY:-ghcr.io/getloopscale}"
 stub_port="${DEV_LOOP_STUB_PORT:-18999}"
@@ -142,13 +143,46 @@ exclusive_waiting() {
   awk -v id="$id" '$2 == "->" && $3 == "FLOCK" && $5 == "WRITE" && $7 == id { found = 1 } END { exit !found }' /proc/locks
 }
 
+# Whether develop has work the round must let go first, read where deploy.sh decides it: a
+# head that deploy.sh has not handled and whose artifacts run did not fail, or a deployed commit
+# in validate-next that waits for its validation. deploy.sh takes the lock with --nonblock, so
+# it never waits in the kernel, and exclusive_waiting cannot see it.
+develop_due() {
+  local head
+  if [[ -s "$deploy_state/validate-next" ]]; then
+    due="the validation of develop's $(cut -c1-7 "$deploy_state/validate-next")"
+    return 0
+  fi
+  head=$(git ls-remote "$repo_url" refs/heads/develop | cut -f1)
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || { echo "dev-loop: no develop head on $repo_url (got '$head')" >&2; exit 1; }
+  [[ -f "$deploy_state/handled" && "$(<"$deploy_state/handled")" == "$head" ]] && return 1
+  [[ -f "$deploy_state/failed-build" && "$(<"$deploy_state/failed-build")" == "$head "* ]] && return 1
+  due="the deploy of develop's ${head:0:7}"
+  return 0
+}
+
 # flock(2) wakes its waiters in no order, so a shared holder that queues beside an exclusive
-# waiter can starve it: a round takes the shared lock only when nobody waits for it exclusively,
-# and polls until then.
+# waiter can starve it: a round takes the shared lock only when nobody waits for it exclusively
+# and develop has nothing due, and polls until then.
 take_platform_lock_shared() {
-  local deadline=$(( $(date +%s) + lock_wait ))
+  local deadline=$(( $(date +%s) + lock_wait )) due="" said="" next_develop_check=0
   while :; do
-    if ! exclusive_waiting && flock -s --nonblock 9; then
+    # git ls-remote each 20 s at most, not on every 2 s poll.
+    if (( $(date +%s) >= next_develop_check )); then
+      develop_due || due=""
+      next_develop_check=$(( $(date +%s) + 20 ))
+      if [[ -n "$due" && "$due" != "$said" ]]; then
+        mark "waiting for $due"
+        said="$due"
+      fi
+    fi
+    if [[ -z "$due" ]] && ! exclusive_waiting && flock -s --nonblock 9; then
+      # Develop's head may have moved while the round waited for the lock.
+      if develop_due; then
+        flock -u 9
+        next_develop_check=0
+        continue
+      fi
       return 0
     fi
     (( $(date +%s) < deadline )) || { echo "dev-loop: $platform_lock not free within ${lock_wait}s" >&2; exit 75; }
@@ -161,8 +195,9 @@ take_platform_lock_shared() {
 live_dev_images() {
   local ctx
   for ctx in core cell-0 cell-1; do
-    kubectl --context "$ctx" get pods -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.containers[*].image}{"\n"}{end}' |
-      awk -v ctx="$ctx" '$0 ~ /:dev-[0-9a-f]+/ { print "dev-loop:   " ctx " " $0 }'
+    # A pod being deleted is left out: after a rollback its old pods still terminate.
+    kubectl --context "$ctx" get pods -A -o jsonpath='{range .items[*]}{.metadata.deletionTimestamp}|{.metadata.namespace}/{.metadata.name} {.spec.containers[*].image}{"\n"}{end}' |
+      awk -F'|' -v ctx="$ctx" '$1 == "" && $2 ~ /:dev-[0-9a-f]+/ { print "dev-loop:   " ctx " " $2 }'
   done
 }
 
@@ -173,6 +208,20 @@ for c in "${components[@]}"; do
   image_exists "${image[$c]}" || { echo "dev-loop: ${registry}/${image[$c]}:${tag} is not published (dev-image.yml)" >&2; exit 1; }
 done
 mark "images ${tag} published"
+
+# The commit under test, from the deploy checkout, which holds the commit staging runs. A commit
+# without it would put a platform older than staging's under the journey, which then fails on
+# fixes the commit lacks: the round refuses it before any lock.
+work="$(mktemp -d /var/tmp/dev-loop.XXXXXX)"
+git clone --quiet --no-checkout --shared "$checkout" "$work/src"
+git -C "$work/src" fetch --quiet "$repo_url" "$sha"
+git -C "$work/src" -c advice.detachedHead=false checkout --quiet "$sha"
+staging_runs=$(<"$deploy_state/handled")
+if ! git -C "$work/src" merge-base --is-ancestor "$staging_runs" "$sha"; then
+  echo "dev-loop: ${sha:0:7} does not hold ${staging_runs:0:7}, the develop commit staging runs: rebase it on develop first" >&2
+  rm -rf "$work"
+  exit 2
+fi
 
 if $dry; then
   echo "dry-run: flock -s --wait $lock_wait $platform_lock, then flock --wait $lock_wait $lock_dir/loop-runtime-staging-dev-<context>-<release>.lock for ${components[*]}"
@@ -191,7 +240,6 @@ fi
 mark "dev images live at the start:"
 live_dev_images
 
-work="$(mktemp -d /var/tmp/dev-loop.XXXXXX)"
 swapped=()
 stub=""
 
@@ -262,9 +310,6 @@ done
 mark "rolled out"
 
 # The journey, from the commit under test, with validate's status calls answered by the stub.
-git clone --quiet --no-checkout --shared "$checkout" "$work/src"
-git -C "$work/src" fetch --quiet "$repo_url" "$sha"
-git -C "$work/src" -c advice.detachedHead=false checkout --quiet "$sha"
 mkdir -p "$work/state/logs"
 if ! $dry; then
   python3 -c '

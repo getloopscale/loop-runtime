@@ -30,7 +30,11 @@ const devLoopSwapCellDeployments = `{"items":[
 // release written, and puts each one back on the image it had, even when the round fails
 // after the swap.
 func TestADevRoundSwapsImagesInPlaceAndPutsEachBack(t *testing.T) {
-	stubs, logFile, left := t.TempDir(), filepath.Join(t.TempDir(), "calls"), t.TempDir()
+	stubs, logFile, left, state := t.TempDir(), filepath.Join(t.TempDir(), "calls"), t.TempDir(), t.TempDir()
+	repo := newDevLoopRepo(t)
+	if err := os.WriteFile(filepath.Join(state, "handled"), []byte(repo.base+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	write := func(name, body string) {
 		if err := os.WriteFile(filepath.Join(stubs, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
@@ -43,27 +47,28 @@ func TestADevRoundSwapsImagesInPlaceAndPutsEachBack(t *testing.T) {
 	write("kubectl", "#!/bin/sh\necho \"kubectl $*\" >>"+logFile+"\n"+
 		"case \"$*\" in *'cell-1'*'get deploy -o json'*) cat "+filepath.Join(stubs, "cell.json")+";;\n"+
 		"*'get deploy -o json'*) cat "+filepath.Join(stubs, "core.json")+";; esac\n")
-	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "staging", "dev-loop.sh"), devLoopSHA, "j10", "api")
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "staging", "dev-loop.sh"), repo.sha, "j10", "api")
 	cmd.Env = append(os.Environ(),
 		"PATH="+stubs+":"+os.Getenv("PATH"),
 		"DEV_LOOP_LOCK_DIR="+t.TempDir(),
 		"DEV_LOOP_LEFT_DIR="+left,
 		"DEV_LOOP_KENV=/nonexistent",
-		// No checkout, so the round fails after the swap, before its journey.
-		"DEV_LOOP_DEPLOY_CHECKOUT="+filepath.Join(t.TempDir(), "none"),
+		// The commit has no infra/validate/validate.sh, so its journey fails after the swap.
+		"DEV_LOOP_STUB_PORT=18998",
 		"DEV_LOOP_REBUILD_WINDOW_UTC="+time.Now().UTC().Add(12*time.Hour).Format("15:04"),
 	)
+	cmd.Env = append(cmd.Env, repo.env(state)...)
 	out, err := cmd.CombinedOutput()
 	if err == nil {
-		t.Fatalf("a round with no checkout succeeded:\n%s", out)
+		t.Fatalf("a round whose journey cannot run succeeded:\n%s", out)
 	}
 	calls, _ := os.ReadFile(logFile)
 	log := string(calls)
-	dev := "ghcr.io/getloopscale/loopruntime-api:dev-" + devLoopSHA[:7]
+	dev := "ghcr.io/getloopscale/loopruntime-api:dev-" + repo.sha[:7]
 	want := []string{
 		"set image deploy/loop-runtime-api api=" + dev,
 		"set image deploy/loop-runtime-mcp mcp=" + dev,
-		"set image deploy/loop-runtime-release-operator operator=ghcr.io/getloopscale/loopruntime-cell-operator:dev-" + devLoopSHA[:7],
+		"set image deploy/loop-runtime-release-operator operator=ghcr.io/getloopscale/loopruntime-cell-operator:dev-" + repo.sha[:7],
 		"set image deploy/loop-runtime-api api=ghcr.io/getloopscale/loopruntime-api:develop-abc1234",
 		"set image deploy/loop-runtime-mcp mcp=ghcr.io/getloopscale/loopruntime-api:develop-abc1234",
 	}

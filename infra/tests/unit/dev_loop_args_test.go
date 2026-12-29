@@ -15,7 +15,7 @@ import (
 // argument checks fails on the first cluster read, never on staging.
 func devLoopDryRun(t *testing.T, env []string, journey string, components ...string) (int, string) {
 	t.Helper()
-	args := append([]string{filepath.Join(repoRoot(), "infra", "staging", "dev-loop.sh"), "--dry-run", devLoopSHA, journey}, components...)
+	args := append([]string{filepath.Join(repoRoot(), "infra", "staging", "dev-loop.sh"), "--dry-run", "0123456789abcdef0123456789abcdef01234567", journey}, components...)
 	cmd := exec.Command("bash", args...)
 	cmd.Env = append(append([]string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), "DEV_LOOP_KENV=/nonexistent"}, env...), "DEV_LOOP_LOCK_DIR="+t.TempDir())
 	out, err := cmd.CombinedOutput()
