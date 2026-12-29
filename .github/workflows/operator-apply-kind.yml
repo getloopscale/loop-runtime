@@ -161,3 +161,74 @@ jobs:
           kubectl get events -A --sort-by=.lastTimestamp | tail -n 200
           kubectl -n argo-rollouts logs deploy/argo-rollouts --tail=300
           kubectl -n traefik logs deploy/traefik --tail=200
+
+  # Where the scheduler puts the pods of the cell's replicated admission servers through
+  # rollouts (operators/internal/kindspread, #1889): a cluster of its own, three schedulable
+  # nodes in three zones (infra/tests/kind/spread/kind.yaml), which the single-node cell above
+  # cannot give.
+  spread:
+    name: "admission servers spread across nodes and zones through rollouts"
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GOWORK: "off"
+      CLUSTER: spread
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+          path: loop-runtime
+
+      - uses: ./loop-runtime/.github/actions/setup-go-cached
+        with:
+          go-version-file: operators/go.mod
+          scope: public
+
+      # helm and yq from infra/tools/tools.lock, and kubectl from the kind cell's lock, as the
+      # job above takes them.
+      - name: Tools from the lock
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          lock="${RUNNER_TEMP}/spread-tools.lock"
+          grep -P '^(helm|yq)\t' infra/tools/tools.lock >"${lock}"
+          grep -P '^kubectl\t' infra/tests/kind/operator-apply/kubectl.lock >>"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+
+      # The kind release staging runs, with its SHA-256 (taskfiles/staging.yml).
+      - name: Install kind
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          version=$(yq -e '.vars.KIND_VERSION' taskfiles/staging.yml)
+          sum=$(yq -e '.vars.KIND_SHA256' taskfiles/staging.yml)
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/kind" "https://github.com/kubernetes-sigs/kind/releases/download/$version/kind-linux-amd64"
+          echo "$sum  $RUNNER_TEMP/kind" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/kind"
+          sudo mv "$RUNNER_TEMP/kind" /usr/local/bin/kind
+          kind version
+          helm version
+
+      - name: Vet the spread test
+        working-directory: loop-runtime/operators
+        run: go vet -tags kind ./internal/kindspread/...
+
+      - name: Three nodes in three zones
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          kind create cluster --name "$CLUSTER" --config infra/tests/kind/spread/kind.yaml --wait 180s
+          kubectl wait --for=condition=Ready nodes --all --timeout=180s
+          kubectl get nodes -L topology.kubernetes.io/zone
+
+      - name: Placement through two rollouts
+        working-directory: loop-runtime/operators
+        run: go test -tags kind -count=1 -timeout 20m -v ./internal/kindspread/...
+
+      - name: Cluster state after a failure
+        if: failure()
+        run: |
+          kubectl get nodes -L topology.kubernetes.io/zone
+          kubectl -n loop-runtime-system get deploy,rs,pods,pdb -o wide
+          kubectl get events -A --sort-by=.lastTimestamp | tail -n 200
