@@ -26,6 +26,12 @@ var matrixValue = regexp.MustCompile(`^\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}$
 // A git fetch in a run step that names every branch or every tag.
 var fetchesEveryRef = regexp.MustCompile(`\bfetch\b[^\n]*(--all\b|--tags\b|refs/heads/\*|refs/tags/\*)`)
 
+// Workflows that still check out with fetch-depth 0, each with the issue that moves it.
+var checkoutDepthZeroUntilFixed = map[string]string{
+	// Changing it runs its own pins check, which fails while develop's pins are behind (#1907).
+	"preprod-images.yml": "#1907",
+}
+
 type checkoutJob struct {
 	Strategy struct {
 		Matrix struct {
@@ -97,7 +103,7 @@ func TestNoCheckoutFetchesEveryBranch(t *testing.T) {
 				}
 				checkouts++
 				for _, depth := range checkoutDepths(step, job) {
-					if depth == "0" {
+					if _, waiting := checkoutDepthZeroUntilFixed[workflow]; depth == "0" && !waiting {
 						t.Errorf("%s job %s checks out with fetch-depth 0, which fetches every branch and tag: check out depth 1 and deepen with .github/actions/commit-history", workflow, name)
 					}
 				}

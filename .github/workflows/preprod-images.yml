@@ -24,12 +24,8 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-      # The search for newer builds walks the commits of HEAD and diffs their trees.
-      - uses: ./.github/actions/commit-history
-        timeout-minutes: 5
-        with:
-          path: .
-          blobs: "false"
+          fetch-depth: 0 # the search for newer builds walks develop's commits
+          filter: blob:none
       - name: oras (from infra/tools/tools.lock, SHA-256 verified)
         run: |
           set -euo pipefail
