@@ -195,6 +195,16 @@ func TestEachLeaderOfTheReleaseOperatorRaisesTheGeneration(t *testing.T) {
 		if rc, ok := prover.Routers.(routes.Prober).Kube.CoreV1().RESTClient().(*rest.RESTClient); !ok || rc.Client.Timeout != cfg.requestTimeout {
 			t.Fatalf("%s: the route probe's requests are not bounded by --request-timeout %s", what, cfg.requestTimeout)
 		}
+		// The unused roots are retired once the same routers serve the confirmed revision's
+		// routes, and each root's dependents are listed before it is deleted: without either,
+		// the cell never retires a replaced instance.
+		if p, ok := applier.RouteConvergence.(routes.Prober); !ok || p.Namespace != cfg.routerNamespace || p.Selector != cfg.routerSelector ||
+			p.Port != cfg.routerPort || p.Consecutive != cfg.routeProbeAnswers || p.Kube == nil || p.Config == nil {
+			t.Fatalf("%s: the retirement asks %T %+v, want the route probe's routers", what, applier.RouteConvergence, applier.RouteConvergence)
+		}
+		if v, ok := applier.Dependents.(*barrier.Verifier); !ok || v.Client == nil || v.Discovery == nil || v.Dynamic == nil {
+			t.Fatalf("%s: the retirement lists the dependents of a root with %T %+v, want a barrier.Verifier", what, applier.Dependents, applier.Dependents)
+		}
 		// The holds bind the identity the operator runs as.
 		if want := (rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: celltest.PlatformNamespace, Name: celltest.OperatorSA}); applier.Operator != want {
 			t.Fatalf("%s: the applier holds namespaces for %+v, want %+v", what, applier.Operator, want)
