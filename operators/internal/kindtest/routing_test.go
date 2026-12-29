@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
@@ -163,12 +164,28 @@ func heldRouter(t *testing.T, kube kubernetes.Interface, endpoint string) *corev
 		ObjectMeta: metav1.ObjectMeta{Namespace: routerNamespace, GenerateName: "traefik-held-" + runID + "-", Labels: d.Spec.Template.Labels},
 		Spec:       *d.Spec.Template.Spec.DeepCopy(),
 	}
+	// The test never reads how a replica shuts down: it goes at once, and the next test does
+	// not wait for its graceful shutdown.
+	pod.Spec.TerminationGracePeriodSeconds = ptr.To[int64](1)
 	c := &pod.Spec.Containers[0]
 	c.Args = append(c.Args, "--providers.kubernetescrd.endpoint="+endpoint)
+	// A replica an earlier test left, still terminating, would answer the operator's reads
+	// in this test's place.
+	if err := routersSettle(kube); err != nil {
+		t.Fatalf("before the held router: %v", err)
+	}
 	if err := admin.Create(ctx, pod); err != nil {
 		t.Fatalf("the held router: %v", err)
 	}
-	t.Cleanup(func() { _ = admin.Delete(context.Background(), pod) })
+	t.Cleanup(func() {
+		if err := admin.Delete(context.Background(), pod); err != nil && !apierrors.IsNotFound(err) {
+			t.Errorf("delete the held router %s: %v", pod.Name, err)
+			return
+		}
+		if err := routersSettle(kube); err != nil {
+			t.Errorf("after the held router %s: %v", pod.Name, err)
+		}
+	})
 	deadline := time.Now().Add(3 * time.Minute)
 	for {
 		p, err := kube.CoreV1().Pods(routerNamespace).Get(ctx, pod.Name, metav1.GetOptions{})
@@ -182,6 +199,33 @@ func heldRouter(t *testing.T, kube kubernetes.Interface, endpoint string) *corev
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("the held router %s is not ready after three minutes: %+v", pod.Name, p.Status)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+// routersSettle waits until no router pod is terminating. A terminating replica stops serving
+// its API before it goes, and the operator reads every router pod that has an address,
+// terminating or not (routes.Routers.Drained): it refuses every retirement while one is there.
+func routersSettle(kube kubernetes.Interface) error {
+	ctx := context.Background()
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		list, err := kube.CoreV1().Pods(routerNamespace).List(ctx, metav1.ListOptions{LabelSelector: routerSelector})
+		if err != nil {
+			return fmt.Errorf("list the router pods: %w", err)
+		}
+		var terminating []string
+		for _, p := range list.Items {
+			if p.DeletionTimestamp != nil {
+				terminating = append(terminating, p.Name)
+			}
+		}
+		if len(terminating) == 0 {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("router pods %v are still terminating after two minutes", terminating)
 		}
 		time.Sleep(time.Second)
 	}
@@ -280,6 +324,30 @@ func waitInstalls(t *testing.T, r routes.Routers, ns, name string, want bool, po
 			t.Fatalf("router pods %v did not reach installs(%s/%s) = %v within two minutes", pending, ns, name, want)
 		}
 		time.Sleep(time.Second)
+	}
+}
+
+// A held router is gone when the test that holds it ends. A replica still terminating answers
+// no read of its API, and the operator, which reads every router pod with an address, refuses
+// every retirement for it: the next test that reads the routers would read the refusal of the
+// replica this one left, not of its own (the merge group of #1908, after a mutant's run of
+// TestRetirementWaitsForEveryRouterInstall).
+func TestAHeldRouterIsGoneWhenItsTestEnds(t *testing.T) {
+	kube, err := kubernetes.NewForConfig(adminCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var held *corev1.Pod
+	t.Run("hold", func(t *testing.T) {
+		endpoint, _ := apiProxy(t)
+		held = heldRouter(t, kube, endpoint)
+	})
+	if held == nil {
+		t.Fatal("the held router did not start")
+	}
+	p, err := kube.CoreV1().Pods(routerNamespace).Get(context.Background(), held.Name, metav1.GetOptions{})
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("the held router %s is still there after its test ended (deletion %v, %v): the next test reads it", held.Name, p.GetDeletionTimestamp(), err)
 	}
 }
 
@@ -389,8 +457,11 @@ func TestRetirementWaitsForEveryRouterInstall(t *testing.T) {
 	}
 
 	_, err = rs.PlanRetire(ctx, env, 1, r1)
-	if !errors.Is(err, roots.ErrNotRetirable) || !strings.Contains(err.Error(), held.Name+" installs "+r1) {
-		t.Fatalf("the retirement of %s was decided while router %s still routes to it: %v", r1, held.Name, err)
+	switch {
+	case err == nil:
+		t.Fatalf("the retirement of %s was decided while router %s still routes to it", r1, held.Name)
+	case !errors.Is(err, roots.ErrNotRetirable) || !strings.Contains(err.Error(), held.Name+" installs "+r1):
+		t.Fatalf("the retirement of %s was refused, but not for router %s, which still routes to it: the test proves nothing: %v", r1, held.Name, err)
 	}
 
 	// The held replica's provider catches up: srv-r1 is retired.
