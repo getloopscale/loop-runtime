@@ -340,8 +340,9 @@ func TestCIJobsSkipOnlyWhenPriorVerdictReusedTheirInputs(t *testing.T) {
 	if !ok {
 		t.Fatal("ci.yml has no prior-verdict job")
 	}
-	if pv.If != "github.event_name == 'push' || github.event_name == 'merge_group'" {
-		t.Errorf("prior-verdict must run on a push and a merge group only, if %q", pv.If)
+	// And on a dispatch with reuse_audit, the nightly run without reuse, where it only reports.
+	if pv.If != "github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.reuse_audit)" {
+		t.Errorf("prior-verdict must run on a push, a merge group and a reuse audit only, if %q", pv.If)
 	}
 	ran := false
 	for _, step := range pv.Steps {

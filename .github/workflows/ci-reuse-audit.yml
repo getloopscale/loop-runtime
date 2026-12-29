@@ -1,0 +1,38 @@
+# ci-reuse-audit: every night, a run of ci.yml on develop's head with no reuse at all. Its
+# prior-verdict only reports which job verdicts a merge group would have reused (ci.yml,
+# reuse_audit), every job runs, and its reuse-audit job opens an issue, or comments on the open
+# one, where a job whose verdict would have been reused fails. That is the check on what the
+# merge queue skips while CI_JOB_REUSE is on (.github/scripts/ci_job_inputs.py).
+#
+# GitHub runs a schedule from the default branch (main), so this starts once it is released
+# there; until then, dispatch it by hand.
+name: ci-reuse-audit
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch: {}
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-reuse-audit
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # curl, not gh: the workflows also run where the runner has no GitHub CLI
+      # (infra/tests/unit/workflow_no_gh_cli_test.go).
+      - name: Run ci.yml on develop without reuse
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 3 -X POST -H "Authorization: Bearer ${TOKEN}" -H "Accept: application/vnd.github+json" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/dispatches" \
+            -d '{"ref":"develop","inputs":{"reuse_audit":"true"}}'
+          echo "dispatched ci.yml on develop with reuse_audit; its reuse-audit job reports"
