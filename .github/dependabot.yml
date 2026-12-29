@@ -4,10 +4,14 @@
 # Pull requests target develop, where all work lands; main only receives releases.
 # Dependabot reads this file from the default branch, main, so a change here takes effect
 # with the release that carries it.
-# Every update of an ecosystem, major and digest ones included, comes in one pull request a
-# week that spans all of its directories. One pull request per update left 26 of them open on
-# 2026-12-28, each with its own CI run. A major update that breaks the group is held back with
-# `@dependabot ignore <dependency> major` on that pull request, which then rebuilds without it.
+# Each ecosystem opens at most two pull requests a week, each spanning all of its directories:
+# one with its major updates and one with everything else (minor, patch and digest). One pull
+# request per update left 26 of them open on 2026-12-28, each with its own CI run. With one
+# group per ecosystem, a github-actions pull request carried four major updates among patch
+# bumps, and setup-go v6's GOTOOLCHAIN=local broke the merge queue. Dependabot puts a
+# dependency in the first group it matches, so the major group comes first. A major update
+# that breaks its pull request is held back with `@dependabot ignore <dependency> major`.
+# infra/tests/unit/dependabot_major_group_test.go fails when an ecosystem lacks that split.
 #
 # Directories left out on purpose:
 #   - infra/tests/e2e/fixtures/broken-build, malicious-dockerfile and the livetest
@@ -39,7 +43,11 @@ updates:
       prefix: build
       include: scope
     groups:
-      go:
+      go-major:
+        update-types: [major]
+        patterns:
+          - "*"
+      go-non-major:
         patterns:
           - "*"
 
@@ -59,7 +67,11 @@ updates:
       prefix: build
       include: scope
     groups:
-      npm:
+      npm-major:
+        update-types: [major]
+        patterns:
+          - "*"
+      npm-non-major:
         patterns:
           - "*"
 
@@ -91,7 +103,11 @@ updates:
       prefix: build
       include: scope
     groups:
-      docker:
+      docker-major:
+        update-types: [major]
+        patterns:
+          - "*"
+      docker-non-major:
         patterns:
           - "*"
 
@@ -110,6 +126,10 @@ updates:
       prefix: ci
       include: scope
     groups:
-      github-actions:
+      github-actions-major:
+        update-types: [major]
+        patterns:
+          - "*"
+      github-actions-non-major:
         patterns:
           - "*"

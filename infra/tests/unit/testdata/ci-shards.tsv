@@ -814,6 +814,7 @@
 2	TestEveryApplyDesignCheckRunsInTheGroupItWasMeasuredIn	1.00
 2	TestEveryBranchIsScannedForSecretsOnPush	0.01
 2	TestEveryDeliveryCheckRunsInExactlyOneGroupOfTheMatrix	0.21
+2	TestEveryDependabotEcosystemOpensMajorUpdatesInTheirOwnPullRequest	0.01
 2	TestEveryGoInstallInCIReadsTheWorkspaceToolchain	0.05
 2	TestEveryInfraTestPackageRunsInCIOrSaysWhyNot	1.00
 2	TestEveryJourneyGroupCanBePickedAlone	1.00
