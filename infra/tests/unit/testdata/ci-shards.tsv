@@ -117,6 +117,8 @@
 0	TestPreprodSyncStagesRunAloneAndHandTheirLoadBalancersOn	2.39
 0	TestPreprodSyncsEachClusterAfterTheLoadBalancersItReads	1.71
 0	TestPriorVerdictReusesWhatAGreenFullTierRunAtTheSameInputsVerified	0.61
+0	TestProdHostDisksCopyAnEarlierInstallOntoTheDisks	1.00
+0	TestProdHostDisksRefuseToFormatAnImageThatHoldsAnotherFilesystem	1.00
 0	TestProdHostFirewallOpensHTTPSToCloudflareOnly	1.00
 0	TestProdHostRefusesAPodCIDRThatOverlapsADockerNetwork	1.00
 0	TestProdHostSecretsRefusesADirectoryOthersCanList	1.00
@@ -501,6 +503,7 @@
 1	TestPriorVerdictTriesTheCandidatesInOrder	0.11
 1	TestPrivateModuleDockerfilesTakeTheGitHost	0.00
 1	TestProdHostCIDRsStayOutOfEveryStagingRange	1.00
+1	TestProdHostDisksGiveProductionItsOwnFilesystems	1.00
 1	TestProdHostInstallRunsK3sWithItsOwnStateAndLeavesDockerAlone	1.00
 1	TestProdHostSecretsNamesTheOwnerFilesThatAreMissing	1.00
 1	TestProdHostSecretsWritesEverySecretTheReleasesReadAndPrintsNoValue	1.00
@@ -880,6 +883,7 @@
 2	TestPreprodPreflightOfOpenBaoAsksOnlyTheSecretsCluster	0.07
 2	TestPreprodRunsStagingsJourneysLessTheDeclaredOnes	4.76
 2	TestPreprodSyncStageRefusesWithoutTheAppRole	0.08
+2	TestProdHostDisksRefuseALogBindOffTheRuntimeDisk	1.00
 2	TestProdHostInstallRefusesABinaryThatIsNotThePinnedRelease	1.00
 2	TestProdHostSecretsKeepsWhatItGeneratedAndTouchesNoOwnerFile	1.00
 2	TestProdHostSecretsRefusesAFileOthersCanRead	1.00

@@ -18,6 +18,10 @@ import (
 // $STUB/subnet-<name>, and refuses anything but reading them. curl serves $STUB/k3s as the
 // release's binary. ufw lists $STUB/ufw-status; findmnt lists $STUB/mounts; iptables-save
 // prints $STUB/iptables and iptables-restore keeps what it is given in $STUB/iptables-restored.
+// mkfs.xfs marks the image it formats, and blkid reports xfs only for a marked one. A path is
+// a mount point when $STUB/mountpoint exists. findmnt --target answers that a path ending in
+// /storage is its own mount point and any other sits on its parent's, unless
+// $STUB/target-<base name> names another mount point.
 var prodHostCommands = map[string]string{
 	"docker": `echo "docker $*" >>"$STUB/calls"
 case "$*" in
@@ -36,8 +40,20 @@ exit 0`,
 	"k3s": `echo "k3s $*" >>"$STUB/calls"
 [[ "$*" == "kubectl apply -f -" ]] && { cat >"$STUB/applied"; echo "secret/applied"; }
 exit 0`,
-	"findmnt":           `cat "$STUB/mounts" 2>/dev/null || true`,
-	"umount":            `echo "umount $*" >>"$STUB/calls"`,
+	"findmnt": `if [[ "$*" == *--target* ]]; then
+  t="${*: -1}"; b="${t##*/}"
+  if [[ -f "$STUB/target-$b" ]]; then cat "$STUB/target-$b"; elif [[ $b == storage ]]; then echo "$t"; else echo "${t%/*}"; fi
+else cat "$STUB/mounts" 2>/dev/null || true; fi`,
+	"fallocate":  `echo "fallocate $*" >>"$STUB/calls"; : >"${*: -1}"`,
+	"mkfs.xfs":   `echo "mkfs.xfs $*" >>"$STUB/calls"; echo XFS-OF-THE-TEST >"${*: -1}"`,
+	"blkid":      `grep -q XFS-OF-THE-TEST "${*: -1}" && echo xfs`,
+	"mount":      `echo "mount $*" >>"$STUB/calls"; echo "${*: -1}" >>"$STUB/mounted"`,
+	"mountpoint": `[[ -f $STUB/mountpoint ]]`,
+	"rsync":      `echo "rsync $*" >>"$STUB/calls"`,
+	// A loop mount the test made hides nothing, so umount empties the directory it was
+	// made on, as the real one shows the empty mount point again.
+	"umount": `echo "umount $*" >>"$STUB/calls"
+if grep -qxF -- "${*: -1}" "$STUB/mounted" 2>/dev/null; then find "${*: -1}" -mindepth 1 -delete; fi`,
 	"ip":                `echo "ip $*" >>"$STUB/calls"`,
 	"kill":              `echo "kill $*" >>"$STUB/calls"`,
 	"iptables-save":     `cat "$STUB/iptables"`,
@@ -300,5 +316,164 @@ COMMIT
 		if strings.Contains(restored, gone) {
 			t.Errorf("uninstall kept k3s's chain %s:\n%s", gone, restored)
 		}
+	}
+}
+
+// The disks prod-host.sh mounts: production's state, its volumes and its pod logs each on a
+// filesystem of its own, so neither side can fill the disk the other runs on.
+func TestProdHostDisksGiveProductionItsOwnFilesystems(t *testing.T) {
+	h := newProdHost(t, nil)
+	if out, err := h.run("install"); err != nil {
+		t.Fatalf("install: %v\n%s", err, out)
+	}
+	calls := h.stub.calls()
+	for _, want := range []string{
+		"fallocate --length 24G " + h.path("var/lib/loopscale-prod-disks/runtime.img.new"),
+		"fallocate --length 32G " + h.path("var/lib/loopscale-prod-disks/storage.img.new"),
+		"mkfs.xfs -q -L lsp-runtime " + h.path("var/lib/loopscale-prod-disks/runtime.img.new"),
+		"mkfs.xfs -q -L lsp-storage " + h.path("var/lib/loopscale-prod-disks/storage.img.new"),
+		"systemctl enable --now --quiet var-lib-loopscale\\x2dprod.mount",
+		"systemctl enable --now --quiet var-lib-loopscale\\x2dprod-storage.mount var-log-pods.mount",
+	} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("install did not run %q:\n%s", want, calls)
+		}
+	}
+	// mkfs.xfs refuses a label longer than 12 characters.
+	for _, line := range strings.Split(calls, "\n") {
+		if f := strings.Fields(line); len(f) > 3 && f[0] == "mkfs.xfs" && f[2] == "-L" && len(f[3]) > 12 {
+			t.Errorf("XFS label %q is longer than the 12 characters mkfs.xfs accepts", f[3])
+		}
+	}
+	if strings.Index(calls, "var-lib-loopscale\\x2dprod.mount") > strings.Index(calls, "systemctl start loopscale-prod-k3s.service") {
+		t.Errorf("k3s started before its disks were mounted:\n%s", calls)
+	}
+	units := h.path("etc/systemd/system")
+	for name, want := range map[string][]string{
+		`var-lib-loopscale\x2dprod.mount`: {"What=/var/lib/loopscale-prod-disks/runtime.img", "Where=/var/lib/loopscale-prod\n", "Type=xfs", "Options=loop,noatime"},
+		`var-lib-loopscale\x2dprod-storage.mount`: {"What=/var/lib/loopscale-prod-disks/storage.img", "Where=/var/lib/loopscale-prod/storage\n", "Type=xfs",
+			`Requires=var-lib-loopscale\x2dprod.mount`},
+		"var-log-pods.mount":         {"What=/var/lib/loopscale-prod/pod-logs\n", "Where=/var/log/pods\n", "Options=bind", `Requires=var-lib-loopscale\x2dprod.mount`},
+		"loopscale-prod-k3s.service": {"RequiresMountsFor=/var/lib/loopscale-prod /var/lib/loopscale-prod/storage /var/log/pods"},
+	} {
+		b, err := os.ReadFile(filepath.Join(units, name))
+		if err != nil {
+			t.Errorf("no unit %s: %v", name, err)
+			continue
+		}
+		for _, w := range want {
+			if !strings.Contains(string(b), w) {
+				t.Errorf("%s lacks %q:\n%s", name, w, b)
+			}
+		}
+	}
+	config, err := os.ReadFile(h.path("etc/rancher/k3s/config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []string{"container-log-max-size=10Mi", "container-log-max-files=3"} {
+		if !strings.Contains(string(config), w) {
+			t.Errorf("the kubelet's logs are not capped (%s):\n%s", w, config)
+		}
+	}
+	// A second run, with the disks mounted, leaves the images and their data as they are.
+	if err := os.WriteFile(filepath.Join(h.stub.dir, "mountpoint"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.stub.dir, "calls"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := h.run("disks"); err != nil {
+		t.Fatalf("disks again: %v\n%s", err, out)
+	}
+	if c := h.stub.calls(); strings.Contains(c, "mkfs") || strings.Contains(c, "fallocate") {
+		t.Errorf("disks formatted again:\n%s", c)
+	}
+}
+
+func TestProdHostDisksRefuseToFormatAnImageThatHoldsAnotherFilesystem(t *testing.T) {
+	h := newProdHost(t, nil)
+	img := h.path("var/lib/loopscale-prod-disks/runtime.img")
+	if err := os.MkdirAll(filepath.Dir(img), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(img, []byte("an ext4 filesystem with production's data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := h.run("disks")
+	if err == nil || !strings.Contains(out, "refusing to format it") {
+		t.Fatalf("disks accepted an image that holds another filesystem: %v\n%s", err, out)
+	}
+	if b, _ := os.ReadFile(img); string(b) != "an ext4 filesystem with production's data" {
+		t.Errorf("disks changed the image: %q", b)
+	}
+	if strings.Contains(h.stub.calls(), "mkfs.xfs -q -L lsp-runtime") {
+		t.Errorf("disks formatted the image:\n%s", h.stub.calls())
+	}
+}
+
+// The logs reach the runtime disk only through the bind's source: a source on the machine's
+// disk would put them back beside staging's.
+func TestProdHostDisksRefuseALogBindOffTheRuntimeDisk(t *testing.T) {
+	h := newProdHost(t, map[string]string{"target-pod-logs": "/\n"})
+	out, err := h.run("disks")
+	if err == nil || !strings.Contains(out, "is not on the runtime disk") {
+		t.Fatalf("disks bound /var/log/pods to a source off the runtime disk: %v\n%s", err, out)
+	}
+	if strings.Contains(h.stub.calls(), "var-log-pods.mount") {
+		t.Errorf("disks mounted the bind anyway:\n%s", h.stub.calls())
+	}
+}
+
+// An install from before the disks: its state is copied onto them only with k3s stopped,
+// and the original stays until drop-pre-disks.
+func TestProdHostDisksCopyAnEarlierInstallOntoTheDisks(t *testing.T) {
+	h := newProdHost(t, map[string]string{"active": ""})
+	for _, p := range []string{"var/lib/loopscale-prod/k3s/server/db/state.db", "var/lib/loopscale-prod/storage/pvc-1/PG_VERSION", "var/log/pods/ns_pod_1/c/0.log"} {
+		if err := os.MkdirAll(filepath.Dir(h.path(p)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(h.path(p), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := h.run("disks"); err == nil || !strings.Contains(out, "stop it first") {
+		t.Fatalf("disks copied the state of a running k3s: %v\n%s", err, out)
+	}
+	if err := os.Remove(filepath.Join(h.stub.dir, "active")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := h.run("disks"); err != nil {
+		t.Fatalf("disks: %v\n%s", err, out)
+	}
+	calls := h.stub.calls()
+	newDir := h.path("var/lib/loopscale-prod-disks/new")
+	for _, want := range []string{
+		"mount -o loop,noatime " + h.path("var/lib/loopscale-prod-disks/runtime.img") + " " + newDir,
+		"mount -o loop,noatime " + h.path("var/lib/loopscale-prod-disks/storage.img") + " " + newDir + "/storage",
+		"rsync -aHAX --numeric-ids --exclude=/storage/ " + h.path("var/lib/loopscale-prod") + "/ " + newDir + "/",
+		"rsync -aHAX --numeric-ids " + h.path("var/lib/loopscale-prod/storage") + "/ " + newDir + "/storage/",
+		"rsync -aHAX --numeric-ids " + h.path("var/log/pods") + "/ " + newDir + "/pod-logs/",
+	} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("disks did not run %q:\n%s", want, calls)
+		}
+	}
+	for _, kept := range []string{"var/lib/loopscale-prod.pre-disks/k3s/server/db/state.db", "var/log/pods.pre-disks/ns_pod_1/c/0.log"} {
+		if _, err := os.Stat(h.path(kept)); err != nil {
+			t.Errorf("the original %s is gone before drop-pre-disks: %v", kept, err)
+		}
+	}
+	if out, err := h.run("drop-pre-disks"); err == nil {
+		t.Fatalf("drop-pre-disks removed the originals with the disk not mounted:\n%s", out)
+	}
+	if err := os.WriteFile(filepath.Join(h.stub.dir, "mountpoint"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := h.run("drop-pre-disks"); err != nil {
+		t.Fatalf("drop-pre-disks: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(h.path("var/lib/loopscale-prod.pre-disks")); err == nil {
+		t.Error("drop-pre-disks left the original state")
 	}
 }

@@ -16,8 +16,22 @@
 #   prod-host.sh check-cidrs
 #       Fails when the pod or the service CIDR overlaps a network of the machine: every
 #       Docker network's subnets and the staging ranges in STAGING_RANGES.
+#   prod-host.sh disks
+#       Production's own fixed-size filesystems, so it can never fill the disk staging runs
+#       on, nor staging fill its own (the kubelet's eviction then measures these alone):
+#       runtime (RUNTIME_SIZE: k3s with its containerd images, the kubelet, and
+#       /var/log/pods bound from it) and storage (STORAGE_SIZE: the volumes). Each is an XFS
+#       file in DISKS, allocated in full, loop-mounted by a systemd mount unit that k3s
+#       requires. An image that already holds a filesystem is never formatted again. State
+#       already in DATA, from an install before the disks, is copied onto them with k3s
+#       stopped (prod-host.sh stop) and kept beside them as DATA.pre-disks until
+#       drop-pre-disks.
+#   prod-host.sh stop
+#       Stops the unit and ends its pods' processes, leaving the disks mounted.
+#   prod-host.sh drop-pre-disks
+#       Removes DATA.pre-disks and /var/log/pods.pre-disks once the disks are mounted.
 #   prod-host.sh install
-#       check-cidrs, then k3s K3S_VERSION, its binary verified against K3S_SHA256, as the unit
+#       check-cidrs, disks, then k3s K3S_VERSION, its binary verified against K3S_SHA256, as the unit
 #       loopscale-prod-k3s.service (CPUWeight and MemoryMin over the Docker engine's
 #       default), its configuration, and /etc/loopscale-prod/secrets (mode 700) for the
 #       files the owner writes.
@@ -34,9 +48,9 @@
 #       value is printed, and nothing in the directory is replaced or removed.
 #   prod-host.sh uninstall
 #       Stops the unit, ends the processes in its cgroup, and removes only what install
-#       wrote: the binary, the unit, /etc/rancher/{k3s,node}, /run/k3s, everything under
-#       /var/lib/loopscale-prod (k3s state, kubelet, volumes), k3s's own iptables chains and
-#       the `loopscale-prod` ufw rules. The secrets the owner wrote stay.
+#       wrote: the binary, the units, /etc/rancher/{k3s,node}, /run/k3s, the disks and their
+#       images (k3s state, kubelet, volumes, pod logs), k3s's own iptables chains and the
+#       `loopscale-prod` ufw rules. The secrets the owner wrote stay.
 #       The Docker engine, its containers, networks and volumes, and the staging firewall
 #       rules stay as they are.
 #
@@ -71,7 +85,21 @@ CONFIG_DIR="$ROOT/etc/rancher/k3s"
 # and the volumes (local-path). /etc/rancher holds its configuration and node password.
 DATA=/var/lib/loopscale-prod
 STORAGE="$DATA/storage"
-STATE_DIRS=("$ROOT$DATA" "$ROOT/etc/rancher/k3s" "$ROOT/etc/rancher/node" "$ROOT/run/k3s")
+POD_LOGS=/var/log/pods
+# The kubelet writes container logs to /var/log/pods, a path it cannot move; nothing else on
+# the machine writes there (the staging kind nodes keep theirs inside their containers).
+POD_LOGS_SOURCE="$DATA/pod-logs"
+DISKS=/var/lib/loopscale-prod-disks
+# runtime: about 6 GB of images with every release, twice that while an upgrade's old images
+# wait for the kubelet's garbage collection, the kubelet's own state, and the logs capped by
+# container-log-max-size and container-log-max-files (about 25 containers of 30 MiB), with
+# room left above the kubelet's 15% image and 10% eviction thresholds.
+RUNTIME_SIZE=24G
+# storage: platform-postgres's volumes (20 GiB of data and 5 GiB of WAL declared, which
+# local-path does not enforce), with room for XFS's metadata. WAL that cannot be archived
+# fills this filesystem and stops production's database, never staging.
+STORAGE_SIZE=32G
+STATE_DIRS=("$ROOT$DATA" "$ROOT$DATA.pre-disks" "$ROOT$POD_LOGS.pre-disks" "$ROOT/etc/rancher/k3s" "$ROOT/etc/rancher/node" "$ROOT/run/k3s" "$ROOT$DISKS")
 SECRETS="$ROOT/etc/loopscale-prod/secrets"
 UNITS="$ROOT/etc/systemd/system"
 CGROUP="$ROOT/sys/fs/cgroup/system.slice/$UNIT/cgroup.procs"
@@ -157,6 +185,8 @@ node-name: loopscale-prod
 data-dir: $DATA/k3s
 kubelet-arg:
   - root-dir=$DATA/kubelet
+  - container-log-max-size=10Mi
+  - container-log-max-files=3
 default-local-storage-path: $STORAGE
 write-kubeconfig-mode: \"0600\"
 secrets-encryption: true
@@ -168,11 +198,146 @@ disable:
   mv -f "$CONFIG_DIR/config.yaml.new" "$CONFIG_DIR/config.yaml"
 }
 
+# mount_unit <path>: the name systemd gives the mount unit of an absolute path.
+mount_unit() {
+  local path="${1#/}"
+  path="${path//-/\\x2d}"
+  echo "${path//\//-}.mount"
+}
+
+# fs_target <path>: the mount point of the filesystem that holds path.
+fs_target() { findmnt --noheadings --output TARGET --target "$1"; }
+
+# image <name> <size>: DISKS/<name>.img, allocated in full and formatted XFS once. An image
+# that already holds a filesystem is left as it is: its data is production's.
+image() {
+  local img="$ROOT$DISKS/$1.img" type
+  if [[ ! -e $img ]]; then
+    # An XFS label holds 12 characters at most.
+    (umask 077; fallocate --length "$2" "$img.new")
+    mkfs.xfs -q -L "lsp-$1" "$img.new"
+    mv -f "$img.new" "$img"
+    return
+  fi
+  type="$(blkid --output value --match-tag TYPE "$img" || true)"
+  [[ $type == xfs ]] || fail "$img exists and holds no XFS filesystem ($type): refusing to format it"
+}
+
+# write_mount <where> <what> <type> <options> [<after>]: a mount unit of production's.
+write_mount() {
+  local where="$1" what="$2" type="$3" options="$4" after="${5:-}" deps=""
+  if [[ -n $after ]]; then
+    deps="Requires=$after
+After=$after
+"
+  fi
+  printf '%s\n' "# One of production's own filesystems (prod-host.sh disks).
+[Unit]
+Description=LoopScale production: $where
+${deps}Before=$UNIT
+
+[Mount]
+What=$what
+Where=$where
+Type=$type
+Options=$options
+
+[Install]
+WantedBy=multi-user.target" >"$UNITS/$(mount_unit "$where")"
+}
+
+# copy_onto_disks: state an install before the disks left in DATA and POD_LOGS, copied onto
+# the new filesystems with k3s stopped, the originals kept as *.pre-disks.
+copy_onto_disks() {
+  systemctl is-active --quiet "$UNIT" && fail "$UNIT is running: stop it first (prod-host.sh stop)"
+  local new="$ROOT$DISKS/new"
+  install -d -m 700 "$new"
+  mount -o loop,noatime "$ROOT$DISKS/runtime.img" "$new"
+  install -d -m 700 "$new/storage" "$new/pod-logs"
+  mount -o loop,noatime "$ROOT$DISKS/storage.img" "$new/storage"
+  rsync -aHAX --numeric-ids --exclude=/storage/ "$ROOT$DATA/" "$new/"
+  rsync -aHAX --numeric-ids "$ROOT$STORAGE/" "$new/storage/"
+  if [[ -d $ROOT$POD_LOGS ]]; then
+    rsync -aHAX --numeric-ids "$ROOT$POD_LOGS/" "$new/pod-logs/"
+  fi
+  umount "$new/storage"
+  umount "$new"
+  rmdir "$new"
+  mv "$ROOT$DATA" "$ROOT$DATA.pre-disks"
+  if [[ -d $ROOT$POD_LOGS ]]; then
+    mv "$ROOT$POD_LOGS" "$ROOT$POD_LOGS.pre-disks"
+  fi
+  echo "prod-host.sh: state copied onto the disks; the originals are in $DATA.pre-disks and $POD_LOGS.pre-disks"
+}
+
+disks() {
+  install -d -m 700 "$ROOT$DISKS"
+  image runtime "$RUNTIME_SIZE"
+  image storage "$STORAGE_SIZE"
+  if [[ -d $ROOT$DATA ]] && ! mountpoint -q "$ROOT$DATA" && [[ -n "$(ls -A "$ROOT$DATA")" ]]; then
+    copy_onto_disks
+  fi
+  install -d -m 700 "$ROOT$DATA"
+  install -d -m 755 "$ROOT$POD_LOGS" "$UNITS"
+  local runtime storage logs
+  runtime="$(mount_unit "$DATA")"
+  storage="$(mount_unit "$STORAGE")"
+  logs="$(mount_unit "$POD_LOGS")"
+  write_mount "$DATA" "$DISKS/runtime.img" xfs loop,noatime
+  write_mount "$STORAGE" "$DISKS/storage.img" xfs loop,noatime "$runtime"
+  write_mount "$POD_LOGS" "$POD_LOGS_SOURCE" none bind "$runtime"
+  systemctl daemon-reload
+  systemctl enable --now --quiet "$runtime"
+  install -d -m 700 "$ROOT$STORAGE" "$ROOT$POD_LOGS_SOURCE"
+  # The bind is the logs' only way onto the runtime disk: a source on another filesystem
+  # would put them back on the machine's.
+  [[ "$(fs_target "$ROOT$POD_LOGS_SOURCE")" == "$ROOT$DATA" ]] ||
+    fail "$POD_LOGS_SOURCE is not on the runtime disk mounted at $DATA: refusing to bind $POD_LOGS to it"
+  systemctl enable --now --quiet "$storage" "$logs"
+  [[ "$(fs_target "$ROOT$STORAGE")" == "$ROOT$STORAGE" ]] || fail "$STORAGE is not mounted from its disk"
+  echo "prod-host.sh: $DATA ($RUNTIME_SIZE), $STORAGE ($STORAGE_SIZE) and $POD_LOGS on production's own disks"
+}
+
+# stop_k3s: the unit, then the processes left in its cgroup (KillMode=process keeps the
+# containers' shims running when k3s stops; they are this unit's, by their cgroup).
+stop_k3s() {
+  if systemctl is-active --quiet "$UNIT"; then
+    systemctl stop "$UNIT"
+  fi
+  if [[ -r $CGROUP ]]; then
+    local pid
+    while read -r pid; do
+      [[ -n $pid ]] && kill -9 "$pid" 2>/dev/null || true
+    done <"$CGROUP"
+  fi
+}
+
+# unmount_pods: the mounts k3s's pods left under /run/k3s and the kubelet's root.
+unmount_pods() {
+  local mount
+  for mount in $(findmnt --list --noheadings --output TARGET | grep -E "^($ROOT/run/k3s|$ROOT$DATA/kubelet)/" | sort -r); do
+    umount "$mount" || umount --lazy "$mount"
+  done
+}
+
+stop() {
+  stop_k3s
+  unmount_pods
+  echo "prod-host.sh: $UNIT stopped; the disks stay mounted"
+}
+
+drop_pre_disks() {
+  mountpoint -q "$ROOT$DATA" || fail "$DATA is not mounted from its disk: keeping $DATA.pre-disks"
+  rm -rf "$ROOT$DATA.pre-disks" "$ROOT$POD_LOGS.pre-disks"
+  echo "prod-host.sh: removed $DATA.pre-disks and $POD_LOGS.pre-disks"
+}
+
 install_host() {
   check_cidrs
   install_binary
+  disks
   write_config
-  install -d -m 700 "$ROOT$DATA" "$ROOT$STORAGE" "$ROOT/etc/loopscale-prod" "$SECRETS"
+  install -d -m 700 "$ROOT/etc/loopscale-prod" "$SECRETS"
   install -d -m 755 "$UNITS"
   install -m 644 "$HERE/systemd/$UNIT" "$UNITS/$UNIT"
   systemctl daemon-reload
@@ -214,22 +379,17 @@ remove_rules() {
 }
 
 uninstall() {
-  if systemctl is-active --quiet "$UNIT"; then
-    systemctl stop "$UNIT"
-  fi
-  # KillMode=process leaves the containers' shims running when k3s stops; they are this
-  # unit's, by their cgroup, and nothing else is.
-  if [[ -r $CGROUP ]]; then
-    local pid
-    while read -r pid; do
-      [[ -n $pid ]] && kill -9 "$pid" 2>/dev/null || true
-    done <"$CGROUP"
-  fi
+  stop_k3s
   systemctl disable --quiet "$UNIT" 2>/dev/null || true
   rm -f "$UNITS/$UNIT"
+  local unit
+  for unit in "$(mount_unit "$POD_LOGS")" "$(mount_unit "$STORAGE")" "$(mount_unit "$DATA")"; do
+    systemctl disable --now --quiet "$unit" 2>/dev/null || true
+    rm -f "$UNITS/$unit"
+  done
   systemctl daemon-reload
   local mount
-  for mount in $(findmnt --list --noheadings --output TARGET | grep -E "^($ROOT/run/k3s|$ROOT$DATA)(/|$)" | sort -r); do
+  for mount in $(findmnt --list --noheadings --output TARGET | grep -E "^($ROOT/run/k3s|$ROOT$DATA|$ROOT$POD_LOGS)(/|$)" | sort -r); do
     umount "$mount" || umount --lazy "$mount"
   done
   ip link delete cni0 2>/dev/null || true
@@ -245,9 +405,12 @@ uninstall() {
 
 case "${1:-}" in
   check-cidrs) check_cidrs ;;
+  disks) disks ;;
+  stop) stop ;;
+  drop-pre-disks) drop_pre_disks ;;
   install) install_host ;;
   firewall) firewall ;;
   secrets) apply_secrets ;;
   uninstall) uninstall ;;
-  *) fail "usage: prod-host.sh check-cidrs|install|firewall|secrets|uninstall" ;;
+  *) fail "usage: prod-host.sh check-cidrs|disks|stop|drop-pre-disks|install|firewall|secrets|uninstall" ;;
 esac

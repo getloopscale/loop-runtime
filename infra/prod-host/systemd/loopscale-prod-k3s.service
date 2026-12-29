@@ -5,6 +5,8 @@ Description=LoopScale production on k3s
 Documentation=https://github.com/getloopscale/loop-runtime/tree/develop/infra/prod-host
 Wants=network-online.target
 After=network-online.target
+# Production's own disks (prod-host.sh disks): k3s never starts on the machine's disk.
+RequiresMountsFor=/var/lib/loopscale-prod /var/lib/loopscale-prod/storage /var/log/pods
 
 [Service]
 Type=notify
