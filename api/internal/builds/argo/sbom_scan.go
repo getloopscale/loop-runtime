@@ -87,8 +87,11 @@ func (b *WorkflowBuilder) sbomScanWorkflow(s SBOMScan) (*forge.Workflow, error) 
 	}
 	const local = "/tmp/sbom.cdx.json"
 	image := s.Repository + "@" + s.Digest
-	// syft reports a missing image with the registry's MANIFEST_UNKNOWN or NAME_UNKNOWN; the
-	// scan exits sbomScanImageGoneExit for it, and 1 for anything else.
+	// syft reports a missing image with the registry's error code: a distribution registry
+	// answers MANIFEST_UNKNOWN both for a digest and for a repository it does not hold
+	// (testdata/syft, real syft output), and the registry API spec names NAME_UNKNOWN for a
+	// missing repository. The scan exits sbomScanImageGoneExit for those, and 1 for anything
+	// else, such as a registry that refuses the connection.
 	script := fmt.Sprintf(`set -u
 %s
 if ! syft scan registry:%s -o %s=%s 2>/tmp/syft.err; then

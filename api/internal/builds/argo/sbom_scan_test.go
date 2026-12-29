@@ -5,6 +5,7 @@ package argo
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -156,7 +157,11 @@ func TestAnSBOMScanResultReadsTheWorkflowsEnd(t *testing.T) {
 
 // The scan's script exits 3 when the registry says the image is not there, 1 when the scan
 // fails otherwise, and writes its three outputs when it succeeds. It runs here with stand-ins
-// for syft and aws.
+// for syft and aws. The stand-in for a failed scan prints what syft really printed:
+// testdata/syft holds the stderr of syft v1.57.2 (anchore/syft@1a72047f, the commit the
+// scanner image builds) scanning a distribution v3.0.0 registry for a digest it does not
+// hold, in a repository it holds and in one it does not, and scanning a registry that
+// refuses the connection.
 func TestTheSBOMScanScriptTellsAMissingImageFromAFailedScan(t *testing.T) {
 	wf, err := NewWorkflowBuilder(testInfraParams()).sbomScanWorkflow(testSBOMScan(0))
 	if err != nil {
@@ -172,9 +177,10 @@ func TestTheSBOMScanScriptTellsAMissingImageFromAFailedScan(t *testing.T) {
 		syft string
 		exit int
 	}{
-		"image gone": {"echo 'GET https://registry.test/v2/x/manifests/sha256:ab: MANIFEST_UNKNOWN: manifest unknown' >&2; exit 1", 3},
-		"failed":     {"echo 'connection refused' >&2; exit 1", 1},
-		"scanned":    {`for a; do case "$a" in cyclonedx-json=*) echo '{"components":[{},{}]}' > "${a#cyclonedx-json=}";; esac; done`, 0},
+		"digest gone":     {syftPrinting(t, "missing-digest"), 3},
+		"repository gone": {syftPrinting(t, "missing-repository"), 3},
+		"unreachable":     {syftPrinting(t, "unreachable"), 1},
+		"scanned":         {`for a; do case "$a" in cyclonedx-json=*) echo '{"components":[{},{}]}' > "${a#cyclonedx-json=}";; esac; done`, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			bin, tmp := t.TempDir(), t.TempDir()
@@ -226,4 +232,18 @@ func TestAScanWithoutItsSecretIsStranded(t *testing.T) {
 	if r, err := s.SBOMScanResult(ctx, scan.Name()); err != nil || r.State != SBOMScanStranded {
 		t.Errorf("a scan without its Secret reads %+v, %v; want stranded", r, err)
 	}
+}
+
+// syftPrinting is a stand-in for syft that prints the real stderr of testdata/syft/<name>.stderr
+// and fails as syft did (exit 1).
+func syftPrinting(t *testing.T, name string) string {
+	t.Helper()
+	path, err := filepath.Abs(filepath.Join("testdata", "syft", name+".stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("cat '%s' >&2; exit 1", path)
 }
