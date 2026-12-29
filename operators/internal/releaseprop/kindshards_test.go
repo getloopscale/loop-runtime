@@ -9,7 +9,6 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -47,8 +46,9 @@ func kindTests(t *testing.T) map[string]bool {
 }
 
 // The kind job runs in cells: `sequences` runs the tests one pattern names, and every
-// `cell-<part>` shard skips exactly those and runs its part of the others
-// (infra/tests/kind/operator-apply/part-pattern.sh), so every kind test runs once. A pattern
+// `cell-<part>` shard skips exactly those and runs the part of the others and of the mutants
+// that kind-shards.tsv gives it (infra/tests/kind/operator-apply/part-pattern.sh), so every kind
+// test and mutant runs once. A pattern
 // naming a test that no longer exists would leave the sequences shard green with nothing run,
 // and a missing part would leave its tests unrun.
 func TestKindShardsSplitTheTestsOnce(t *testing.T) {
@@ -124,43 +124,11 @@ func TestKindShardsSplitTheTestsOnce(t *testing.T) {
 			t.Errorf("the sequences shard names %s, which is no test of operators/internal/kindtest", name)
 		}
 	}
-	// The parts the workflow's pattern script picks cover every other test once.
-	seen := map[string]int{}
-	for p := 0; p < count; p++ {
-		var names strings.Builder
-		for name := range tests {
-			names.WriteString(name + "\n")
-		}
-		cmd := exec.Command("bash", "../../../infra/tests/kind/operator-apply/part-pattern.sh", fmt.Sprint(p), fmt.Sprint(count), seq.Run)
-		cmd.Stdin = strings.NewReader(names.String())
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("part-pattern.sh %d %d: %v", p, count, err)
-		}
-		pm := regexp.MustCompile(`^\^\(([A-Za-z0-9_|]+)\)\$$`).FindStringSubmatch(strings.TrimSpace(string(out)))
-		if pm == nil {
-			t.Fatalf("part %d: %q is not ^(TestA|TestB)$", p, out)
-		}
-		for _, name := range strings.Split(pm[1], "|") {
-			seen[name]++
-		}
-	}
 	sequences := map[string]bool{}
 	for _, name := range strings.Split(m[1], "|") {
 		sequences[name] = true
 	}
-	for name := range tests {
-		want := 1
-		switch {
-		case name == "TestMain" || sequences[name]:
-			want = 0
-		case name == "TestMutationsAreCaught":
-			want = count // each part runs its share of the mutants
-		}
-		if seen[name] != want {
-			t.Errorf("%s runs in %d cell parts, want %d", name, seen[name], want)
-		}
-	}
+	checkKindShardList(t, tests, sequences, count)
 }
 
 // nightlyWorkflow runs the long run of the release sequence property every night.

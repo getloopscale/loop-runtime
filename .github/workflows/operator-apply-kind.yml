@@ -57,9 +57,10 @@ jobs:
     timeout-minutes: ${{ (inputs.sequences || inputs.seed) && 360 || 30 }}
     # Seven cells, each with its own share of the tests. `sequences` runs the release sequence
     # property, ok-fail-fail-ok and their mutants; the `cell-<part>` shards skip exactly those,
-    # and each runs every `parts`-th of the other tests and that share of the mutants of
-    # TestMutationsAreCaught (infra/tests/kind/operator-apply/part-pattern.sh and
-    # MUTATIONTEST_SHARD), so every test runs in one shard
+    # and each runs the other tests and mutants of TestMutationsAreCaught that
+    # operators/internal/kindtest/testdata/kind-shards.tsv gives its part, by measured time
+    # (infra/tests/kind/operator-apply/part-pattern.sh and MUTATIONTEST_ONLY), so every test
+    # and every mutant runs in one shard
     # (releaseprop.TestKindShardsSplitTheTestsOnce). One `cell` shard took 15.8 min p50, 630 s of
     # them in go test, and held the merge queue's wall clock (10 of 10 merge groups,
     # 2026-12-28 and 29).
@@ -215,11 +216,12 @@ jobs:
             echo "replaying seed ${RELEASEPROP_SEED}"
           fi
           if [ -n "${PARTS}" ]; then
-            # The names from the sources: `go test -list` would run TestMain, which sets up the cell.
-            RUN="$(sed -nE 's/^func (Test[A-Za-z0-9_]*)\(t \*testing\.T\).*/\1/p' internal/kindtest/*_test.go \
-              | bash ../infra/tests/kind/operator-apply/part-pattern.sh "${PART}" "${PARTS}" "${SKIP}")"
-            export MUTATIONTEST_SHARD="${PART}/${PARTS}"
-            echo "part ${PART} of ${PARTS}: ${RUN}, mutants ${MUTATIONTEST_SHARD}"
+            # The part's tests and mutants, from the list that balances the parts by measured time.
+            list=internal/kindtest/testdata/kind-shards.tsv
+            RUN="$(bash ../infra/tests/kind/operator-apply/part-pattern.sh "$list" "${PART}")"
+            export MUTATIONTEST_ONLY="${RUNNER_TEMP}/kind-mutants"
+            bash ../infra/tests/kind/operator-apply/part-pattern.sh --mutants "$list" "${PART}" >"$MUTATIONTEST_ONLY"
+            echo "part ${PART} of ${PARTS}: ${RUN}, mutants: $(paste -sd'|' "$MUTATIONTEST_ONLY")"
           fi
           go test -tags kind -count=1 -timeout "${TIMEOUT}" -v ${RUN:+-run "${RUN}"} ${SKIP:+-skip "${SKIP}"} ./internal/kindtest/...
 

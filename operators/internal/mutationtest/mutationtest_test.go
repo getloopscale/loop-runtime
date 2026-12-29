@@ -5,6 +5,9 @@ package mutationtest_test
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -134,5 +137,37 @@ func TestShardsRunEveryMutantOnce(t *testing.T) {
 		if _, _, err := mutationtest.Shard(value); err == nil {
 			t.Errorf("Shard(%q) is no error, want one", value)
 		}
+	}
+}
+
+// A run keeps exactly the mutants the file of MUTATIONTEST_ONLY names, refuses a name the table
+// does not have, and refuses to be given a shard as well.
+func TestOnlyTheNamedMutantsRun(t *testing.T) {
+	table := []mutationtest.Mutant{{Name: "a"}, {Name: "b c"}, {Name: "d"}}
+	only := func(lines string) string {
+		path := filepath.Join(t.TempDir(), "only")
+		if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	got, err := mutationtest.Selected(table, "", only("d\nb c\n"))
+	if err != nil || !slices.Equal(got, []int{1, 2}) {
+		t.Errorf("Selected(d, b c) = %v, %v; want [1 2]", got, err)
+	}
+	if got, err := mutationtest.Selected(table, "", only("")); err != nil || len(got) != 0 {
+		t.Errorf("Selected(empty file) = %v, %v; want no mutant", got, err)
+	}
+	if _, err := mutationtest.Selected(table, "", only("a\nrenamed\n")); err == nil || !strings.Contains(err.Error(), "renamed") {
+		t.Errorf("Selected(a name the table does not have) = %v; want an error naming it", err)
+	}
+	if _, err := mutationtest.Selected(table, "0/2", only("a\n")); err == nil {
+		t.Error("Selected with a shard and a file is no error; want one")
+	}
+	if _, err := mutationtest.Selected(table, "", filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Error("Selected with a missing file is no error; want one")
+	}
+	if got, err := mutationtest.Selected(table, "1/2", ""); err != nil || !slices.Equal(got, []int{1}) {
+		t.Errorf("Selected(shard 1/2) = %v, %v; want [1]", got, err)
 	}
 }
