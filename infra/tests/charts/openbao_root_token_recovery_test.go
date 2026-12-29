@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/getloopscale/loop-runtime/infra/tests/internal/cishards"
 )
 
 // OpenBao answers 405 to generate-root unless a listener allows it, so once the ceremony has
@@ -100,7 +102,10 @@ func TestOnlyStagingDeploysReachTheRecoveryKeys(t *testing.T) {
 	}
 	found := map[string]bool{}
 	for _, file := range strings.Split(strings.TrimRight(string(out), "\x00"), "\x00") {
-		if strings.HasSuffix(file, "_test.go") || strings.HasSuffix(file, ".md") {
+		// A package's CI shard list (infra/tests/internal/cishards) names the package's
+		// tests, this one among them, and runs nothing.
+		if strings.HasSuffix(file, "_test.go") || strings.HasSuffix(file, ".md") ||
+			strings.HasSuffix(file, "/"+cishards.ListFile) {
 			continue
 		}
 		content, err := os.ReadFile(filepath.Join(root, file))
