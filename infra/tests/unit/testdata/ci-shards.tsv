@@ -956,6 +956,7 @@
 2	TestTheDatabaseCertificateSecretReloadsAnExistingPooler	0.02
 2	TestTheDeployLogIsPrivate	0.21
 2	TestTheDiskAlarmIsRaisedAboveTheLimitOnly	0.06
+2	TestTheGitHubRunContextDoesNotReachTheTests	0.00
 2	TestTheInstalledCloneTemplatesRunThePinnedRunner	0.47
 2	TestTheMetricsTunnelIsLeftRunningWhenItsConfigurationIsTheSame	0.03
 2	TestTheMetricsTunnelRejectsOnlyPacketsOfLocalUsersOtherThanRoot	0.02
