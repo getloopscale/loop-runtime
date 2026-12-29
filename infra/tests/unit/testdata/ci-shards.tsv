@@ -740,6 +740,8 @@
 2	TestEachEnvironmentNamesWhatServesItsS3Host	4.75
 2	TestEveryClusterIsPinnedToItsOwnArgoCDController	0.08
 2	TestEveryEnvtestShardRestoresTheArchiveTheCacheJobSaved	0.01
+2	TestEveryInstallOfASourceBuiltToolBringsCosignAndOras	0.01
+2	TestEveryLockPinsTheSourceBuildOfASourceBuiltTool	0.01
 2	TestEveryTaskfileDownloadIsCheckedAgainstAPinnedSHA256	0.01
 2	TestGitHubTokenReusesItsTokenUntilFiveMinutesBeforeItExpires	0.19
 2	TestGrantEarlyAccessFailsWhenTheConsoleRefuses	0.01
