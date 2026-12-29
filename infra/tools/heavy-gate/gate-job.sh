@@ -16,6 +16,12 @@
 #   infra-docker  only the tests that call dockertest.Require, for a job with a Docker daemon
 #                 (HEAVY_RUN_DOCKER=1 on an EC2 runner)
 #   pkg, api      go test ./... of pkg and api
+#   build         ci.yml's build shard: go build, go vet and vet_tags.sh of every module
+#   operators     go vet -tags kind,eks and go test of the operators module, with envtest
+#                 (KUBEBUILDER_ASSETS of the job image), without the mutants, as ci.yml's
+#                 operators job tests its packages
+#   ops, secrets  ci.yml's ops and secrets shards: cmd/loop-runtime-ops but its secret scan,
+#                 and the secret scan of the commits after GATE_BASE (SECRET_SCAN_SINCE)
 #   api-db        ci.yml's tenant-isolation job against PostgreSQL and Gitea, for a job with a
 #                 Docker daemon (see api_db)
 #
@@ -87,6 +93,35 @@ infra() {
     done < <(awk -F '\t' '!/^#/ { print $1 }' "$pkg/testdata/ci-shards.tsv" | sort -u)
   done
   return $r
+}
+
+# The modules ci.yml's build shard builds and vets, each build tag apart (vet_tags.sh).
+modules=(./pkg/... ./api/... ./operators/... ./cmd/loop-runtime-ops/... ./infra/scripts/... ./infra/tests/...)
+build() {
+  local r=0
+  go build "${modules[@]}" || { echo "--- FAIL: go build"; r=1; }
+  go vet "${modules[@]}" || { echo "--- FAIL: go vet"; r=1; }
+  bash .github/scripts/vet_tags.sh live,helm_render,kind,envtest,awsemulator,matrixissues "${modules[@]}" ||
+    { echo "--- FAIL: go vet with each build tag"; r=1; }
+  return $r
+}
+
+operators() {
+  local r=0
+  cd operators || return 2
+  go vet -tags kind,eks ./... || { echo "--- FAIL: go vet -tags kind,eks of operators"; r=1; }
+  go test -count=1 -skip '^TestMutationsAreCaught$' ./... || r=1
+  return $r
+}
+
+# ci.yml's ops shard: every package of cmd/loop-runtime-ops but the secret scan, which the
+# secrets suite runs on the commits after the gate's base, as the secrets shard does.
+ops() {
+  local pkgs
+  cd cmd/loop-runtime-ops || return 2
+  mapfile -t pkgs < <(go list ./... | grep -v '/internal/quality/trufflehogscan$')
+  [ "${#pkgs[@]}" -gt 0 ] || { echo "GATE-BLIND: go list returned no package for cmd/loop-runtime-ops"; return 2; }
+  go test -count=1 "${pkgs[@]}"
 }
 
 # infra_package <package>: every shard of the package at once, each on a copy of the tree of its
@@ -212,11 +247,19 @@ for s in ${GATE_SUITES:-infra pkg api}; do
     infra-unit-[0-9]* | infra-charts-[0-9]*)
       part=${s#infra-}
       (infra "${part%-*}" "${part##*-}") > "$root/$s.log" 2>&1 ;;
+    build) (build) > "$root/$s.log" 2>&1 ;;
+    operators) (operators) > "$root/$s.log" 2>&1 ;;
+    ops) (ops) > "$root/$s.log" 2>&1 ;;
+    # As the pull request the gate stands for: the scan reads a base on that event alone.
+    secrets) (cd cmd/loop-runtime-ops && GITHUB_EVENT_NAME=pull_request SECRET_SCAN_SINCE=${GATE_BASE:?the secrets suite needs GATE_BASE} go test -count=1 ./internal/quality/trufflehogscan/) > "$root/$s.log" 2>&1 ;;
     pkg) (cd pkg && go test -count=1 ./...) > "$root/$s.log" 2>&1 ;;
     api) (cd api && go test -count=1 ./...) > "$root/$s.log" 2>&1 ;;
     *) echo "gate-job.sh: unknown suite $s" >&2; exit 2 ;;
   esac
-  echo "$s rc=$?"
+  code=$?
+  echo "$s rc=$code"
+  # A suite returns 2 when it could not start (a directory, a tool or a list it needs is missing).
+  [ "$code" != 2 ] || echo "GATE-BLIND: $s could not run (it returned 2; see $s.log)" >> "$root/$s.log"
   grep -E '^(--- FAIL|FAIL\s)' "$root/$s.log" | sed 's/ (.*//; s/\t[0-9.]*s$//' | sort -u > "$root/$s.fails"
   if grep -E "$blind_lines" "$root/$s.log" > "$root/$s.blind"; then
     echo "GATE-BLIND: $s has $(wc -l < "$root/$s.blind") lines of tests that cannot read the repository, find a tool, reach Docker or finish in time (see $s.blind), the first: $(head -n 1 "$root/$s.blind")"

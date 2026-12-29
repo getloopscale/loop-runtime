@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The heavy-run gate (infra/tools/heavy-gate) compares a head with its base. A test that cannot
@@ -491,18 +492,38 @@ func gateModuleProxyOf(t *testing.T, dir, module string) {
 // what it was asked, and the module cache gomod.
 func dispatch(t *testing.T, src, gomod string) (string, string, int) {
 	t.Helper()
+	job, _, out, code := dispatchPart(t, src, gomod, "infra-unit-0")
+	return job, out, code
+}
+
+// dispatchPart runs gate-dispatch.sh for part, with base 3333...; it also returns the manifest and
+// what the stand-in heavy-run was run with.
+func dispatchPart(t *testing.T, src, gomod, part string) (string, string, string, int) {
+	t.Helper()
 	root := t.TempDir()
 	if err := os.Rename(src, filepath.Join(root, "g-head-src")); err != nil {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "heavy-run"), []byte("#!/bin/sh\necho \"heavy-run: $1 exited 0\"\n"), 0o755); err != nil {
+	ran := filepath.Join(t.TempDir(), "ran")
+	stand := "#!/bin/sh\necho \"HEAVY_RUN_GIT=$HEAVY_RUN_GIT HEAVY_RUN_GIT_DEPTH=$HEAVY_RUN_GIT_DEPTH HEAVY_RUN_GIT_BASE=$HEAVY_RUN_GIT_BASE $*\" >> " + ran + "\necho \"heavy-run: $1 exited 0\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "heavy-run"), []byte(stand), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "tools", "heavy-gate", "gate-dispatch.sh"), "g", "head", "go", "-", "0", "-", "infra-unit-0")
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "tools", "heavy-gate", "gate-dispatch.sh"), "g", "head", "go", "-", "0", "-", strings.Repeat("3", 40), part)
 	cmd.Env = append(os.Environ(), "HEAVY_GATE_ROOT="+root, "HEAVY_GATE_GOMODCACHE="+gomod, "PATH="+bin+":"+os.Getenv("PATH"))
 	out, code := exitOf(t, cmd)
-	return filepath.Join(root, "g-head-infra-unit-0"), out, code
+	manifest, _ := os.ReadFile(filepath.Join(root, "g-head.gate"))
+	// The jobs run in the background: the stand-in has written its line once the manifest names
+	// the job and the dispatch has returned, but not always before; wait for it, a bounded time.
+	var calls []byte
+	for i := 0; i < 250 && len(calls) == 0; i++ {
+		calls, _ = os.ReadFile(ran)
+		if len(calls) == 0 {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	return filepath.Join(root, "g-head-"+part), string(manifest) + "\n" + string(calls), out, code
 }
 
 // An EC2 runner has no GitHub credential for the private modules. The job's tree brings them
@@ -699,5 +720,79 @@ func TestTheGateChecksTheChangelogFragments(t *testing.T) {
 	}
 	if out, code := run(commit("The gate checks the fragments.\n")); code == 0 || !strings.Contains(out, "(#123)") {
 		t.Errorf("gate-changelog.sh exited %d on a fragment without (#N), want an error that says so:\n%s", code, out)
+	}
+}
+
+// ci.yml's ops and secrets shards check out the pull request with its history and read commits:
+// the ops part runs both suites on a tree put on the gate's base with the whole history, and the
+// operators part runs build and operators.
+func TestTheGateGivesOpsTheWholeHistoryOfTheBase(t *testing.T) {
+	_, manifest, out, code := dispatchPart(t, t.TempDir(), t.TempDir(), "ops")
+	if code != 0 {
+		t.Fatalf("gate-dispatch.sh exited %d:\n%s", code, out)
+	}
+	base := strings.Repeat("3", 40)
+	for _, want := range []string{"HEAVY_RUN_GIT=1 HEAVY_RUN_GIT_DEPTH=0 HEAVY_RUN_GIT_BASE=" + base, "GATE_SUITES=ops secrets", "GATE_BASE=" + base, " ops,secrets"} {
+		if !strings.Contains(manifest, want) {
+			t.Errorf("the ops part was not dispatched with %q:\n%s", want, manifest)
+		}
+	}
+	_, manifest, out, code = dispatchPart(t, t.TempDir(), t.TempDir(), "operators")
+	if code != 0 || !strings.Contains(manifest, "GATE_SUITES=build operators") || strings.Contains(manifest, "HEAVY_RUN_GIT_DEPTH=0") {
+		t.Errorf("the operators part was not dispatched as build and operators on develop's tip (exit %d):\n%s\n%s", code, manifest, out)
+	}
+}
+
+// A suite that cannot start (here the operators module is missing) ran nothing: GATE-BLIND.
+func TestTheGateStopsWhenASuiteCannotStart(t *testing.T) {
+	out, code := newGateTree(t, gateUnitPasses).commit().job("operators")
+	assertBlind(t, out, code, "the operators module is missing")
+}
+
+// A part's job may run several suites: each reaches the side's directory under its own name.
+func TestTheGateCollectsEverySuiteOfAPart(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{"gate.done": "rc=0\n", "ops.fails": "--- FAIL: TestOps\n", "ops.blind": "", "secrets.fails": "", "secrets.blind": ""} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	side, out, code := collect(t, "ops "+dir+" "+gateJobOut(t, true)+" - ops,secrets")
+	if code != 0 {
+		t.Fatalf("gate-collect.sh exited %d:\n%s", code, out)
+	}
+	for _, name := range []string{"gate.done", "ops.fails", "secrets.fails"} {
+		if _, err := os.Stat(filepath.Join(side, name)); err != nil {
+			t.Errorf("the side has no %s: %v\n%s", name, err, out)
+		}
+	}
+	if fails, _ := os.ReadFile(filepath.Join(side, "ops.fails")); !strings.Contains(string(fails), "TestOps") {
+		t.Errorf("ops.fails lost the failure: %q", fails)
+	}
+}
+
+// TestRealTreeIsAdjudicated reads its base only on a pull request or a merge group and refuses a
+// base on any other event: the secrets suite runs as the pull request it stands for, with the
+// gate's base.
+func TestTheGateScansSecretsAsAPullRequestOnItsBase(t *testing.T) {
+	g := newGateTree(t, gateUnitPasses)
+	g.write("cmd/loop-runtime-ops/go.mod", "module github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops\n\ngo 1.26\n")
+	g.write("cmd/loop-runtime-ops/internal/quality/trufflehogscan/scan_test.go", `package trufflehogscan
+
+import (
+	"os"
+	"testing"
+)
+
+func TestScanSeesAPullRequest(t *testing.T) {
+	if os.Getenv("GITHUB_EVENT_NAME") != "pull_request" || os.Getenv("SECRET_SCAN_SINCE") != "`+strings.Repeat("4", 40)+`" {
+		t.Fatalf("event %q, base %q", os.Getenv("GITHUB_EVENT_NAME"), os.Getenv("SECRET_SCAN_SINCE"))
+	}
+}
+`)
+	out, code := g.commit().job("secrets", "GATE_BASE="+strings.Repeat("4", 40))
+	fails, _ := os.ReadFile(filepath.Join(g.dir, "secrets.fails"))
+	if code != 0 || len(strings.TrimSpace(string(fails))) != 0 {
+		t.Errorf("the secrets suite did not run as a pull request on the gate's base (exit %d): %s\n%s", code, fails, out)
 	}
 }

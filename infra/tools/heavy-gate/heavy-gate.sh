@@ -4,7 +4,7 @@
 #
 # heavy-gate.sh: gate a loop-runtime head against a base on the heavy-run queue of the ops host.
 #
-#   heavy-gate.sh start <name> <repo> <head> <base> [suites]   suites: "infra pkg api" (default)
+#   heavy-gate.sh start <name> <repo> <head> <base> [parts]    parts: "infra pkg api operators ops" (default)
 #   heavy-gate.sh result <name>                                VERDICT GREEN exits 0, RED 1
 #   heavy-gate.sh clean <name>
 #
@@ -65,7 +65,7 @@ side() {
   cp "$here/gate-job.sh" "$dir/infra/tools/heavy-gate/gate-job.sh"
   rsync -a --delete "$dir/" "$host:$root/$name-$side-src/"
   rm -rf "$dir"
-  ssh "$host" bash -s -- "$name" "$side" "$image" "$cache" "$read_cache" "$extra" "$@" < "$here/gate-dispatch.sh"
+  ssh "$host" bash -s -- "$name" "$side" "$image" "$cache" "$read_cache" "$extra" "$base" "$@" < "$here/gate-dispatch.sh"
 }
 
 # sides: the sides <name> has on the host.
@@ -77,7 +77,7 @@ sides() {
 case $cmd in
 start)
   [ $# -ge 5 ] || usage
-  repo=$3 suites=${6:-infra pkg api}
+  repo=$3 suites=${6:-infra pkg api operators ops}
   head=$(git -C "$repo" rev-parse --verify "$4^{commit}") base=$(git -C "$repo" rev-parse --verify "$5^{commit}")
   # The cache key: the develop tip heavy-run puts each tree on, the image the jobs run and the
   # gate-job.sh they run, beside the tree's SHA.
