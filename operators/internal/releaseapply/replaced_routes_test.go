@@ -19,6 +19,7 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/releaseapply"
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
 	"github.com/getloopscale/loop-runtime/operators/internal/routes"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
 
 // reroutedSnapshot is servedSnapshot with routes whose content is digest too: each revision of
@@ -154,14 +155,32 @@ func TestAReplacedRoutesRootGoesBeforeTheInstanceItLeadsTo(t *testing.T) {
 // the spec still names the candidate's revision, so no pass of the confirmed revision runs.
 // The roots the candidate made are retired all the same, from the confirmed revision's copy,
 // once the routers serve its routes.
+// The release and its slots keep the snapshot in the encoding it travelled in, so the
+// confirmed copy the retirement reads may be gzip.
 func TestTheRootsOfAGivenUpCandidateAreRetiredWhileItsRevisionHasEnded(t *testing.T) {
-	f := effectsFor(t, faults{snapshot: func(ns string) []byte { return servedSnapshot(t, ns, digestA) }})
+	encodings := map[string]func([]byte) []byte{
+		"json": func(raw []byte) []byte { return raw },
+		"gzip": func(raw []byte) []byte {
+			out, err := cellapi.EncodeSnapshotGzip(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		},
+	}
+	for name, encode := range encodings {
+		t.Run(name, func(t *testing.T) { givenUpRootsAreRetired(t, encode) })
+	}
+}
+
+func givenUpRootsAreRetired(t *testing.T, encode func([]byte) []byte) {
+	f := effectsFor(t, faults{snapshot: func(ns string) []byte { return encode(servedSnapshot(t, ns, digestA)) }})
 	probe := &heldRoutes{serves: 1}
 	f.applier.RouteConvergence = probe
 	f.applyRead(t)
 	f.recordOutcome(t, loopruntimev1.CandidateSucceeded)
 	f.settle(t)
-	f.deliver(t, 2, servedSnapshot(t, f.release.Namespace, digestB))
+	f.deliver(t, 2, encode(servedSnapshot(t, f.release.Namespace, digestB)))
 	f.applyRead(t)
 	if st := f.rootRecord(t, "web-workload-r2").State; st != roots.StateRetained {
 		t.Fatalf("revision 2's workload root is %s after its pass", st)

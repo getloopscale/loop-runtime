@@ -702,8 +702,4 @@ func TestAnAbandonedCandidateIsRestoredFromAGzipCopy(t *testing.T) {
 	if got := f.replicas(t); got != 2 {
 		t.Fatalf("after revision 2 is abandoned the confirmed workload runs %d replicas, want revision 1's 2", got)
 	}
-	// The passes of the given up revision retire what it made from the confirmed copy,
-	// read in gzip as well.
-	f.pass(t, "the pass that stalls the given up revision 2")
-	f.pass(t, "the pass that retires from the gzip copy of revision 1")
 }
