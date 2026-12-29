@@ -62,19 +62,24 @@ sudo rm -rf "$audit_dir"
 mkdir -p "$audit_dir"
 # phase <name>: the seconds since the script started, so a slow step shows in the CI log.
 phase() { echo "install.sh: $1 at +${SECONDS}s"; }
-kind create cluster --name "$cluster" --config "$here/kind.yaml" --wait 120s
+# The node image with every pinned image already in it, when the registry serves the one this
+# lock names (node-image.sh, published by kind-node-image.yml); kind.yaml's own otherwise.
+node_image=$(bash "$here/node-image.sh" choose)
+phase "node image chosen"
+kind create cluster --name "$cluster" --config "$here/kind.yaml" --image "$node_image" --wait 120s
 phase "cluster created"
 
 # Every controller image the charts below run, pulled into the node by the digest images.lock
 # pins, all at once and while the API server restarts for its audit log: one after another,
 # inside each `helm install --wait`, the pulls held most of the 4.3 min this script took
-# (run 52490962021, Inferido from the waits on each install). The charts reference the same
-# tag@digest with IfNotPresent, so the kubelet finds them; check-images.sh below still holds
-# every container's imageID to the lock.
+# (run 52490962021, Inferido from the waits on each install). An image the node image already
+# holds is not pulled again. The charts reference the same tag@digest with IfNotPresent, so the
+# kubelet finds them; check-images.sh below still holds every container's imageID to the lock.
 prepull_pids=()
 prepull_refs=()
 while read -r repository _ digest; do
-  docker exec "$node" crictl pull "$repository@$digest" >"$work/prepull.${#prepull_pids[@]}.log" 2>&1 &
+  docker exec "$node" sh -c 'if crictl inspecti -q "$1" >/dev/null 2>&1; then echo present; else crictl pull "$1"; fi' \
+    prepull "$repository@$digest" >"$work/prepull.${#prepull_pids[@]}.log" 2>&1 &
   prepull_pids+=("$!")
   prepull_refs+=("$repository@$digest")
 done < <(grep -vE '^[[:space:]]*(#|$)' "$images")
@@ -88,7 +93,9 @@ prepull() {
     fi
   done
   (( failed == 0 )) || exit 1
-  phase "images pulled"
+  local present
+  present=$(cat "$work"/prepull.*.log | grep -cx present || true)
+  phase "images pulled (${present} of ${#prepull_refs[@]} were in the node image)"
 }
 
 # The tests read the in-flight sidecars as the operator does, at the pods' addresses, but they

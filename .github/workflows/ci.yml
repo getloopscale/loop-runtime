@@ -1637,6 +1637,8 @@ jobs:
       github.event.pull_request.draft != true && (always() && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.operator_kind == 'true')))
     permissions:
       contents: read
+      # The node image of the kind cell, private on GHCR (operator-apply-kind.yml).
+      packages: read
     uses: ./.github/workflows/operator-apply-kind.yml
 
   # Every proof the failure matrix (infra/tests/failure-matrix.yaml) still owes cites an issue,

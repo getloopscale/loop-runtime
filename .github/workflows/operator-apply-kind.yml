@@ -49,6 +49,10 @@ jobs:
   kind:
     name: "operator guards against a kind cell (${{ matrix.shard }})"
     runs-on: ubuntu-latest
+    # packages: read for the node image with the cell's images (node-image.sh), private on GHCR.
+    permissions:
+      contents: read
+      packages: read
     # A long run gets the hosted runner's 360 minutes; the go test timeout below bounds it.
     timeout-minutes: ${{ (inputs.sequences || inputs.seed) && 360 || 30 }}
     # Five cells, each with its own share of the tests. `sequences` runs the release sequence
@@ -150,6 +154,15 @@ jobs:
       - name: Vet the kind tests
         working-directory: loop-runtime/operators
         run: go vet -tags kind ./internal/kindtest/...
+
+      # The node image with the cell's images is read from GHCR with the job's token. A token that
+      # cannot log in (a fork's) leaves install.sh to boot kind.yaml's image and pull, as it says.
+      - name: Log in to read the node image
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "${TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin ||
+            echo "::notice::no GHCR login: the cell boots kind.yaml's node image and pulls the pinned images"
 
       - name: Cell in kind
         working-directory: loop-runtime
