@@ -86,10 +86,3 @@ jobs:
             -color
 
       - run: bash .github/scripts/check-workflow-hygiene.sh
-
-      # The unit tests check each pin's comment against .github/action-pins.lock offline.
-      # This asks GitHub that every tag in the lock still points at its commit, so a lock
-      # written by hand, or a release rewritten upstream, does not pass. git ls-remote needs
-      # no token and spends no API quota.
-      - name: the tags in the action pin lock point at their commits
-        run: python3 -I .github/scripts/action_pins.py verify

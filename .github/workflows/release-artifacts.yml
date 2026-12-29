@@ -41,7 +41,7 @@ jobs:
       # Depth 1, and each later step fetches only what it reads. fetch-depth: 0 fetched every
       # branch and tag of the repository, and on the push of c7f8610 that fetch hung until the
       # job's 10 minute limit and no image was built (run 52520226179).
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; matches build-publish.yml; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false     # zizmor artipacked: no later step pushes
       # genpublished -check reads every release tag's tree, and nothing else of the history.
@@ -231,7 +231,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false   # zizmor artipacked: no later step pushes
       # The version every chart of this run is published at. Chart.yaml's `version` never moved,

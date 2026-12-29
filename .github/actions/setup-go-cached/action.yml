@@ -49,7 +49,7 @@ runs:
     # is at least all of them, or the workspace does not load. setup-go v6 and later export
     # GOTOOLCHAIN=local, so a job that installed from cmd/loop-runtime-ops/go.mod got 1.26.1
     # and api no longer built with GOWORK=off: Go stopped fetching the newer toolchain itself.
-    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0 (SHA-pin; issue #233)
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: ${{ inputs.repo-dir }}/go.work
         cache: false

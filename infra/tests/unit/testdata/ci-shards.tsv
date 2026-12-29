@@ -822,7 +822,6 @@
 2	TestEveryGoInstallInCIReadsTheWorkspaceToolchain	0.05
 2	TestEveryInfraTestPackageRunsInCIOrSaysWhyNot	1.00
 2	TestEveryJourneyGroupCanBePickedAlone	1.00
-2	TestEveryPinnedActionCommentNamesTheTagOfItsCommit	0.05
 2	TestEveryScriptRunByItsPathIsExecutable	0.01
 2	TestFormalRecordsAndRequiresTheCommitTheRunCheckedOut	1.00
 2	TestGoWorkListsEveryModuleInRepo	0.01
@@ -861,12 +860,12 @@
 2	TestOpenBaoIsLeftRunningWhenNothingChanged	0.13
 2	TestOpenBaoIsNotInitialisedWhenItsKeysCouldBeLost	2.93
 2	TestOtherAlarmsDoNotPage	0.05
-2	TestPinCheckAcceptsTheTagOfEachCommit	0.05
-2	TestPinCheckRefusesACommentThatNamesAnotherTag	0.05
-2	TestPinCheckRefusesALockEntryNothingPins	0.05
-2	TestPinCheckRefusesAPinTheLockDoesNotHave	0.05
-2	TestPinUpdateRecordsTheMostSpecificTagOfEachCommit	0.05
-2	TestPinVerifyRefusesATagThatNoLongerPointsAtTheCommit	0.05
+2	TestPinVerifyAcceptsABumpThatChangedOnlyThePinLine	0.05
+2	TestPinVerifyAcceptsTheReleaseTagOfEachCommit	0.05
+2	TestPinVerifyRefusesACommentThatNamesAnotherRelease	0.05
+2	TestPinVerifyRefusesACommitNoReleaseTagNames	0.05
+2	TestPinVerifyRefusesTextAfterTheTag	0.05
+2	TestPinVerifyRefusesTheMovingMajorTag	0.05
 2	TestPinsPRClosesTheOpenPullRequestWhenNoPinIsBehind	0.02
 2	TestPlatformIssuedKeysReplaceThePlaceholders	0.03
 2	TestPostCoreGivesEachOperatorCellARegistryWriter	0.11
@@ -891,6 +890,7 @@
 2	TestProvisionDBRolesOwnerIsTheRDSMasterRole	8.83
 2	TestProvisionDBRolesRunsAsANonSuperuserOwner	9.68
 2	TestProvisionDBRolesRunsAsTheSuperuser	3.22
+2	TestPublicChecksVerifiesEveryActionPin	0.05
 2	TestRandomTenantPodKillSelectsTenantPodsByLabel	1.00
 2	TestResolveRegistryOutputs	0.02
 2	TestRestartUninjectedPodsFailsWhenThePodsCannotBeListed	0.01
