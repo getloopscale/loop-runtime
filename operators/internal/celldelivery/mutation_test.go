@@ -34,6 +34,9 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "a manifest with owner references is read", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: `if _, ok, _ := unstructured.NestedFieldNoCopy(o.Manifest, "metadata", "ownerReferences"); ok {`, To: `if len(u.GetOwnerReferences()) > 0 {`}},
 			CaughtBy: []string{"TestSnapshotThatBreaksTheFormatIsRefused"}, Cause: "object_with_owner_references_that_do_not_convert"},
+		{Name: "a Service that publishes pods that are not ready is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: `u.GetKind() == "Service" && publish {`, To: `u.GetKind() == "Service" && publish && false {`}},
+			CaughtBy: []string{"TestASnapshotWhoseServicePublishesPodsThatAreNotReadyIsRefused"}, Cause: "want it refused"},
 		{Name: "an object of an unknown root is read", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "if _, ok := known[o.Root]; !ok {", To: "if _, ok := known[o.Root]; !ok && false {"}},
 			CaughtBy: []string{"TestSnapshotThatBreaksTheFormatIsRefused"}, Cause: "object_of_an_unknown_root"},

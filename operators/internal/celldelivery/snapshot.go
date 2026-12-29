@@ -299,6 +299,12 @@ func (s Snapshot) validate() error {
 				return invalid("%s %s carries label %s: the cell sets the environment's labels", u.GetKind(), u.GetName(), key)
 			}
 		}
+		// The stable route of a component with no confirmed instance leads to the candidate's
+		// Service before the core activates it: only pods that passed their readiness may
+		// take its traffic (formal/delivery/FirstRoute.tla).
+		if publish, _, _ := unstructured.NestedBool(o.Manifest, "spec", "publishNotReadyAddresses"); u.GetKind() == "Service" && publish {
+			return invalid("Service %s publishes the addresses of pods that are not ready", u.GetName())
+		}
 		if n, ok := nonCanonicalNumber(o.Manifest); ok {
 			return invalid("%s %s holds the number %s: numbers are integers written in their shortest form", u.GetKind(), u.GetName(), n)
 		}
