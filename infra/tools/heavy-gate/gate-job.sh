@@ -10,8 +10,9 @@
 #                 testdata/ci-shards.tsv as ci.yml runs them, without the tests that call
 #                 dockertest.Require
 #   infra-<package>-<shard>
-#                 one of those shards alone (infra-unit-0, infra-charts-2), so that each shard
-#                 runs in a job of its own
+#                 one of those shards alone (infra-unit-0, infra-charts-2)
+#   infra-unit, infra-charts
+#                 every shard of the package at once, each on a copy of the tree (infra_package)
 #   infra-docker  only the tests that call dockertest.Require, for a job with a Docker daemon
 #                 (HEAVY_RUN_DOCKER=1 on an EC2 runner)
 #   pkg, api      go test ./... of pkg and api
@@ -86,6 +87,29 @@ infra() {
     done < <(awk -F '\t' '!/^#/ { print $1 }' "$pkg/testdata/ci-shards.tsv" | sort -u)
   done
   return $r
+}
+
+# infra_package <package>: every shard of the package at once, each on a copy of the tree of its
+# own, as CI runs each shard on a runner of its own: no shard shares a chart cache or a file it
+# writes with another. Each copy runs this script for its one shard, and its output joins this
+# suite's log.
+infra_package() {
+  local pkg=$1 shard dst pids=() shards=()
+  while read -r shard; do
+    dst=$gate_tmp/tree-$pkg-$shard
+    # Owned by the job's user, as CI's checkout is owned by the runner's: git trusts it without
+    # the safe.directory the image sets for /work alone, also in a test that runs git with an
+    # environment of its own.
+    cp -r --preserve=mode,timestamps,links "$root/." "$dst"
+    rm -rf "$dst/.chart-cache"
+    GATE_ROOT=$dst GATE_SUITES=infra-$pkg-$shard bash "${BASH_SOURCE[0]}" > "$dst.out" 2>&1 < /dev/null &
+    pids+=("$!") shards+=("$shard")
+  done < <(awk -F '\t' '!/^#/ && NF { print $1 }' "infra/tests/$pkg/testdata/ci-shards.tsv" | sort -u)
+  for i in "${!pids[@]}"; do
+    wait "${pids[$i]}"
+    dst=$gate_tmp/tree-$pkg-${shards[$i]}
+    cat "$dst.out" "$dst/infra-$pkg-${shards[$i]}.log"
+  done
 }
 
 infra_docker() {
@@ -184,6 +208,7 @@ for s in ${GATE_SUITES:-infra pkg api}; do
     infra) (infra) > "$root/$s.log" 2>&1 ;;
     infra-docker) (infra_docker) > "$root/$s.log" 2>&1 ;;
     api-db) (api_db) > "$root/$s.log" 2>&1 ;;
+    infra-unit | infra-charts) (infra_package "${s#infra-}") > "$root/$s.log" 2>&1 ;;
     infra-unit-[0-9]* | infra-charts-[0-9]*)
       part=${s#infra-}
       (infra "${part%-*}" "${part##*-}") > "$root/$s.log" 2>&1 ;;

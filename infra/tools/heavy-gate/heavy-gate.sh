@@ -11,9 +11,9 @@
 # start syncs both trees (git archive) to the ops host, and gate-dispatch.sh gives each part of
 # each side a heavy-run job of its own, <name>-<side>-<part>, with HEAVY_RUN_GIT=1: heavy-run makes
 # each tree a commit on develop's tip, as CI's merge commit of a pull request is, so the tests that
-# read the repository work. The parts are the shards of infra, one per shard number in
-# infra/tests/{unit,charts}/testdata/ci-shards.tsv (infra-unit-0 ...), then pkg and api. All of
-# them queue at once and run side by side, in the free local slots and on the EC2 runners.
+# read the repository work. The parts are infra-unit and infra-charts, which run the shards of
+# infra/tests/{unit,charts}/testdata/ci-shards.tsv at once inside the job, then pkg and api. All
+# of them queue at once and run side by side, in the free local slots and on the EC2 runners.
 # On the head, with HEAVY_RUN_DOCKER=1: infra's Docker tests (infra-docker) and, with api, ci.yml's
 # tenant-isolation job against PostgreSQL and Gitea (api-db).
 #
@@ -34,15 +34,19 @@ cmd=$1 name=$2
 
 root=/srv/test-runner
 
-# parts <repo> <sha> <suites>: the jobs of one side.
+# parts <repo> <sha> <suites>: the jobs of one side. infra is two jobs, infra-unit and
+# infra-charts, each running its package's shards at once; a tree without the shard files of
+# CI (testdata/ci-shards.tsv) runs infra in one job.
 parts() {
   local repo=$1 sha=$2 suite pkg
   for suite in $3; do
     if [ "$suite" != infra ]; then echo "$suite"; continue; fi
-    for pkg in unit charts; do
-      git -C "$repo" show "$sha:infra/tests/$pkg/testdata/ci-shards.tsv" |
-        awk -F '\t' -v p="$pkg" '!/^#/ && NF { print "infra-" p "-" $1 }' | sort -u
-    done
+    if git -C "$repo" cat-file -e "$sha:infra/tests/unit/testdata/ci-shards.tsv" 2> /dev/null &&
+      git -C "$repo" cat-file -e "$sha:infra/tests/charts/testdata/ci-shards.tsv" 2> /dev/null; then
+      for pkg in unit charts; do echo "infra-$pkg"; done
+    else
+      echo infra
+    fi
   done
 }
 

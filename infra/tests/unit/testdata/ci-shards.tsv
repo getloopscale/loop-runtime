@@ -1045,3 +1045,4 @@
 0	TestTheGateBuildsInCIsGoWorkspace	1.00
 0	TestTheGateIsRedWhenTheDatabaseTestsDidNotRun	1.00
 1	TestSandboxUpReadsTheHostsDaemonWhateverTheCallersDockerHost	0.10
+0	TestTheGateRunsEveryShardOfAPackageAtOnce	0.60

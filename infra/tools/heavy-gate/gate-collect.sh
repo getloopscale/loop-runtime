@@ -9,7 +9,8 @@
 # <cache-dir> is where a part that ran clean is kept for the next gate on the same base, "-" for
 # none; its name carries the develop tip the part ran on, as <base>-<develop>-<key>/<part>.
 #
-# The shards of infra, infra-unit-0 to infra-charts-2, become one suite, infra, with the failures
+# The parts of infra (infra-unit and infra-charts, or one shard each, infra-unit-0 to
+# infra-charts-2) become one suite, infra, with the failures
 # of all of them: each side may cut its shards in another place, and a test that fails on both
 # sides is the same failure whichever shard ran it. <out-dir>/gate.done is written only when every
 # part ran to the end. It exits 3 while a job has not ended.
@@ -26,7 +27,7 @@ rm -rf "$out"
 mkdir -p "$out"
 complete=true
 while read -r part dir out_file cache; do
-  case $part in infra-unit-[0-9]* | infra-charts-[0-9]*) suite=infra ;; *) suite=$part ;; esac
+  case $part in infra-unit | infra-charts | infra-unit-[0-9]* | infra-charts-[0-9]*) suite=infra ;; *) suite=$part ;; esac
   touch "$out/$suite.fails" "$out/$suite.blind"
   if [ ! -f "$dir/gate.done" ] || [ ! -f "$dir/$part.fails" ]; then
     echo "gate-collect.sh: $part did not run to the end ($dir)"

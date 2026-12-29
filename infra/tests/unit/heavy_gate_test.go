@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -604,5 +605,60 @@ func TestTheGateIsRedWhenTheDatabaseTestsDidNotRun(t *testing.T) {
 	}
 	if out, code := verdict(t, head, head, docker); code != 1 || !strings.Contains(out, "step migrations") {
 		t.Errorf("gate-verdict.sh exited %d with a failing api-db step, want 1 naming it:\n%s", code, out)
+	}
+}
+
+// A package's shards run at once in one job, each on a copy of the tree of its own, as CI runs
+// each on a runner of its own, and the failures of every shard reach the package's suite.
+func TestTheGateRunsEveryShardOfAPackageAtOnce(t *testing.T) {
+	g := newGateTree(t, `package unit
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestPasses(t *testing.T) { tree(t) }
+
+func TestUnderGate(t *testing.T) {
+	tree(t)
+	t.Error("the change broke this")
+}
+
+func tree(t *testing.T) {
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Log("tree=" + dir + "=")
+}
+`)
+	g.write("infra/tests/unit/testdata/ci-shards.tsv", "0\tTestPasses\t1.00\n1\tTestUnderGate\t1.00\n")
+	if out, code := g.commit().job("infra-unit"); code != 0 {
+		t.Fatalf("gate-job.sh infra-unit exited %d:\n%s", code, out)
+	}
+	log, err := os.ReadFile(filepath.Join(g.dir, "infra-unit.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"=== shard unit 0", "=== shard unit 1", "--- PASS: TestPasses", "the change broke this"} {
+		if !strings.Contains(string(log), want) {
+			t.Errorf("infra-unit.log has no %q:\n%s", want, log)
+		}
+	}
+	trees := regexp.MustCompile(`tree=([^=]+)=`).FindAllStringSubmatch(string(log), -1)
+	if len(trees) != 2 || trees[0][1] == trees[1][1] {
+		t.Errorf("the two shards did not each run on a tree of its own: %v\n%s", trees, log)
+	}
+	fails, err := os.ReadFile(filepath.Join(g.dir, "infra-unit.fails"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(fails), "--- FAIL: TestUnderGate") {
+		t.Errorf("infra-unit.fails does not name the failure of shard 1:\n%s", fails)
 	}
 }
