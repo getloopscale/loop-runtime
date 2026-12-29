@@ -6,17 +6,19 @@
 #
 # One round of the inner loop on the staging host. The dev images of <sha>, which
 # .github/workflows/dev-image.yml published as ghcr.io/getloopscale/<image>:dev-<sha7>, replace the
-# images of the named components, one journey of infra/validate/validate.sh runs against them,
-# and the components go back to the helm revision they had before, the one the last deploy
-# applied. --keep leaves the dev images in place; the next deploy and the 06:00 rebuild undo them.
+# images of the named components in their Deployments (kubectl set image, no helm render), one
+# journey of infra/validate/validate.sh runs against them, and every container goes back to the
+# image it had before, the one the last deploy applied. Helm 3 diffs against its own last
+# manifest, so the next deploy sees no drift once the images are back. --keep leaves the dev
+# images in place; the next deploy and the 06:00 rebuild undo them.
 # The round writes no status to GitHub: validate's status calls go to a stub on 127.0.0.1.
 #
 # Components:
-#   api            release loop-runtime-api (loop-runtime-system, core), image.tag
+#   api            release loop-runtime-api (loop-runtime-system, core)
 #   cell-operator  release admission-policies (cosign-system, cell-1): the release operator, the
 #                  barrier and the delivery agent in loop-runtime-system, which run one build
 #                  (#1247, #1466)
-#   tenant-operator release loop-runtime-tenant-operator (loop-runtime-system, core), image.tag
+#   tenant-operator release loop-runtime-tenant-operator (loop-runtime-system, core)
 #
 # Locks. deploy.sh, the official validate and the rebuild hold
 # /run/loop-runtime-staging-platform.lock exclusively. A round holds it shared, so rounds on
@@ -84,15 +86,14 @@ kenv="${DEV_LOOP_KENV:-/root/kenv.sh}"
 # Its one line is "<image ref> <sha> <UTC time the swap started>".
 left_dir="${DEV_LOOP_LEFT_DIR:-/var/lib/loop-runtime-staging/dev-images-left}"
 
+# The helm release names only the round's lock: two rounds must not swap one release at once.
 declare -A release=([api]=loop-runtime-api [cell-operator]=admission-policies [tenant-operator]=loop-runtime-tenant-operator)
-declare -A namespace=([api]=loop-runtime-system [cell-operator]=cosign-system [tenant-operator]=loop-runtime-system)
-# The namespace of the release's Deployments, which is not always the release's: the cell
-# operator's three run in loop-runtime-system from the admission-policies release.
+# Where the component's Deployments run, which is not always its release's namespace: the cell
+# operator's three run in loop-runtime-system from the admission-policies release in cosign-system.
 declare -A workload_ns=([api]=loop-runtime-system [cell-operator]=loop-runtime-system [tenant-operator]=loop-runtime-system)
 declare -A context=([api]=core [cell-operator]=cell-1 [tenant-operator]=core)
 declare -A image=([api]=loopruntime-api [cell-operator]=loopruntime-cell-operator [tenant-operator]=loopruntime-tenant-operator)
 declare -A lock_fd=([api]=7 [cell-operator]=8 [tenant-operator]=6)
-declare -A keys=([api]="image.tag" [tenant-operator]="image.tag" [cell-operator]="cellDelivery.operator.image.tag cellBarrier.image.tag cellDelivery.agent.image.tag")
 for c in "${components[@]}"; do
   [[ -n "${release[$c]:-}" ]] || { echo "dev-loop: unknown component '$c' (${!release[*]})" >&2; exit 2; }
 done
@@ -109,7 +110,6 @@ change() {
     "$@" 6>&- 7>&- 8>&- 9>&-
   fi
 }
-helm_c() { local c="$1"; shift; helm --kube-context "${context[$c]}" -n "${namespace[$c]}" "$@"; }
 
 # Refuses a round that could still hold the locks when the rebuild's window opens at 05:30 UTC.
 window_check() {
@@ -192,7 +192,6 @@ mark "dev images live at the start:"
 live_dev_images
 
 work="$(mktemp -d /var/tmp/dev-loop.XXXXXX)"
-declare -A before=()
 swapped=()
 stub=""
 
@@ -201,9 +200,9 @@ restore() {
   [[ -n "$stub" ]] && kill "$stub" 2>/dev/null
   if ! $keep; then
     for c in "${swapped[@]}"; do
-      if change helm_c "$c" rollback "${release[$c]}" "${before[$c]}" --wait --timeout 240s; then
+      if set_images "$c" "$work/before-$c" && wait_rollouts "$c" "$work/before-$c"; then
         change rm -f "$left_dir/$c"
-        mark "$c back at revision ${before[$c]}"
+        mark "$c back on its images before the round"
       else
         status=1
         mark "$c NOT rolled back: $left_dir/$c stays, and the official validate refuses to run"
@@ -218,30 +217,47 @@ restore() {
 trap restore EXIT
 trap 'exit 130' INT TERM
 
-# The charts the components run now, from the commit deploy.sh last applied, built in a copy:
-# the deploy checkout stays as deploy.sh left it.
-cp -a "$checkout/charts" "$work/charts"
+# Every container of the component's Deployments that runs its image, as "<deployment>
+# <container> <image>" lines: what the round swaps, and what restore puts back.
+containers_of() {
+  local c="$1"
+  kubectl --context "${context[$c]}" -n "${workload_ns[$c]}" get deploy -o json | python3 -c '
+import json, sys
+repo = sys.argv[1] + ":"
+for d in json.load(sys.stdin)["items"]:
+    for k in d["spec"]["template"]["spec"].get("containers", []):
+        if k["image"].startswith(repo):
+            print(d["metadata"]["name"], k["name"], k["image"])
+' "${registry}/${image[$c]}"
+}
+# set_images <component> <file of "<deployment> <container> <image>" lines>
+set_images() {
+  local c="$1" d k img
+  while read -r d k img; do
+    change kubectl --context "${context[$c]}" -n "${workload_ns[$c]}" set image "deploy/$d" "$k=$img" || return 1
+  done <"$2"
+}
+wait_rollouts() {
+  local c="$1" d
+  for d in $(cut -d' ' -f1 "$2" | sort -u); do
+    change kubectl --context "${context[$c]}" -n "${workload_ns[$c]}" rollout status "deploy/$d" --timeout=240s || return 1
+  done
+}
+
 for c in "${components[@]}"; do
-  chart="$work/charts/$(helm_c "$c" get metadata "${release[$c]}" -o json | python3 -c 'import json,sys; print(json.load(sys.stdin)["chart"])')"
-  [[ -d "$chart" ]] || { echo "dev-loop: no chart $chart in the deploy checkout" >&2; exit 1; }
-  helm dependency build "$chart" >/dev/null
-  before[$c]=$(helm_c "$c" history "${release[$c]}" --max 1 -o json | python3 -c 'import json,sys; print(json.load(sys.stdin)[-1]["revision"])')
-  sets=()
-  for k in ${keys[$c]}; do sets+=(--set "$k=$tag"); done
+  containers_of "$c" >"$work/before-$c"
+  [[ -s "$work/before-$c" ]] || { echo "dev-loop: no Deployment in ${context[$c]}/${workload_ns[$c]} runs ${image[$c]}" >&2; exit 1; }
+  awk -v img="${registry}/${image[$c]}:${tag}" '{ print $1, $2, img }' "$work/before-$c" >"$work/dev-$c"
   swapped+=("$c")
   change mkdir -p "$left_dir"
   if ! $dry; then
     echo "${registry}/${image[$c]}:${tag} ${sha} $(date -u +%FT%TZ)" >"$left_dir/$c"
   fi
-  change helm_c "$c" upgrade "${release[$c]}" "$chart" --reuse-values "${sets[@]}" --timeout 240s
-  mark "$c: ${release[$c]} upgraded to $tag from revision ${before[$c]}"
+  set_images "$c" "$work/dev-$c" || exit 1
+  mark "$c: $(wc -l <"$work/dev-$c") containers set to $tag"
 done
 for c in "${components[@]}"; do
-  while read -r d images; do
-    [[ "$images" == *":${tag}"* || $dry == true ]] || continue
-    change kubectl --context "${context[$c]}" -n "${workload_ns[$c]}" rollout status "deploy/$d" --timeout=240s
-  done < <(kubectl --context "${context[$c]}" -n "${workload_ns[$c]}" get deploy -o jsonpath='{range .items[*]}{.metadata.name} {.spec.template.spec.containers[*].image}{"\n"}{end}' |
-    grep " .*/${image[$c]}:")
+  wait_rollouts "$c" "$work/dev-$c" || exit 1
 done
 mark "rolled out"
 
