@@ -102,7 +102,7 @@ func TestEveryLockPinsTheSourceBuildOfASourceBuiltTool(t *testing.T) {
 // or PATH. A step that hands it a lock cut down by grep must keep them in the cut.
 func TestEveryInstallOfASourceBuiltToolBringsCosignAndOras(t *testing.T) {
 	builds := sourceBuilds(t)
-	files := []string{"infra/images/heavy-job/Dockerfile", ".github/actions/test-prerequisites/action.yml"}
+	files := []string{"infra/images/heavy-job/tools.sh", ".github/actions/test-prerequisites/action.yml"}
 	workflows, err := filepath.Glob(filepath.Join(repoRoot(), ".github", "workflows", "*.yml"))
 	if err != nil {
 		t.Fatal(err)

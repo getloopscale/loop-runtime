@@ -51,15 +51,14 @@ jobs:
 
       # helmfile at the version infra/tools/tools.lock pins, the one staging syncs with (#659),
       # and oras, which copies pre-prod's OCI charts by digest (#1191).
-      # The downloads of the tools of the step below, kept by the hash of the locks: with a
-      # hit it installs without the network, and install-tools.sh checks each against the
-      # lock as it does a download (#1883).
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
       - name: Restore the tool downloads
-        id: tool-downloads-helmfile
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tool-downloads
-          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-helmfile-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: helmfile and oras (from infra/tools/tools.lock, SHA-256 verified)
         env:
           INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
@@ -77,12 +76,6 @@ jobs:
             sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml
           fi
           python3 -c 'import yaml'
-      - name: Save the tool downloads
-        if: github.event_name != 'merge_group' && steps.tool-downloads-helmfile.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/tool-downloads
-          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-helmfile-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
 
       - name: Copy the charts that are missing
         env:
@@ -117,15 +110,14 @@ jobs:
         with:
           persist-credentials: false
 
-      # The downloads of the tools of the step below, kept by the hash of the locks: with a
-      # hit it installs without the network, and install-tools.sh checks each against the
-      # lock as it does a download (#1883).
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
       - name: Restore the tool downloads
-        id: tool-downloads-tools
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tool-downloads
-          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-tools-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: Tools from infra/tools/tools.lock
         env:
           INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
@@ -137,12 +129,6 @@ jobs:
           if ! python3 -c 'import yaml' 2>/dev/null; then
             sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml
           fi
-      - name: Save the tool downloads
-        if: github.event_name != 'merge_group' && steps.tool-downloads-tools.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/tool-downloads
-          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-tools-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
 
       - name: The mirror, its account and region, from the environment
         id: target

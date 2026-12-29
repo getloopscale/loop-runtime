@@ -44,6 +44,11 @@ on:
       # The exceptions the Trivy gate reads: the action's comma-separated .trivyignore files, or
       # one .trivyignore.yaml, whose entries can be held to a path and an expiry date.
       trivyignores:    { required: false, type: string,  default: ".trivyignore" }
+      # "true": the build gets the directory of checked downloads ci.yml's tool-downloads job
+      # keeps in the Actions cache (infra/tools/fetch-downloads.sh) as its tool-downloads
+      # context, so a build whose pins did not change asks no release host (#1883). A string,
+      # like the switches below.
+      tool_downloads:  { required: false, type: string,  default: "false" }
       dockerhub_image: { required: false, type: string,  default: "" }      # e.g. "loop-runtime/themory" — also push to Docker Hub when DOCKERHUB_TOKEN is set
       # Default = `ubuntu-latest`, a GitHub-hosted runner (2026-09-16).
       #
@@ -339,6 +344,18 @@ jobs:
             type=sha,format=long,prefix=
             type=semver,pattern={{version}}
 
+      # --- The Dockerfile's downloads, from the Actions cache (tool_downloads) ---
+      - name: Restore the tool downloads
+        if: inputs.tool_downloads == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
+      # A miss leaves no directory, and a build context must exist: empty, the build downloads.
+      - name: The tool downloads directory
+        if: inputs.tool_downloads == 'true'
+        run: mkdir -p "${RUNNER_TEMP}/tool-downloads"
+
       # --- Optional Trivy gate (build locally, scan, THEN push the cache-identical image) ---
       - name: Build for scan (Trivy gate)
         id: trivy-build
@@ -362,6 +379,7 @@ jobs:
           # runners). Cache is a build-time optimization, not a correctness input — a cache
           # miss/failure must never fail the build. Warns and continues instead.
           cache-to: type=gha,mode=max,ignore-error=true,scope=${{ inputs.image }}
+          build-contexts: ${{ inputs.tool_downloads == 'true' && format('tool-downloads={0}/tool-downloads', runner.temp) || '' }}
           secrets: |
             gomod_token=${{ vars.FORGE_HOST != '' && secrets.FORGE_TOKEN || steps.modules-token.outputs.token || secrets.GOMOD_TOKEN }}
           # The SSH key travels via `secret-envs`, NOT via `secrets`.
@@ -487,6 +505,7 @@ jobs:
           # runners). Cache is a build-time optimization, not a correctness input — a cache
           # miss/failure must never fail the build. Warns and continues instead.
           cache-to: type=gha,mode=max,ignore-error=true,scope=${{ inputs.image }}
+          build-contexts: ${{ inputs.tool_downloads == 'true' && format('tool-downloads={0}/tool-downloads', runner.temp) || '' }}
           secrets: |
             gomod_token=${{ vars.FORGE_HOST != '' && secrets.FORGE_TOKEN || steps.modules-token.outputs.token || secrets.GOMOD_TOKEN }}
           # The SSH key travels via `secret-envs`, NOT via `secrets`.

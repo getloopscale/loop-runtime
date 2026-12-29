@@ -335,16 +335,15 @@ jobs:
       # bootstrap values and applied to an envtest API server, and the API's own Kubernetes
       # adapters run as its ServiceAccount. Same envtest archive and pins as
       # operator-admission; helm from infra/tools/tools.lock.
-      # The downloads of the tools of the step below, kept by the hash of the locks: with a
-      # hit it installs without the network, and install-tools.sh checks each against the
-      # lock as it does a download (#1883).
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
       - name: Restore the tool downloads
-        id: tool-downloads-helm
         if: matrix.shard == 'api'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tool-downloads
-          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-helm-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: helm (from infra/tools/tools.lock, SHA-256 verified)
         if: matrix.shard == 'api'
         working-directory: loop-runtime
@@ -357,12 +356,6 @@ jobs:
           bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
           echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
           "${RUNNER_TEMP}/tools/helm" version --short
-      - name: Save the tool downloads
-        if: github.event_name != 'merge_group' && steps.tool-downloads-helm.outputs.cache-hit != 'true' && (matrix.shard == 'api')
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/tool-downloads
-          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-helm-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
 
       - name: envtest archive (from the envtest-cache job)
         if: matrix.shard == 'api'
@@ -449,16 +442,15 @@ jobs:
       # Helmfile with helmfile; 17 had broken while no workflow ran them (#80).
       # helmfile at the version infra/tools/tools.lock pins, the one staging and preprod sync
       # with (#647, #659); 1.5.1 refused the releases' continueOnError.
-      # The downloads of the tools of the step below, kept by the hash of the locks: with a
-      # hit it installs without the network, and install-tools.sh checks each against the
-      # lock as it does a download (#1883).
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
       - name: Restore the tool downloads
-        id: tool-downloads-helmfile
         if: matrix.shard == 'infra'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tool-downloads
-          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-helmfile-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: helmfile (from infra/tools/tools.lock, SHA-256 verified)
         if: matrix.shard == 'infra'
         working-directory: loop-runtime
@@ -472,26 +464,19 @@ jobs:
           echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
           "${RUNNER_TEMP}/tools/helmfile" --version
           helm version --short
-      - name: Save the tool downloads
-        if: github.event_name != 'merge_group' && steps.tool-downloads-helmfile.outputs.cache-hit != 'true' && (matrix.shard == 'infra')
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/tool-downloads
-          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-helmfile-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
 
       # The chart tests run the cells' recording rules and the canary analysis query through
       # promtool. The canary analysis test fails without it; the recording-rule tests fail
       # without it when CI is set.
-      # The downloads of the tools of the step below, kept by the hash of the locks: with a
-      # hit it installs without the network, and install-tools.sh checks each against the
-      # lock as it does a download (#1883).
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
       - name: Restore the tool downloads
-        id: tool-downloads-promtool
         if: matrix.shard == 'infra'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tool-downloads
-          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-promtool-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: promtool (from infra/tools/test-tools.lock, SHA-256 verified)
         if: matrix.shard == 'infra'
         working-directory: loop-runtime
@@ -504,12 +489,6 @@ jobs:
           bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/promtool"
           sudo install -m 0755 "${RUNNER_TEMP}/promtool/promtool" /usr/local/bin/promtool
           promtool --version
-      - name: Save the tool downloads
-        if: github.event_name != 'merge_group' && steps.tool-downloads-promtool.outputs.cache-hit != 'true' && (matrix.shard == 'infra')
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/tool-downloads
-          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-promtool-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
 
       # The charts' helm-unittest suites (charts/*/tests). They ran in no workflow, and three
       # had gone stale against their charts before this step existed.
@@ -1119,6 +1098,51 @@ jobs:
           path: ${{ runner.temp }}/envtest-archive/envtest.tar.gz
           key: ${{ steps.pins.outputs.key }}
 
+  # The downloads every job installs tools from, kept in the Actions cache under one key: the
+  # hash of the tool locks, the kind cell's kubectl.lock and the heavy-job Dockerfile's envtest
+  # pins (infra/tools/fetch-downloads.sh). This job is the only one that fills and saves it, and
+  # only on a push to develop or main (on a pull request or a merge group it only looks the
+  # entry up): a pull request reads its base branch's entry, so the cache holds
+  # one entry of about 420 MB per pin hash and branch rather than one per job, pull request and
+  # merge group, next to the Go caches its 10 GB also hold (#1883). Every other job restores
+  # the entry and checks each file against its lock; without it they download as before. With
+  # the entry already saved it reads nothing (lookup-only). Nothing waits on it.
+  tool-downloads:
+    name: Tool downloads (cache)
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        # A stalled clone fails here, not at the job timeout (#1603).
+        timeout-minutes: 5
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
+        with:
+          persist-credentials: false
+
+      - id: cache
+        name: Look the entry up
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
+          lookup-only: true
+
+      - name: Download and check every pinned tool
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        run: bash infra/tools/fetch-downloads.sh "${RUNNER_TEMP}/tool-downloads"
+
+      - name: Save the tool downloads
+        if: github.event_name != 'merge_group' && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
+
   operator-admission:
     name: Operator admission (envtest, ${{ matrix.shard }})
     needs: [envtest-cache, prior-verdict]
@@ -1231,15 +1255,14 @@ jobs:
           # Restore only: public-checks owns this scope and builds operators with GOWORK=off too.
           scope: public
 
-      # The downloads of the tools of the step below, kept by the hash of the locks: with a
-      # hit it installs without the network, and install-tools.sh checks each against the
-      # lock as it does a download (#1883).
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
       - name: Restore the tool downloads
-        id: tool-downloads-helm-1
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tool-downloads
-          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-helm-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: helm (from infra/tools/tools.lock, SHA-256 verified)
         working-directory: loop-runtime
         env:
@@ -1251,12 +1274,6 @@ jobs:
           bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
           echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
           "${RUNNER_TEMP}/tools/helm" version --short
-      - name: Save the tool downloads
-        if: github.event_name != 'merge_group' && steps.tool-downloads-helm-1.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/tool-downloads
-          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-helm-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
 
       # The archive envtest-cache uploaded; install-envtest.sh checks its SHA-512 again and
       # downloads nothing.
@@ -1335,15 +1352,14 @@ jobs:
           ssh-key: ${{ secrets.GOMOD_SSH_KEY }}
           cache-scope: build
 
-      # The downloads of the tools of the step below, kept by the hash of the locks: with a
-      # hit it installs without the network, and install-tools.sh checks each against the
-      # lock as it does a download (#1883).
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
       - name: Restore the tool downloads
-        id: tool-downloads-helm-2
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tool-downloads
-          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-helm-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: helm (from infra/tools/tools.lock, SHA-256 verified)
         working-directory: loop-runtime
         env:
@@ -1355,12 +1371,6 @@ jobs:
           bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
           echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
           "${RUNNER_TEMP}/tools/helm" version --short
-      - name: Save the tool downloads
-        if: github.event_name != 'merge_group' && steps.tool-downloads-helm-2.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/tool-downloads
-          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-helm-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
 
       - name: envtest archive (from the envtest-cache job)
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4 (SHA-pin)

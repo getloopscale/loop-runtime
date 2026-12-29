@@ -81,15 +81,14 @@ jobs:
             echo '```'
           } >>"${GITHUB_STEP_SUMMARY}"
 
-      # The downloads of the tools of the step below, kept by the hash of the locks: with a
-      # hit it installs without the network, and install-tools.sh checks each against the
-      # lock as it does a download (#1883).
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
       - name: Restore the tool downloads
-        id: tool-downloads-trivy
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tool-downloads
-          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-trivy-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: trivy (from infra/tools/tools.lock, SHA-256 verified)
         env:
           INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
@@ -99,12 +98,6 @@ jobs:
           grep -P '^trivy\t' infra/tools/tools.lock >"${lock}"
           bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
           echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
-      - name: Save the tool downloads
-        if: github.event_name != 'merge_group' && steps.tool-downloads-trivy.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/tool-downloads
-          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-trivy-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
 
       - name: CVE gate and SBOM
         env:
@@ -161,15 +154,14 @@ jobs:
           name: ${{ steps.name.outputs.artifact }}
           path: ${{ runner.temp }}/build
 
-      # The downloads of the tools of the step below, kept by the hash of the locks: with a
-      # hit it installs without the network, and install-tools.sh checks each against the
-      # lock as it does a download (#1883).
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
       - name: Restore the tool downloads
-        id: tool-downloads-publish
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tool-downloads
-          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-publish-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: oras and cosign (from infra/tools/tools.lock, SHA-256 verified)
         env:
           INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
@@ -179,12 +171,6 @@ jobs:
           grep -P '^(oras|cosign)\t' infra/tools/tools.lock >"${lock}"
           bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
           echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
-      - name: Save the tool downloads
-        if: github.event_name != 'merge_group' && steps.tool-downloads-publish.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/tool-downloads
-          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-publish-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
 
       - name: Push, sign and attach the SBOM
         env:
@@ -261,15 +247,14 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
-      # The downloads of the tools of the step below, kept by the hash of the locks: with a
-      # hit it installs without the network, and install-tools.sh checks each against the
-      # lock as it does a download (#1883).
+      # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
+      # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
+      # network, and install-tools.sh checks each file against its lock (#1883).
       - name: Restore the tool downloads
-        id: tool-downloads-trivy-1
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tool-downloads
-          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-trivy-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/infra/tools/tools.lock', '**/infra/tools/test-tools.lock', '**/infra/tests/kind/operator-apply/kubectl.lock', '**/infra/images/heavy-job/Dockerfile') }}
       - name: trivy (from infra/tools/tools.lock, SHA-256 verified)
         env:
           INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
@@ -279,12 +264,6 @@ jobs:
           grep -P '^trivy\t' infra/tools/tools.lock >"${lock}"
           bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
           echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
-      - name: Save the tool downloads
-        if: github.event_name != 'merge_group' && steps.tool-downloads-trivy-1.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/tool-downloads
-          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-trivy-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
       - name: Scan each upstream's latest release
         env:
           GITHUB_TOKEN: ${{ github.token }}
