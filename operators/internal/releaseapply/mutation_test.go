@@ -768,7 +768,9 @@ var mutants = []mutationtest.Mutant{
 		Cause:    "PodDisruptionBudget.policy \"web-config\" is invalid"},
 	{Name: "a restore reads its copy as canonical JSON", Edits: []mutationtest.Edit{
 		{File: "restore.go", From: "\tcanonical, err := cellapi.DecodeStoredSnapshot(raw)\n", To: "\tcanonical, err := raw, error(nil)\n"}},
-		CaughtBy: []string{"TestAnAbandonedCandidateIsRestoredFromAGzipCopy"}, Cause: "abandon revision 2 over a gzip copy"},
+		// The pass of revision 2 reads the confirmed copy for the roots it shares, before the
+		// abandon: it is the first to fail.
+		CaughtBy: []string{"TestAnAbandonedCandidateIsRestoredFromAGzipCopy"}, Cause: "the pass of revision 2: snapshot is not valid"},
 	{Name: "the dry run of a shared root declares the autoscaler's replicas", Edits: []mutationtest.Edit{
 		{File: "restore.go", From: "\t\tif err := a.leaveReplicas(ctx, obj, o.Root, scaled); err != nil {\n\t\t\treturn passEnd{}, err\n\t\t}\n", To: ""}},
 		CaughtBy: []string{"TestADeferredWriteOnAnAutoscaledRootLeavesTheReplicasToTheAutoscaler"}, Cause: "want it confirmed"},
