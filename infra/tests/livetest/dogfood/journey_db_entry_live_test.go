@@ -224,13 +224,10 @@ var _ = Describe("Database entry", Label("live", "dogfood", "db-entry"), Ordered
 		// waits on the socket for that close instead of sleeping past the bound: it ends a
 		// second or so after 60 s, and says when the close came.
 		By("an open transaction left idle until PgBouncer ends it, 70 seconds at most")
-		idleSince := time.Now()
-		waitCtx, stopWait := context.WithTimeout(ctx, 70*time.Second)
-		closed := conn.PgConn().WaitForNotification(waitCtx)
-		stopWait()
-		idle := time.Since(idleSince)
+		end := WaitForIdleEnd(ctx, 70*time.Second, conn.PgConn().WaitForNotification)
+		idle, closed := end.Idle, end.Err
+		Expect(end.TimedOut).To(BeFalse(), "a transaction idle for 70 seconds was still open; PgBouncer's idle_transaction_timeout is 60")
 		Expect(closed).To(HaveOccurred(), "the connection gave a notification instead of ending the idle transaction")
-		Expect(waitCtx.Err()).ToNot(HaveOccurred(), "a transaction idle for 70 seconds was still open; PgBouncer's idle_transaction_timeout is 60")
 		Expect(idle).To(BeNumerically(">=", 55*time.Second),
 			"the idle transaction ended after %s, before the 60 s bound: something other than idle_transaction_timeout closed it: %v", idle, closed)
 		_, err = conn.Exec(ctx, "SELECT 1")
