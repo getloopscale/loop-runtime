@@ -64,7 +64,7 @@
 0	TestMetricsStoreReplacesOnlyItsRules	0.05
 0	TestMonitoringAddressesExportsNothingWhileAnALBIsMissing	0.03
 0	TestMonitoringAddressesExportsTheMetricsStoreALB	0.01
-0	TestNoMergeQueueCheckoutFetchesEveryBranch	0.01
+0	TestNoCheckoutFetchesEveryBranch	0.02
 0	TestNodeJournaldLeavesACappedNodeAlone	0.04
 0	TestOpenBaoGivesEachCellAClientCertificateForItsOwnIDOnly	14.02
 0	TestOpenBaoIsReplacedWhenItsStatefulSetGainsTheAuditVolume	0.17
@@ -286,6 +286,7 @@
 1	TestChartMirrorWorkflowOpensThePreprodDigestsPullRequest	0.00
 1	TestChartsFollowTheForgeHost	0.00
 1	TestCommitHistoryFetchesOnlyWhatHeadReaches	0.01
+1	TestArtifactsPlanFetchesOnlyWhatItCompares	0.01
 1	TestCustomDomainsGetACertificateOnlyAfterTheResolverAnswersForThem	0.00
 1	TestDataPlaneEdgeAuthorisesThroughTheCoreCloudBeforeProxying	0.00
 1	TestDependabotTargetsDevelop	0.00
