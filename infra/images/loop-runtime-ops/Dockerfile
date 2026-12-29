@@ -7,7 +7,7 @@
 # release kubectl binaries (1.34 to 1.37) failed the Trivy HIGH gate on golang.org/x/net and
 # x/text; the module's own go.mod pins fixed versions of both.
 # Runs as the distroless non-root user (65532).
-FROM mirror.gcr.io/library/golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS builder
+FROM mirror.gcr.io/library/golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS builder
 WORKDIR /workspace
 
 ENV GOWORK=off
