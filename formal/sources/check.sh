@@ -57,8 +57,15 @@ failures=0
 check() {
   local config=$1 expected=$2 minutes=$3
   local log="$logs/${config}.log" status=0 started=$SECONDS
+  # A check that must pass checks its temporal properties once, on the complete state graph
+  # (-lncheck final): the same check as TLC's default, which also stops every worker each time
+  # the graph doubles to check what it has so far. Those stops took 214 s of the 762 s of
+  # status-version-liveness on run 52560377895. A check that must find a violation keeps the
+  # default, where they find it before the graph is complete.
+  local lncheck=()
+  [ "$expected" = pass ] && lncheck=(-lncheck final)
   (cd "$here" && timeout --kill-after=30 "${minutes}m" \
-    java -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
+    java -XX:+UseParallelGC -cp "$jar" tlc2.TLC "${lncheck[@]}" \
     -workers "${FORMAL_WORKERS:-auto}" -noGenerateSpecTE -metadir "$work/${config}.states" \
     -config "${config}.cfg" SourceObjects.tla) > "$log" 2>&1 || status=$?
   local took=$((SECONDS - started))

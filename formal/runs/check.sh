@@ -105,9 +105,16 @@ check() {
   [ "$workers" = auto ] && workers=${FORMAL_WORKERS:-auto}
   local log="$logs/${config}.log" status=0 started=$SECONDS mode=()
   case "$expected" in simulate:*) mode=(-simulate "num=${expected#simulate:}" -depth "$SIMULATE_DEPTH") ;; esac
+  # A check that must pass checks its temporal properties once, on the complete state graph
+  # (-lncheck final): the same check as TLC's default, which also stops every worker each time
+  # the graph doubles to check what it has so far. Those stops took 214 s of the 762 s of
+  # status-version-liveness on run 52560377895. A check that must find a violation keeps the
+  # default, where they find it before the graph is complete.
+  local lncheck=()
+  [ "$expected" = pass ] && lncheck=(-lncheck final)
   (cd "$here" && sha256sum "${module}.tla" "${config}.cfg") > "$log"
   (cd "$here" && timeout --kill-after=30 "${minutes}m" \
-    java -XX:+UseParallelGC "${heap[@]}" -cp "$jar" tlc2.TLC "${mode[@]}" \
+    java -XX:+UseParallelGC "${heap[@]}" -cp "$jar" tlc2.TLC "${mode[@]}" "${lncheck[@]}" \
     -workers "$workers" -fp 1 -seed 1 -noGenerateSpecTE -metadir "$work/${config}.states" \
     -config "${config}.cfg" "${module}.tla") >> "$log" 2>&1 || status=$?
   local took=$((SECONDS - started)) why
