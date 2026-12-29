@@ -85,7 +85,7 @@ list_checks=${FORMAL_LIST_CHECKS:-false}
 # a job of their own.
 group_of() {
   case "$1" in
-    ChildWrites|AckAttempt|RouteHysteresis|PendingConfiguration|CandidateOutcome) echo delivery ;;
+    ChildWrites|AckAttempt|RouteHysteresis|FirstRoute|PendingConfiguration|CandidateOutcome) echo delivery ;;
     # The slowest checks of the delivery models each lead a group of their own, so no job
     # carries two of them (measured times in formal.yml).
     DeliveryProtocol)
@@ -445,6 +445,13 @@ check route-without-load-service RouteHysteresis property:RouteSettles 5
 # Negative control of Reachable: the route goes back to the Service on a written
 # minimum, before a replica is ready.
 check route-without-replica-service RouteHysteresis invariant:Reachable 5
+
+# The stable route of a component with no confirmed instance leads to the candidate before
+# the core activates it, so the route proof of B27 can be made; only its ready pods take
+# that traffic (#1715).
+check first-route FirstRoute pass 5
+check first-route-without-ready-endpoints FirstRoute invariant:TrafficReachesOnlyReadyPods 5
+check first-route-without-route-first FirstRoute property:FirstDeployActivates 5
 
 # Postgres restore, old API processes and cell rebuild (phase 8 of #1062). The
 # witnesses must be violated: each shows the safe model reaches its case. The
