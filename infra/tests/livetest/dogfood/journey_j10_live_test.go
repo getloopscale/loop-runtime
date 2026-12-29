@@ -93,4 +93,15 @@ var _ = Describe("J-10 Environments", Label("live", "dogfood", "j10"), func() {
 			Expect(body["message"]).To(Equal(`environment name "production" is reserved and cannot be used`), "the refusal: %v", body)
 		})
 	})
+
+	Context("Scenario D — the project metrics route answers after its project lookup (#1833)", func() {
+		It("reads a signal of the probe project", func() {
+			engine := NewEngine(env, jwt)
+			target, err := engine.EnsureProject(ctx, ProbeProject)
+			Expect(err).ToNot(HaveOccurred())
+			series, err := engine.Metric(ctx, target.Name, "uptime_24h", "7d")
+			Expect(err).ToNot(HaveOccurred(), "GET the metrics of %s", target.Name)
+			Expect(series.Status).ToNot(BeEmpty(), "the metrics of %s carry no status: %+v", target.Name, series)
+		})
+	})
 })

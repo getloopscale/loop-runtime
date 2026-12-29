@@ -1,0 +1,1 @@
+A request for a project's metrics whose project lookup fails is now logged with the project, the cause and the correlation id. When the lookup ends because the client went away, the API answers 499 (client closed request) instead of 500, so an abandoned request no longer counts against the availability budget. (#1833)
