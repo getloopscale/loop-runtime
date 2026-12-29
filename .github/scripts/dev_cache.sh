@@ -34,7 +34,7 @@ RUN --mount=type=bind,target=/in ${mounts} \\
     cp -a /in/go-mod/. /root/go/pkg/mod/ && cp -a /in/go-build/. /root/.cache/go-build/
 EOF
     date +%s%N >"$dir/stamp"
-    docker buildx build --builder "$builder" --progress plain -f "$work/Dockerfile" "$dir"
+    timeout 300 docker buildx build --builder "$builder" --progress plain -f "$work/Dockerfile" "$dir"
     rm -f "$dir/stamp"
     ;;
   extract)
@@ -49,8 +49,12 @@ EOF
     rm -rf "$dir/go-mod" "$dir/go-build"
     mkdir -p "$dir"
     date +%s%N >"$work/stamp"
-    docker buildx build --builder "$builder" --progress plain \
-      -f "$work/Dockerfile" --output "type=local,dest=$dir" "$work"
+    # The extract through the local exporter hung once until the job's timeout (run
+    # 52513817233), cause not read. One tar stream writes a single file, and the bound makes a
+    # hang fail in five minutes with its own message.
+    timeout 300 docker buildx build --builder "$builder" --progress plain \
+      -f "$work/Dockerfile" --output "type=tar,dest=$work/caches.tar" "$work"
+    tar -xf "$work/caches.tar" -C "$dir"
     ;;
   *)
     echo "dev_cache.sh: unknown mode '$mode' (inject or extract)" >&2
