@@ -1,4 +1,4 @@
-FROM golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS builder
+FROM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS builder
 WORKDIR /workspace
 
 ENV GOWORK=off
@@ -111,7 +111,7 @@ RUN --mount=type=cache,target=/root/go/pkg/mod \
 COPY THIRD_PARTY_NOTICES /licenses/THIRD_PARTY_NOTICES
 
 # Build migrate from source (same Go toolchain) to avoid CVEs in pre-compiled binary.
-FROM golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS migrate-builder
+FROM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS migrate-builder
 RUN --mount=type=cache,target=/root/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go install -tags 'postgres' -trimpath -ldflags="-s -w" \
@@ -126,7 +126,7 @@ RUN --mount=type=cache,target=/root/go/pkg/mod \
     && GOFLAGS=-tags=postgres go-licenses check github.com/golang-migrate/migrate/v4/cmd/migrate --disallowed_types=forbidden,restricted,unknown \
     && GOFLAGS=-tags=postgres go-licenses save github.com/golang-migrate/migrate/v4/cmd/migrate --save_path /licenses/migrate
 
-FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 LABEL org.opencontainers.image.source="https://github.com/getloopscale/loop-runtime"
 LABEL org.opencontainers.image.title="loopruntime-api"
