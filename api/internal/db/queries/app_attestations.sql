@@ -147,7 +147,8 @@ SELECT raa.tenant_id,
        COALESCE(b.project_ref, '')::text AS project_ref,
        raa.app_name,
        raa.image_digest,
-       MAX(raa.sbom_attempts)::integer AS attempts
+       MAX(raa.sbom_attempts)::integer AS attempts,
+       MIN(raa.created_at)::timestamptz AS pending_since
 FROM release_app_attestations raa
 INNER JOIN releases r ON r.id = raa.release_id AND r.tenant_id = raa.tenant_id
 INNER JOIN builds b ON b.id = r.build_id AND b.tenant_id = r.tenant_id

@@ -139,6 +139,8 @@ type OrchestratorDeps struct {
 	ProjectDeleter      projects.Deleter
 	ProjectDeletions    projects.DeletionScheduler
 	TenantRepositories  registrycleanup.Repositories
+	// BuildRegistry gives the SBOM reconciler a pull credential of each tenant.
+	BuildRegistry       builds.BuildRegistry
 	ArgoCallbackHandler *argocdhttp.ArgoCallbackHandler
 	// ReleaseStatuses reads the deploy outcome of builds; nil when the release
 	// store cannot answer it.
@@ -625,6 +627,7 @@ func setupOrchestrator(
 		ProjectDeleter:      projectDeleter,
 		ProjectDeletions:    projects.DeletionScheduler{Store: projectDeletionStore, Targets: stores.EnvTargetStore},
 		TenantRepositories:  tenantRepositories,
+		BuildRegistry:       buildRegistry,
 		ArgoCallbackHandler: argoCallbackHandler,
 	}
 }

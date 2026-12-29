@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,6 +25,8 @@ type SBOMImage struct {
 	AppName    string
 	Digest     string
 	Attempts   int
+	// PendingSince is when its oldest pending row was written.
+	PendingSince time.Time
 }
 
 // SBOM is where a finished SBOM is and what it holds.
@@ -54,7 +57,7 @@ func (s *SBOMImageStore) PendingImages(ctx context.Context, maxImages int) ([]SB
 	}
 	images := make([]SBOMImage, 0, len(rows))
 	for _, r := range rows {
-		images = append(images, SBOMImage{TenantID: r.TenantID, ProjectRef: r.ProjectRef, AppName: r.AppName, Digest: r.ImageDigest, Attempts: int(r.Attempts)})
+		images = append(images, SBOMImage{TenantID: r.TenantID, ProjectRef: r.ProjectRef, AppName: r.AppName, Digest: r.ImageDigest, Attempts: int(r.Attempts), PendingSince: r.PendingSince.Time})
 	}
 	return images, nil
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/api/internal/builds/argo"
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
@@ -181,5 +182,23 @@ func TestReconcileLoopReadsDeliveredReleasesOnTheWorkerPool(t *testing.T) {
 	outbox, ok := loop.DeliveredReleases().(*store.PostgresDeliveryOutbox)
 	if !ok || outbox.DB != worker {
 		t.Fatalf("delivered releases = %#v, want the delivery outbox on the worker pool", loop.DeliveredReleases())
+	}
+}
+
+type stubSBOMCredentials struct{}
+
+func (stubSBOMCredentials) PushCredential(context.Context, string) ([]byte, error) { return nil, nil }
+
+// Only a binary that wires the scans and the credentials runs the SBOM reconciler: the API
+// does, a cell's controller does not.
+func TestBuildAddsTheSBOMReconcilerOnlyWithScansAndCredentials(t *testing.T) {
+	without := loopNames(buildWith(t, Deps{}))
+	with := loopNames(buildWith(t, Deps{SBOMScans: &argo.WorkflowSubmitter{}, SBOMCredentials: stubSBOMCredentials{}}))
+
+	if slices.Contains(without, "sbom-reconciler") {
+		t.Errorf("loops without scans = %v, want no SBOM reconciler", without)
+	}
+	if !slices.Contains(with, "sbom-reconciler") {
+		t.Errorf("loops with scans = %v, want the SBOM reconciler", with)
 	}
 }

@@ -11,7 +11,9 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/audit"
 	"github.com/getloopscale/loop-runtime/api/internal/builds"
+	"github.com/getloopscale/loop-runtime/api/internal/builds/argo"
 	"github.com/getloopscale/loop-runtime/api/internal/builds/imagecheck"
+	"github.com/getloopscale/loop-runtime/api/internal/builds/sbom"
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
@@ -37,6 +39,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/sse"
 	"github.com/getloopscale/loop-runtime/api/internal/tenantregistry"
 	"github.com/getloopscale/loop-runtime/pkg/enforcement"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // Loop is one named background loop; Start blocks until ctx is done.
@@ -104,6 +107,14 @@ type Deps struct {
 	// archive is ever stored.
 	SourceObjects sourcearchive.ObjectLister
 	SourceBucket  string
+
+	// SBOMScans and SBOMCredentials run the SBOM reconciler, which makes the SBOM of every
+	// release image after its build completed. Nil runs none, and release rows stay pending:
+	// the API wires both, the controller neither, so a cell's controller never scans.
+	SBOMScans       sbom.Scans
+	SBOMCredentials sbom.Credentials
+	// SBOMRegistry names each tenant image's repository (LOOP_RUNTIME_REGISTRY_URL).
+	SBOMRegistry naming.TenantRegistry
 
 	// CellID scopes the build/release loops to one cell (the controller's
 	// LOOP_RUNTIME_CELL_ID). Empty means every cell, and no per-cell concurrency cap.
@@ -181,6 +192,9 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 			Queue:        &store.PostgresRegistryRepositoryQueue{DB: d.WorkerPool},
 			Repositories: d.TenantRepositories, DryRun: cfg.RegistrySweepDryRun, Logger: logger,
 		}).Start})
+	}
+	if d.SBOMScans != nil && d.SBOMCredentials != nil {
+		loops = append(loops, Loop{"sbom-reconciler", newSBOMReconciler(cfg, d, logger).Start})
 	}
 	if d.ReadinessSource != nil {
 		loops = append(loops, Loop{"data-plane-readiness-poller",
@@ -431,4 +445,28 @@ func NewTenantRepositories(cfg config.Config, clients *tenantregistry.AWS) (regi
 // CNAMETarget is the hostname custom domains must CNAME to.
 func CNAMETarget(cfg config.Config) string {
 	return "cname." + cfg.BaseDomain
+}
+
+// sbomReconcileInterval paces the SBOM reconciler. A scan took about a minute in the builds
+// measured on staging, so a pass every 15 seconds adds little to an SBOM.
+const sbomReconcileInterval = 15 * time.Second
+
+func newSBOMReconciler(_ config.Config, d Deps, logger *slog.Logger) *sbom.Reconciler {
+	return &sbom.Reconciler{
+		Store:       store.NewSBOMImageStore(d.WorkerPool),
+		Scans:       d.SBOMScans,
+		Credentials: d.SBOMCredentials,
+		Registry:    d.SBOMRegistry,
+		Interval:    sbomReconcileInterval,
+		Logger:      logger.With("loop", "sbom-reconciler"),
+	}
+}
+
+// NewSBOMScans is the build cluster's client for SBOM scans.
+func NewSBOMScans(cfg config.Config) (*argo.WorkflowSubmitter, error) {
+	scans, err := argo.NewWorkflowSubmitter(workflowSubmitterConfig(cfg))
+	if err != nil {
+		return nil, fmt.Errorf("sbom scans: %w", err)
+	}
+	return scans, nil
 }

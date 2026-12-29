@@ -1,0 +1,35 @@
+# Cases for `promtool test rules`, run by TestRewrittenWarningsFireUnderPromtool: the age of the
+# oldest pending SBOM of a release image, which every API pod reports for the same table.
+rule_files:
+  - rules/warning.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimeSBOMBacklog: two pods report an SBOM that has waited 16 minutes and keeps waiting.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_sbom_oldest_pending_seconds{pod="api-a"}'
+        values: '960+60x20'
+      - series: 'loop_runtime_sbom_oldest_pending_seconds{pod="api-b"}'
+        values: '960+60x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LoopRuntimeSBOMBacklog
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: LoopRuntimeSBOMBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "Release images wait more than 15 minutes for their SBOM"
+              description: "The oldest pending SBOM of a release image has waited 22m 0s."
+              runbook: "Read the API logs for 'sbom reconciler: image not settled' and 'sbom reconciler: pass failed', and list the scans with kubectl -n argo get workflows -l runtime.getloopscale.com/sbom-image. SELECT tenant_id, app_name, image_digest, sbom_attempts FROM release_app_attestations WHERE sbom_status = 'pending' names the images."
+  # Silent: scans that keep each SBOM under 5 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_sbom_oldest_pending_seconds{pod="api-a"}'
+        values: '60 120 180 240 0 60 120 180 240 0 60 120 180 240 0 60 120 180 240 0'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: LoopRuntimeSBOMBacklog
+        exp_alerts: []

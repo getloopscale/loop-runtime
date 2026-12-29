@@ -25,6 +25,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/registrycleanup"
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 	"github.com/getloopscale/loop-runtime/api/internal/tenantregistry"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // setupCellRouter creates the DynamicRouter — the ONE router used in
@@ -203,6 +204,7 @@ func startLeaderLoops(
 	if orchDeps != nil {
 		deps.ProjectDeleter = orchDeps.ProjectDeleter
 		deps.TenantRepositories = orchDeps.TenantRepositories
+		withSBOMReconciler(cfg, &deps, orchDeps.BuildRegistry, logger)
 	}
 	if capacity != nil {
 		deps.Capacity = capacity
@@ -265,4 +267,24 @@ func setupTenantRegistry(ctx context.Context, cfg config.Config, logger *slog.Lo
 		os.Exit(1)
 	}
 	return clients
+}
+
+// withSBOMReconciler runs the SBOM reconciler of this API. Builds complete without an SBOM
+// and leave it pending for the reconciler, so an API that cannot run it refuses to start.
+func withSBOMReconciler(cfg config.Config, deps *backgroundloops.Deps, credentials builds.BuildRegistry, logger *slog.Logger) {
+	registry, err := naming.ParseTenantRegistry(cfg.RegistryURL)
+	if err != nil {
+		logger.Error("the SBOM reconciler cannot name tenant images", "error", err)
+		os.Exit(1)
+	}
+	scans, err := backgroundloops.NewSBOMScans(cfg)
+	if err != nil {
+		logger.Error("the SBOM reconciler cannot start", "error", err)
+		os.Exit(1)
+	}
+	if credentials == nil {
+		logger.Error("the SBOM reconciler has no build registry for tenant credentials")
+		os.Exit(1)
+	}
+	deps.SBOMScans, deps.SBOMCredentials, deps.SBOMRegistry = scans, credentials, registry
 }

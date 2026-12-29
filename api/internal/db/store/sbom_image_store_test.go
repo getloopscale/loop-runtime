@@ -141,15 +141,23 @@ func TestSBOMImageStoreListsEachPendingImageOnce(t *testing.T) {
 		}
 	}
 	want := map[string]SBOMImage{
-		"proj-sbom-list/api/" + sbomDigestA: {TenantID: "tn-sbom-list", ProjectRef: "proj-sbom-list", AppName: "api", Digest: sbomDigestA, Attempts: 2},
-		"/api/" + sbomDigestB:               {TenantID: "tn-sbom-list", ProjectRef: "", AppName: "api", Digest: sbomDigestB, Attempts: 0},
+		// Each image's oldest pending row was written at 09:0i, i its seed index.
+		"proj-sbom-list/api/" + sbomDigestA: {TenantID: "tn-sbom-list", ProjectRef: "proj-sbom-list", AppName: "api", Digest: sbomDigestA, Attempts: 2,
+			PendingSince: time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)},
+		"/api/" + sbomDigestB: {TenantID: "tn-sbom-list", ProjectRef: "", AppName: "api", Digest: sbomDigestB, Attempts: 0,
+			PendingSince: time.Date(2026, 12, 29, 9, 4, 0, 0, time.UTC)},
 	}
 	if len(mine) != len(want) {
 		t.Fatalf("pending images = %+v, want %+v", mine, want)
 	}
 	for k, w := range want {
-		if mine[k] != w {
-			t.Errorf("pending image %s = %+v, want %+v", k, mine[k], w)
+		got := mine[k]
+		if !got.PendingSince.Equal(w.PendingSince) {
+			t.Errorf("pending image %s waits since %v, want %v", k, got.PendingSince, w.PendingSince)
+		}
+		got.PendingSince, w.PendingSince = time.Time{}, time.Time{}
+		if got != w {
+			t.Errorf("pending image %s = %+v, want %+v", k, got, w)
 		}
 	}
 }

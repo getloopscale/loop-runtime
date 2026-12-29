@@ -59,6 +59,19 @@ spec:
             description: "The oldest pending GitHub webhook delivery was accepted {{ $value | humanizeDuration }} ago."
             runbook: "Check the API logs for 'webhook: claim a delivery failed' and 'webhook: delivery failed', and the pods' loop_runtime_github_webhook_inbox_outcomes_total. A push can hold a worker 20 minutes while its environment deploys. Each pod runs GITHUB_WEBHOOK_WORKERS (default 2, sized for the 500m CPU limit: a 20 MB push takes 4.2 s of CPU to pack, a 100 MB one 14.2 s). For more throughput raise the workers and the API's CPU limit together, and keep the workers below DB_MAX_CONNS."
 
+        # A build completes before its images have an SBOM, and the SBOM reconciler in the API
+        # makes each one after. A scan takes about a minute, so 15 minutes means the reconciler
+        # is stuck, gone, or failing every pass.
+        - alert: LoopRuntimeSBOMBacklog
+          expr: max(loop_runtime_sbom_oldest_pending_seconds) > 900
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Release images wait more than 15 minutes for their SBOM"
+            description: "The oldest pending SBOM of a release image has waited {{ $value | humanizeDuration }}."
+            runbook: "Read the API logs for 'sbom reconciler: image not settled' and 'sbom reconciler: pass failed', and list the scans with kubectl -n argo get workflows -l runtime.getloopscale.com/sbom-image. SELECT tenant_id, app_name, image_digest, sbom_attempts FROM release_app_attestations WHERE sbom_status = 'pending' names the images."
+
         - alert: LoopRuntimeBuildQueueBacklog
           expr: loop_runtime_build_queue_depth > 10
           for: 5m
