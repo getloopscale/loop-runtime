@@ -15,6 +15,7 @@ const (
 	releasePolicyTemplate = "../../../charts/loop-runtime-admission-policies/templates/vap-cell-delivery.yaml"
 	deliveryRBACTemplate  = "../../../charts/loop-runtime-admission-policies/templates/rbac-cell-delivery.yaml"
 	registryTemplate      = "../../../charts/loop-runtime-admission-policies/templates/vap-cell-registry.yaml"
+	crdForwardTemplate    = "../../../charts/loop-runtime-admission-policies/templates/vap-crd-forward-only.yaml"
 	deliveryController    = "../environment/environment_delivery.go"
 )
 
@@ -342,5 +343,13 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: deliveryRBACTemplate, From: "resources: [\"serviceaccounts\"]\n    verbs: [\"get\", \"create\"]", To: "resources: [\"serviceaccounts\"]\n    verbs: [\"get\"]"}},
 			CaughtBy: []string{"TestTheRegistryWriterWritesOnlyTheAppServiceAccount", "TestTheTenantControllerCreatesTheServiceAccountThePodsRunAs"},
 			Cause:    "cannot create resource \"serviceaccounts\""},
+		{Name: "the release policy reads a deleted release's metadata", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: "    - name: metadataChanged\n      expression: >-\n        request.operation == 'CREATE' ||", To: "    - name: metadataChanged\n      expression: >-\n        true ||"}},
+			CaughtBy: []string{"TestPoliciesThatReadObjectAdmitADelete"},
+			Cause:    "composited variable \"metadataBytes\" fails to evaluate"},
+		{Name: "the CRD forward-only policy matches a delete", Edits: []mutationtest.Edit{
+			{File: crdForwardTemplate, From: `operations: ["CREATE", "UPDATE"]`, To: `operations: ["CREATE", "UPDATE", "DELETE"]`}},
+			CaughtBy: []string{"TestPoliciesThatReadObjectAdmitADelete"},
+			Cause:    "no such key: spec"},
 	})
 }
