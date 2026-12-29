@@ -52,6 +52,9 @@ const (
 	// ReasonRevisionEnded: the API ended the revision's operation without activating it,
 	// and the cell gave the revision up: nothing of it is written again.
 	ReasonRevisionEnded = "RevisionEnded"
+	// ReasonAboveOperatorLevel: the snapshot requires an operator level above this
+	// operator's (celldelivery.OperatorLevel), such as a canary, which it does not run.
+	ReasonAboveOperatorLevel = "AboveOperatorLevel"
 )
 
 // effectReasons are the reasons of the Stalled condition the effects record.
@@ -148,6 +151,18 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	snap, err := celldelivery.ParseSnapshot(canonical)
 	if err != nil {
 		return a.stall(ctx, release, ReasonSnapshotInvalid, err)
+	}
+	// An operator below the level a snapshot requires does not act on it (formal/delivery/
+	// OperatorUpgrade.tla, CheckRequired). The agent refuses such a command; a release
+	// written before it did, or by another writer, stalls here before any effect, where the
+	// operator used to apply it and leave the canary's component Unknown for good.
+	required, err := celldelivery.RequiredOperatorLevel(canonical)
+	if err != nil {
+		return a.stall(ctx, release, ReasonSnapshotInvalid, err)
+	}
+	if required > celldelivery.OperatorLevel {
+		return a.stall(ctx, release, ReasonAboveOperatorLevel, fmt.Errorf(
+			"the snapshot requires operator level %d, which runs a canary, and this cell's operator runs level %d", required, celldelivery.OperatorLevel))
 	}
 	// Each long-running component is one entry of status.components, which the CRD bounds and
 	// keys by name: a revision that does not fit could never record its health.

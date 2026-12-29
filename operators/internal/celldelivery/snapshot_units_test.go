@@ -248,6 +248,19 @@ func TestSnapshotUnitFieldsAreChecked(t *testing.T) {
 		"a server delivered as a worker": {"direct-manual", func(t *testing.T, s *celldelivery.Snapshot) {
 			rootOf(t, s, "shop-api-workload").DirectReason = celldelivery.DirectWorker
 		}, "delivered directly as a worker"},
+		"a worker delivered because of the cell": {"worker-autoscaled", func(t *testing.T, s *celldelivery.Snapshot) {
+			rootOf(t, s, "shop-jobs-workload").DirectReason = celldelivery.DirectCellLevel
+		}, "delivered directly because of the cell, as a worker"},
+		"a server at zero delivered because of the cell": {"direct-scale-to-zero", func(t *testing.T, s *celldelivery.Snapshot) {
+			rootOf(t, s, "shop-api-workload").DirectReason = celldelivery.DirectCellLevel
+		}, "delivered directly because of the cell, as a server with a floor of 0"},
+		"a cell that runs no canary beside a canary": {"canary-mixed", func(t *testing.T, s *celldelivery.Snapshot) {
+			w := rootOf(t, s, "shop-jobs-workload")
+			w.Role, w.DirectReason = celldelivery.RoleServer, celldelivery.DirectCellLevel
+		}, "because its cell runs no canary, and the snapshot holds a canary"},
+		"the cell beside the environment": {"cell-level-mixed", func(t *testing.T, s *celldelivery.Snapshot) {
+			rootOf(t, s, "shop-jobs-workload").DirectReason = celldelivery.DirectEnvironment
+		}, "because its environment runs no canary"},
 		"progressive without a canary": {"direct-manual", func(t *testing.T, s *celldelivery.Snapshot) {
 			w := rootOf(t, s, "shop-api-workload")
 			w.Delivery, w.DirectReason = celldelivery.DeliveryProgressive, ""
@@ -334,5 +347,26 @@ func TestWorkloadFloorIsTheScaledObjects(t *testing.T) {
 	}
 	if _, err := celldelivery.ParseSnapshot(b); err != nil {
 		t.Fatalf("a floor of 3 under a ScaledObject of minimum 3 and a Deployment of 2 replicas: %v", err)
+	}
+}
+
+// The level a snapshot requires is read from its units alone, as the API reads it
+// (manifests.SnapshotOperatorLevel): a canary requires CanaryOperatorLevel, and the
+// fixture of a cell that runs no canary requires none above the operator's.
+func TestTheLevelASnapshotRequires(t *testing.T) {
+	for name, want := range map[string]int{
+		"canary-manual": 2, "canary-autoscaled": 2, "canary-mixed": 2,
+		"canary-scale-to-zero": 1, "direct-manual": 1, "worker-autoscaled": 1, "cell-level-mixed": 1,
+	} {
+		raw, err := os.ReadFile(filepath.Join(snapshotDir, name+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := celldelivery.RequiredOperatorLevel(raw); err != nil || got != want {
+			t.Errorf("%s requires level %d (%v), want %d", name, got, err, want)
+		}
+	}
+	if _, err := celldelivery.RequiredOperatorLevel([]byte("probe")); !errors.Is(err, celldelivery.ErrSnapshotInvalid) {
+		t.Errorf("bytes that are no snapshot: %v, want ErrSnapshotInvalid", err)
 	}
 }

@@ -193,6 +193,14 @@ type RenderInput struct {
 	// incident rollback.
 	ProgressiveDelivery bool
 
+	// CellOperatorLevel is the level of the operator of the cell a snapshot is for, which
+	// RenderSnapshot alone reads: a canary needs CanaryOperatorLevel, and below it every
+	// server is delivered directly, with the cell as its reason. Zero is a cell that has
+	// announced no level, which runs no canary; no caller sets it until the cell's agent
+	// announces its level (#1894). Render ignores it: a GitOps cell's canary
+	// is an Argo Rollout.
+	CellOperatorLevel int
+
 	// LeanResources halves the fallback resource defaults (the Default*
 	// fields above still win when set) to fit 100 apps in the current DO dev
 	// runtime cluster while a droplet quota increase is in flight. Callers

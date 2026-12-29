@@ -95,6 +95,9 @@ var mutants = []mutationtest.Mutant{
 		{File: "componenthealth.go", From: "\tif r, ok := a.Rules[role]; ok {\n\t\treturn r\n\t}", To: "\tif r, ok := a.Rules[role]; ok && r != nil {\n\t\treturn r\n\t}\n\treturn a.ReplicaRule()"}},
 		CaughtBy: []string{"TestARuleCertifiesOnlyTheComponentItWasAskedAbout"},
 		Cause:    "UnsupportedRole"},
+	{Name: "the operator acts on a revision above its level", Edits: []mutationtest.Edit{{File: "effects.go",
+		From: "if required > celldelivery.OperatorLevel {", To: "if required > celldelivery.OperatorLevel && false {"}},
+		CaughtBy: []string{"TestARevisionAboveTheOperatorLevelStallsBeforeAnyEffect"}, Cause: "want True with reason AboveOperatorLevel"},
 	{Name: "a release that is not Ready is not read again", Edits: []mutationtest.Edit{
 		{File: "componenthealth.go", From: "\t\t\treturn healthRetry\n", To: "\t\t\treturn healthRecheck\n"}},
 		CaughtBy: []string{"TestAWorkerIsReadyOnlyOnceItsReplicasAre"},

@@ -271,6 +271,28 @@ func assertRepoNameOwnedByTenant(tenantName, repoName string) error {
 // no GitOps repository and no Argo CD Application, and the conditions of that path hold.
 const ReasonDeliveredByTheCellOperator = "DeliveredByTheCellOperator"
 
+// ReasonNoGitOpsEnvironment: no environment and no preview of the tenant is on the GitOps
+// path, so the tenant has no GitOps repository and no Argo CD AppProject yet. A team is
+// born at sign-up, before its first project, and may be pinned to a cell that delivers by
+// operator: what the GitOps path made at sign-up outlived the pin. An environment's entry
+// changes the Tenant's spec, so the controller makes both on the next reconcile, before the
+// environment's first deploy.
+const ReasonNoGitOpsEnvironment = "NoGitOpsEnvironment"
+
+// hasGitOpsEnvironment reports whether an environment of the tenant, or one of its
+// previews, is delivered through Argo CD.
+func hasGitOpsEnvironment(tenant *loopruntimev1.Tenant, previews []loopruntimev1.PreviewEnvironment) bool {
+	if len(previews) > 0 {
+		return true
+	}
+	for i := range tenant.Spec.Environments {
+		if onTheGitOpsPath(&tenant.Spec.Environments[i]) {
+			return true
+		}
+	}
+	return false
+}
+
 // onTheGitOpsPath reports whether the environment's releases reach it through Argo CD: an
 // entry with a delivery block is delivered by its cell's operator.
 func onTheGitOpsPath(env *loopruntimev1.TenantEnvironmentEntry) bool {
@@ -341,6 +363,17 @@ func (r *TenantReconciler) reconcileGitRepo(ctx context.Context, tenant *looprun
 		return nil
 	}
 
+	previews, err := r.listPreviewEnvsForTenant(ctx, tenant.Name)
+	if err != nil {
+		reconcileloop.RecordError(span, err)
+		return fmt.Errorf("gitea repo %s: %w", tenant.Spec.GitOps.RepoName, err)
+	}
+	if !hasGitOpsEnvironment(tenant, previews) {
+		conditions.SetCondition(&tenant.Status.Conditions, conditions.TypeGitRepoReady,
+			metav1.ConditionTrue, ReasonNoGitOpsEnvironment, "no environment of the tenant is delivered through GitOps: it has no GitOps repository yet", tenant.Generation)
+		return nil
+	}
+
 	// Audit gap M10 F2 / §6.E.4c — refuse to act on a RepoName that does
 	// not belong to this tenant. The provisioner is given the raw string
 	// from Spec.GitOps.RepoName, so a malformed or adversarial value
@@ -406,6 +439,16 @@ func (r *TenantReconciler) reconcileArgoCDApp(ctx context.Context, tenant *loopr
 	previewEnvs, err := r.listPreviewEnvsForTenant(ctx, tenant.Name)
 	if err != nil {
 		return fmt.Errorf("argocd appproject %s: %w", tenant.Name, err)
+	}
+	if !hasGitOpsEnvironment(tenant, previewEnvs) {
+		// No AppProject and no Application is made; the prune still removes the
+		// Applications of environments that left the GitOps path.
+		if err := r.pruneOrphanPreviewApps(ctx, tenant, previewEnvs, repoURL); err != nil {
+			log.FromContext(ctx).Info("argocd prune: failed (continuing)", "tenant", tenant.Name, "error", err.Error())
+		}
+		conditions.SetCondition(&tenant.Status.Conditions, conditions.TypeArgoCDAppReady,
+			metav1.ConditionTrue, ReasonNoGitOpsEnvironment, "no environment of the tenant is delivered through GitOps: it has no Argo CD AppProject yet", tenant.Generation)
+		return nil
 	}
 	destNamespaces, err := buildAppProjectDestNamespaces(tenant, previewEnvs)
 	if err != nil {

@@ -1,0 +1,1 @@
+A new team no longer gets a Gitea repository and an Argo CD AppProject at sign-up: the tenant controller makes them only once an environment or a preview of the team is delivered through GitOps, before its first deploy. A team moved to a cell that delivers by operator before its first project no longer keeps a GitOps repository it never uses. (#1898)
