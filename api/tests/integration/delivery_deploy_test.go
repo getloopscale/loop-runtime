@@ -4,6 +4,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -301,11 +302,11 @@ func TestDeployOfARegisteredEnvironmentRecordsTheReleaseAndRevisionOne(t *testin
 }
 
 // A build rendered as every process renders it, with progressive delivery on (a process
-// without it refuses to start, ErrDirectDeliveryRefused), reaches the outbox as the cell's
-// canary: revision 1 holds the snapshot of that render, whose canary root asks the cell
-// for operator level 2. A caller that rendered the direct snapshot instead would deliver
-// no canary at all.
-func TestADeployRenderedWithProgressiveDeliveryReachesTheOutboxAsTheCanary(t *testing.T) {
+// without it refuses to start, ErrDirectDeliveryRefused), reaches an operator cell's outbox
+// without a canary: the cell's operator runs none, and a snapshot with a canary root would
+// ask it for operator level 2, which it must not act on. Revision 1 holds the snapshot of
+// that render, of level 1, its server delivered directly because of the cell.
+func TestADeployRenderedWithProgressiveDeliveryReachesAnOperatorCellWithoutACanary(t *testing.T) {
 	eachDeployPool(t, func(t *testing.T, f deployFixture) {
 		build, result := f.completedBuild(t, "shop", "canary")
 		progressive := renderOf(t, result)
@@ -336,14 +337,17 @@ func TestADeployRenderedWithProgressiveDeliveryReachesTheOutboxAsTheCanary(t *te
 		}
 		want, err := manifests.RenderSnapshot(progressive)
 		if err != nil {
-			t.Fatalf("render the progressive snapshot: %v", err)
+			t.Fatalf("render the snapshot: %v", err)
 		}
 		if got := store.SnapshotDigest(stored); got != store.SnapshotDigest(want) {
-			t.Fatalf("snapshot of revision 1 has digest %s, want the progressive render's %s", got, store.SnapshotDigest(want))
+			t.Fatalf("snapshot of revision 1 has digest %s, want the render's %s", got, store.SnapshotDigest(want))
 		}
 		level, err := manifests.SnapshotOperatorLevel(stored)
-		if err != nil || level != 2 {
-			t.Fatalf("operator level of revision 1 = %d, %v; want 2, the canary's", level, err)
+		if err != nil || level != 1 {
+			t.Fatalf("operator level of revision 1 = %d, %v; want 1, a cell that runs no canary", level, err)
+		}
+		if !bytes.Contains(stored, []byte(`"directReason":"cellLevel"`)) {
+			t.Fatalf("revision 1 delivers no workload directly because of the cell:\n%s", stored)
 		}
 	})
 }

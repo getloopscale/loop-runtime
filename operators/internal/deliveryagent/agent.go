@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
 	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
 
@@ -233,6 +234,9 @@ func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
 		return failWith("the snapshot's bytes read as encoding %q, the command names %q",
 			cellapi.StoredSnapshotEncoding(cmd.Snapshot), cmd.SnapshotEncoding)
 	}
+	if why := aboveOperatorLevel(cmd); why != nil {
+		return *why
+	}
 	target, why := a.target(ctx, cmd)
 	if why != nil {
 		return *why
@@ -251,6 +255,26 @@ func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
 		}
 	}
 	return a.readBack(ctx, target, want)
+}
+
+// aboveOperatorLevel fails a command whose snapshot requires an operator level above this
+// operator's (formal/delivery/OperatorUpgrade.tla, CheckRequired): a snapshot with a canary,
+// which this operator does not run. The cell would otherwise take the canary unit and leave
+// the component's health Unknown for good. Bytes that are no snapshot are not judged here:
+// the release operator refuses them with the reason the parse gives. The reason is text the
+// outbox keeps for the command; a typed code beside it is #1893.
+func aboveOperatorLevel(cmd cellapi.Command) *outcome {
+	canonical, err := cellapi.DecodeSnapshot(cmd.SnapshotEncoding, cmd.Snapshot)
+	if err != nil {
+		return nil
+	}
+	required, err := celldelivery.RequiredOperatorLevel(canonical)
+	if err != nil || required <= celldelivery.OperatorLevel {
+		return nil
+	}
+	o := failWith("the snapshot requires operator level %d, which runs a canary, and this cell's operator runs level %d",
+		required, celldelivery.OperatorLevel)
+	return &o
 }
 
 // target is where the command's release goes: the environment's App namespace and its

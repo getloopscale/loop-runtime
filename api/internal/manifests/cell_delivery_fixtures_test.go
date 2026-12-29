@@ -46,7 +46,9 @@ func cellDeliveryModalities() map[string]RenderInput {
 			ProgressiveDelivery: progressive, Apps: apps,
 		}
 		if progressive {
+			// A progressive render is for a cell whose operator runs the canary.
 			in.PrometheusAddress = "http://prometheus.monitoring:9090"
+			in.CellOperatorLevel = CanaryOperatorLevel
 		}
 		return in
 	}
