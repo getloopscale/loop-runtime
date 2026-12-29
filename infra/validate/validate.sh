@@ -277,6 +277,15 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     reads the outbox as the worker role, read-only, and fails when the cell holds 30 live
 #     delivery environments or more. Nothing deletes one before slice 2, so the environment
 #     stays until the 06:00 UTC rebuild; the journey deletes its identity. At most 15 minutes.
+#   cell-operator-rollback: signs up a new account, pins its team to cell-1, which the cell
+#     operator delivers, before the team has a project, and deploys v1 of env-probe, then v2
+#     while a watch asks the public URL for its version four times a second, then a build
+#     whose healthcheck the app does not serve, and rolls back. No request may fail or answer
+#     another status than 200, and once a release is seen ACTIVE only its version may answer.
+#     The bad deploy fails with PROGRESS_DEADLINE_EXCEEDED without taking v2's place, and the rollback
+#     brings v1's own release back on the same URL with the descriptor's replica count. It
+#     reads the cell's EnvironmentRelease and the app's Ready pods, and deletes its identity;
+#     the team stays until the rebuild.
 #   probe-failure: deploys the env-probe app to its own project with a healthcheck path
 #     the app answers 404 on, waits for the deploy to fail at the sync timeout and checks
 #     that GET /builds/{id} names the probe, its GET path and port, and the 404 in
