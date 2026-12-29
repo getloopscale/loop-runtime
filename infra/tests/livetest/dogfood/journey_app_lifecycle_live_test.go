@@ -318,7 +318,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		pods, err := RateLimitPods(ctx, HostKubectl, cell)
 		must("step 1c: count the Traefik pods of "+cell, err)
 		needed := RateLimitProbeRate(pods)
-		const rounds, perRound, maxWorkers = 5, 1000, 1024
+		const rounds, perRound = 5, 1000
 		workers := 128
 		total := map[int]int{}
 		fastest := 0.0
@@ -333,7 +333,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			for status, n := range statuses {
 				total[status] += n
 			}
-			workers = NextBurstWorkers(workers, rate, needed, maxWorkers)
+			workers = NextBurstWorkers(workers, rate, needed)
 		}
 		sent := 0
 		for _, n := range total {
