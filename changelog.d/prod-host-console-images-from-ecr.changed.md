@@ -1,0 +1,1 @@
+prod-host: the console and its dashboard are pulled from the environment's own ECR with the `ecr-pull` Secret, pinned to loop-console develop 7f11972 by digest. The other images still come from the public registry. (#1910)

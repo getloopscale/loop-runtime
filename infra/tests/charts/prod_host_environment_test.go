@@ -338,6 +338,37 @@ func TestProdHostPinsItsImagesByDigest(t *testing.T) {
 	}
 }
 
+// The console's images are private, so prod-host pulls them from its own ECR (#1910): the
+// publish workflow copies them there by digest and infra/prod-host/registry-credentials.sh
+// keeps the ecr-pull Secret fresh. Every other image stays on the public registry.
+func TestProdHostPullsTheConsoleImagesFromItsECR(t *testing.T) {
+	const ecr = "303316376572.dkr.ecr.us-east-1.amazonaws.com/loop-runtime-prod-host"
+	for _, release := range []string{"loop-console", "loop-console-dashboard"} {
+		values := helmfileValues(t, "core.helmfile.yaml.gotmpl", prodHost, release, environmentOutputs(prodHost)...)
+		if got, _ := dig(values, "global", "registry").(string); got != ecr {
+			t.Errorf("%s: global.registry = %q, want %q", release, got, ecr)
+		}
+		secrets := []string{}
+		for _, path := range [][]any{{"global", "imagePullSecrets"}, {"imagePullSecrets"}} {
+			list, _ := dig(values, path...).([]any)
+			for _, item := range list {
+				if m, ok := item.(map[string]any); ok {
+					if name, ok := m["name"].(string); ok {
+						secrets = append(secrets, name)
+					}
+				}
+			}
+		}
+		if !slices.Contains(secrets, "ecr-pull") {
+			t.Errorf("%s: pull Secrets %v, want ecr-pull", release, secrets)
+		}
+	}
+	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", prodHost, "loop-runtime-api", environmentOutputs(prodHost)...)
+	if got, _ := dig(values, "global", "registry").(string); strings.Contains(got, "ecr") {
+		t.Errorf("loop-runtime-api: global.registry = %q, want the public registry", got)
+	}
+}
+
 func environmentStrings(t *testing.T, env string, path ...any) []string {
 	t.Helper()
 	got := anyStrings(dig(environmentFile(t, env), path...))

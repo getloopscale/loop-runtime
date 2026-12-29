@@ -32,16 +32,26 @@ resources:
       cpu: 500m
       memory: 512Mi
 
-# The images, ours and the services', in the public registry: every one of them answers an
-# anonymous pull, so no pull Secret exists here. Each pin names one build and its digest.
+# The images, ours and the services', in the public registry, which answers an anonymous
+# pull, except the console's two: they are private on GHCR, so loop-console's publish
+# workflow copies each promoted build by digest into this environment's ECR (infra-live
+# prod/us-east-1/prod-host/registry/console-images), and the host pulls them from there with
+# the ecr-pull Secret infra/prod-host/registry-credentials.sh renews every 6 hours. Each pin
+# names one build and its digest, the same digest on GHCR and on ECR.
+consoleImages:
+  registry: "303316376572.dkr.ecr.us-east-1.amazonaws.com/loop-runtime-prod-host/"
+  pullSecret: ecr-pull
+
 platformImages:
   registry: "ghcr.io/getloopscale/"
   tags:
     # develop 915a7b1, the merge of #1908: the first build that boots with
     # LOOP_RUNTIME_DELIVERY_PLANE=none (#1912).
     loopruntime-api: "develop-915a7b1@sha256:f105eb3cb7c41c3f627cecdc4de63e56a0b26c51fa51ff3ed064d65136b61de2"
-    loopconsole: "3.3.2@sha256:e3aab86b6589a902efceafc71e51d488edebc796ffd89e5942e362b83abc2899"
-    loopconsole-dashboard: "3.3.2@sha256:71e83ff3abe50c316cba3f736fb6563a2a59229353469ade568edabfc341ef2d"
+    # loop-console develop 7f11972 (#968), the first build its publish copied into the ECR
+    # (run 52638568438, the same digest on GHCR and on ECR).
+    loopconsole: "develop-7f11972@sha256:f56ef0074b7309c7cc34d29441cf1de407eeaababf2f81aea7daad7ee869e802"
+    loopconsole-dashboard: "develop-7f11972@sha256:3b0a93e89b2b51d2f69141629920aeb86ec861a5c569276eb59d87c30bb7aa42"
     # develop fff0776 of loop-trace: the decisions API and the per-workspace judge keys.
     looptrace: "develop-fff0776@sha256:a84e2f28fc1afa513e29f4a688ef1c49a8834c98fb33bf649d86983587dc8af8"
 
