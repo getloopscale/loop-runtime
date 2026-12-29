@@ -249,7 +249,7 @@ func TestAChangeThatCanReachEveryJourneyPicksEveryGroup(t *testing.T) {
 
 // impactRound runs staging's validate.sh on head of the scratch repository, with the impact
 // state given, and returns the run, the commit statuses it posted and the state directory.
-func impactRound(t *testing.T, r *impactRepo, head string, state map[string]string) (validateRun, []map[string]string, string) {
+func impactRound(t *testing.T, r *impactRepo, head string, state map[string]string, extraEnv ...string) (validateRun, []map[string]string, string) {
 	t.Helper()
 	stateDir := t.TempDir()
 	for name, body := range state {
@@ -266,8 +266,9 @@ func impactRound(t *testing.T, r *impactRepo, head string, state map[string]stri
 	if err := os.WriteFile(token, []byte("status-token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	run := runValidate(t, "infra/staging/validate.sh", []string{head}, "DEPLOY_GITHUB_API="+h.server.URL,
-		"DEPLOY_STATUS_TOKEN_FILE="+token, "VALIDATE_CHECKOUT="+r.dir, "DEPLOY_STATE_DIR="+stateDir)
+	env := append([]string{"DEPLOY_GITHUB_API=" + h.server.URL, "DEPLOY_STATUS_TOKEN_FILE=" + token,
+		"VALIDATE_CHECKOUT=" + r.dir, "DEPLOY_STATE_DIR=" + stateDir}, extraEnv...)
+	run := runValidate(t, "infra/staging/validate.sh", []string{head}, env...)
 	return run, readStatuses(t, run.dir), stateDir
 }
 
@@ -432,5 +433,33 @@ func TestAStagingRoundRefusesAPlatformThatRunsADevImage(t *testing.T) {
 	}
 	if state, _ := lastImpactStatus(readStatuses(t, run.dir), "staging/validate"); state != "failure" {
 		t.Errorf("staging/validate is %q, want failure", state)
+	}
+}
+
+// A round of the screen pass alone runs no group, plans no deadline for them, and records
+// neither a green nor a full round, even on a fresh state.
+func TestAScreensOnlyRoundRunsNoGroupAndRecordsNoRound(t *testing.T) {
+	r := newImpactRepo(t)
+	head := r.change(map[string]string{"api/internal/x.go": "package internal\n\nvar X = 2\n"})
+	run, statuses, stateDir := impactRound(t, r, head, map[string]string{}, "VALIDATE_SCREENS_ONLY=yes")
+	if run.err != nil {
+		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	if run.groups != "" {
+		t.Errorf("a screens-only round ran groups %q", run.groups)
+	}
+	if strings.Contains(run.stagingLog, "the round is given") || strings.Contains(run.stagingLog, "every journey group") {
+		t.Errorf("a screens-only round planned the journey groups:\n%s", run.stagingLog)
+	}
+	if state, _ := lastImpactStatus(statuses, "staging/validate-full"); state != "" {
+		t.Errorf("a screens-only round posted staging/validate-full %s", state)
+	}
+	if state, description := lastImpactStatus(statuses, "staging/validate"); state != "success" || !strings.Contains(description, "screen pass alone") {
+		t.Errorf("staging/validate is %s %q; want success saying only the screens ran", state, description)
+	}
+	for _, name := range []string{"last-green", "last-full"} {
+		if _, err := os.Stat(filepath.Join(stateDir, "validate", "impact", name)); !os.IsNotExist(err) {
+			t.Errorf("a screens-only round recorded %s: %v", name, err)
+		}
 	}
 }

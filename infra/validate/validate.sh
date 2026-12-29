@@ -386,6 +386,18 @@ if [[ -n "$ONLY_JOURNEY" ]]; then
   JOURNEY_GROUPS=("validate: $ONLY_JOURNEY")
   TOKEN_CMD=true PLAN_CMD=true BIND_CMD=true CLEAR_CMD=true SCREENS_CMD=""
 fi
+# A round of the screen pass alone (VALIDATE_SCREENS_ONLY=yes), to try a change to the pass by
+# hand: no journey group runs, no deadline is planned for them, and the round neither picks
+# groups by impact nor counts as a green or a full round.
+SCREENS_ONLY="${VALIDATE_SCREENS_ONLY:-}"
+[[ -z "$SCREENS_ONLY" || "$SCREENS_ONLY" == yes ]] || { echo "VALIDATE_SCREENS_ONLY is yes or empty, not $SCREENS_ONLY" >&2; exit 2; }
+if [[ -n "$SCREENS_ONLY" ]]; then
+  [[ -z "$ONLY_JOURNEY" && -z "${VALIDATE_JOURNEYS:-}" ]] || { echo "VALIDATE_SCREENS_ONLY runs no journey, so it takes no VALIDATE_JOURNEYS" >&2; exit 2; }
+  JOURNEY_GROUPS=()
+fi
+# declared_round: the round runs the groups this file declares, picked by the environment's
+# rules, so it plans their deadline and records what it validated.
+declared_round() { [[ -z "${VALIDATE_JOURNEYS:-}" && -z "$ONLY_JOURNEY" && -z "$SCREENS_ONLY" ]]; }
 # The identity the screen pass opens the console as: the validation identity, whose team
 # the Team screen searches and whose project app-lifecycle leaves its deploy history in.
 SCREENS_IDENTITY=validate
@@ -408,7 +420,7 @@ export SCREENS_IDENTITY SCREENS_GROUPS
 # (plan_problem below), as any other failed step does.
 round_start=$(date +%s)
 round_budget="" plan_problem=""
-if [[ -n "${JOURNEY_DURATIONS:-}" && -z "${VALIDATE_JOURNEYS:-}" && -z "$ONLY_JOURNEY" ]]; then
+if [[ -n "${JOURNEY_DURATIONS:-}" ]] && declared_round; then
   JOURNEY_GROUPS_DURATIONS="${VALIDATE_JOURNEY_DURATIONS:-$VALIDATE_DIR/environments/$JOURNEY_DURATIONS}"
   JOURNEY_PLAN="$VALIDATE_DIR/../staging/journey-plan.sh"
   if ! ordered=$(bash "$JOURNEY_PLAN" order "$JOURNEY_GROUPS_DURATIONS" "${JOURNEY_GROUPS[@]}" 2>&1); then
@@ -432,7 +444,7 @@ fi
 # A round that names its own journeys, or runs one journey, is neither.
 ROUND_SCOPE=full scope_note="" impact_problem=""
 IMPACT_DIR="$STATE_DIR/validate/impact"
-if [[ -n "${JOURNEY_IMPACT:-}" && -z "${VALIDATE_JOURNEYS:-}" && -z "$ONLY_JOURNEY" ]]; then
+if [[ -n "${JOURNEY_IMPACT:-}" ]] && declared_round; then
   mkdir -p "$IMPACT_DIR"
   last_green=$(cat "$IMPACT_DIR/last-green" 2>/dev/null || true)
   last_full_sha="" last_full_at=""
@@ -520,7 +532,7 @@ status() { status_of validate "$@"; }
 # full_status <state> <description>: the validate-full status of the commit, which only a round
 # of every group posts, where the environment picks the groups by impact (JOURNEY_IMPACT).
 full_status() {
-  [[ -n "${JOURNEY_IMPACT:-}" && "$ROUND_SCOPE" == full && -z "${VALIDATE_JOURNEYS:-}" && -z "$ONLY_JOURNEY" ]] || return 0
+  [[ -n "${JOURNEY_IMPACT:-}" && "$ROUND_SCOPE" == full ]] && declared_round || return 0
   status_of validate-full "$@"
 }
 
@@ -1253,13 +1265,15 @@ rm -f "$SCREENS_READY_FILE" "$SCREENS_READY_FILE.ended"
 
 if (( suite_code == 0 )); then
   reported=yes
-  if [[ "$ROUND_SCOPE" == selective ]]; then
+  if [[ -n "$SCREENS_ONLY" ]]; then
+    status success "no $ENVIRONMENT journey ran on $short: a round of the screen pass alone"
+  elif [[ "$ROUND_SCOPE" == selective ]]; then
     status success "$ENVIRONMENT journeys passed on $short: $scope_note"
   else
     status success "$ENVIRONMENT ${ONLY_JOURNEY:-journeys} passed on $short"
   fi
   full_status success "every $ENVIRONMENT journey group passed on $short"
-  if [[ -n "${JOURNEY_IMPACT:-}" && -z "${VALIDATE_JOURNEYS:-}" && -z "$ONLY_JOURNEY" ]]; then
+  if [[ -n "${JOURNEY_IMPACT:-}" ]] && declared_round; then
     echo "$sha" >"$IMPACT_DIR/last-green"
     [[ "$ROUND_SCOPE" == full ]] && echo "$sha $round_start" >"$IMPACT_DIR/last-full"
   fi
