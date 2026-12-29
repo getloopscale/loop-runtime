@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -551,6 +552,32 @@ var failureLine = regexp.MustCompile(`(?m)^\s+\w+_test\.go:\d+: .*$`)
 //
 // It needs LOOP_RUNTIME_MIGRATE_BIN, the golang-migrate binary production runs, and the
 // superuser connection, to create the databases; CI sets both (ci.yml, tenant-isolation).
+// workflowRunMutantShard returns the indexes of workflowRunMutants that one run of
+// TestWorkflowRunGuardsAreEachHeldByATest keeps, from MUTATIONTEST_SHARD as
+// operators/internal/mutationtest reads it: "i/n" keeps the mutants whose index leaves i when
+// divided by n, so the n runs together run each mutant once, and the empty value keeps them
+// all. Each run applies the control first. A run of every mutant on one package outgrows the
+// ten minutes go test gives it on a shared runner (the heavy-run gate, #1953).
+func workflowRunMutantShard(value string) ([]int, error) {
+	index, count := 0, 1
+	if value != "" {
+		i, n, ok := strings.Cut(value, "/")
+		var errI, errN error
+		index, errI = strconv.Atoi(i)
+		count, errN = strconv.Atoi(n)
+		if !ok || errI != nil || errN != nil || count < 1 || index < 0 || index >= count {
+			return nil, fmt.Errorf("MUTATIONTEST_SHARD=%q: want i/n with 0 <= i < n, such as 0/3", value)
+		}
+	}
+	var kept []int
+	for m := range workflowRunMutants {
+		if m%count == index {
+			kept = append(kept, m)
+		}
+	}
+	return kept, nil
+}
+
 func TestWorkflowRunGuardsAreEachHeldByATest(t *testing.T) {
 	migrateBin := os.Getenv("LOOP_RUNTIME_MIGRATE_BIN")
 	if migrateBin == "" {
@@ -640,7 +667,12 @@ func TestWorkflowRunGuardsAreEachHeldByATest(t *testing.T) {
 		}
 	}
 
-	for _, m := range workflowRunMutants {
+	kept, err := workflowRunMutantShard(os.Getenv("MUTATIONTEST_SHARD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range kept {
+		m := workflowRunMutants[i]
 		t.Run(m.Name, func(t *testing.T) {
 			if m.Want == "" {
 				t.Fatal("the mutant names no assertion its test must fail on")

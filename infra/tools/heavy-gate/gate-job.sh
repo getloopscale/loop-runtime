@@ -151,9 +151,17 @@ api_db() {
   step "migrations" migrations
   step "schema.gen.sql matches the migrations" "$gate_tmp/loop-runtime-ops" quality render-schema-gen-sql --verify-container "$pg" --verify-database loop_runtime_test
   step "posture in the catalogue" posture
-  step "integration" env -C api DATABASE_URL="$owner" LOOP_RUNTIME_API_DATABASE_URL="$api" LOOP_RUNTIME_WORKER_DATABASE_URL="$worker" \
-    LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL="$super" LOOP_RUNTIME_RLS_AUDIT_REQUIRE=1 LOOP_RUNTIME_MIGRATE_BIN="$gate_tmp/migrate/migrate" \
-    go test ./tests/integration/ -count=1 -v
+  # The mutants of TestWorkflowRunGuardsAreEachHeldByATest in three runs (MUTATIONTEST_SHARD), each
+  # one go test with its own ten minutes: the first with every other test of the package. One
+  # run of them all took 7m52s on an EC2 slot and the package passed its ten minutes.
+  local shard only
+  for shard in 0 1 2; do
+    only=.
+    [ "$shard" = 0 ] || only='^TestWorkflowRunGuardsAreEachHeldByATest$'
+    step "integration, mutants $shard/3" env -C api DATABASE_URL="$owner" LOOP_RUNTIME_API_DATABASE_URL="$api" LOOP_RUNTIME_WORKER_DATABASE_URL="$worker" \
+      LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL="$super" LOOP_RUNTIME_RLS_AUDIT_REQUIRE=1 LOOP_RUNTIME_MIGRATE_BIN="$gate_tmp/migrate/migrate" \
+      MUTATIONTEST_SHARD="$shard/3" go test ./tests/integration/ -count=1 -v -run "$only"
+  done
   step "database tests of the api packages" env -C api LOOP_RUNTIME_TEST_SERVICES=postgres DATABASE_URL="$owner" LOOP_RUNTIME_API_DATABASE_URL="$api" \
     LOOP_RUNTIME_WORKER_DATABASE_URL="$worker" LOOP_RUNTIME_E2E_DATABASE_URL="$worker" LOOP_RUNTIME_E2E_WORKER_DATABASE_URL="$worker" \
     LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL="$super" go test -count=1 -p 1 -v ./internal/db/... ./internal/lock/...
