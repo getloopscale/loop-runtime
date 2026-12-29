@@ -20,8 +20,8 @@
 # Locks. deploy.sh, the official validate and the rebuild hold
 # /run/loop-runtime-staging-platform.lock exclusively. A round holds it shared, so rounds on
 # different components run side by side and none runs beside a deploy, a validate or a rebuild,
-# and it holds /run/loop-runtime-staging-dev-<component>.lock exclusively, so two rounds never
-# swap the same component. Each step has its own timeout, so a round holds the locks at most
+# and it holds /run/loop-runtime-staging-dev-<context>-<release>.lock exclusively, so two rounds
+# never upgrade the same release. Each step has its own timeout, so a round holds the locks at most
 # about DEV_LOOP_JOURNEY_SECONDS plus 10 minutes, and a round that could reach 05:30 UTC, the
 # rebuild's window, does not start.
 #
@@ -47,7 +47,9 @@ components=("$@")
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "dev-loop: '$sha' is not a full commit SHA" >&2; exit 2; }
 tag="dev-${sha:0:7}"
 
-platform_lock=/run/loop-runtime-staging-platform.lock
+lock_dir="${DEV_LOOP_LOCK_DIR:-/run}"
+platform_lock="$lock_dir/loop-runtime-staging-platform.lock"
+rebuild_window="${DEV_LOOP_REBUILD_WINDOW_UTC:-05:30}"
 lock_wait="${DEV_LOOP_LOCK_WAIT_SECONDS:-3600}"
 journey_max="${DEV_LOOP_JOURNEY_SECONDS:-600}"
 checkout="${DEV_LOOP_DEPLOY_CHECKOUT:-/var/lib/loop-runtime-staging/deploy/checkout}"
@@ -87,10 +89,10 @@ helm_c() { local c="$1"; shift; helm --kube-context "${context[$c]}" -n "${names
 window_check() {
   local now start budget=$(( journey_max + 600 ))
   now=$(date -u +%s)
-  start=$(date -u -d "$(date -u +%F) 05:30" +%s)
+  start=$(date -u -d "$(date -u +%F) $rebuild_window" +%s)
   (( now >= start + 3600 )) && start=$(( start + 86400 ))
   if (( now >= start - budget && now < start + 3600 )); then
-    echo "dev-loop: a round of up to ${budget}s started now could hold the lock between 05:30 and 06:30 UTC" >&2
+    echo "dev-loop: a round of up to ${budget}s started now could hold the lock in the rebuild's hour from $rebuild_window UTC" >&2
     exit 1
   fi
 }
@@ -147,14 +149,15 @@ done
 mark "images ${tag} published"
 
 if $dry; then
-  echo "dry-run: flock -s --wait $lock_wait $platform_lock, then flock --wait $lock_wait /run/loop-runtime-staging-dev-<component>.lock for ${components[*]}"
+  echo "dry-run: flock -s --wait $lock_wait $platform_lock, then flock --wait $lock_wait $lock_dir/loop-runtime-staging-dev-<context>-<release>.lock for ${components[*]}"
 else
   exec 9>"$platform_lock"
   take_platform_lock_shared
 
   window_check
   for c in "${components[@]}"; do
-    eval "exec ${lock_fd[$c]}>/run/loop-runtime-staging-dev-${c}.lock"
+    # Named after the helm release, which is what two rounds must not upgrade at once.
+    eval "exec ${lock_fd[$c]}>\"\$lock_dir/loop-runtime-staging-dev-\${context[\$c]}-\${release[\$c]}.lock\""
     flock --wait "$lock_wait" "${lock_fd[$c]}" || { echo "dev-loop: a round on $c still runs after ${lock_wait}s" >&2; exit 75; }
   done
   mark "locks held"
@@ -237,6 +240,13 @@ class Stub(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Stub).serve_forever()
 ' "$stub_port" "$work/state/status-calls.log" 6>&- 7>&- 8>&- 9>&- &
   stub=$!
+  # validate posts its pending status first: the stub must answer before the journey starts.
+  for _ in $(seq 50); do
+    curl -fsS -o /dev/null -X POST "http://127.0.0.1:${stub_port}/ready" 2>/dev/null && break
+    kill -0 "$stub" 2>/dev/null || { echo "dev-loop: the status stub on port ${stub_port} exited" >&2; exit 1; }
+    sleep 0.2
+  done
+  curl -fsS -o /dev/null -X POST "http://127.0.0.1:${stub_port}/ready" || { echo "dev-loop: the status stub on port ${stub_port} never answered" >&2; exit 1; }
 fi
 journey_status=0
 (cd "$work/src" && change timeout --kill-after=30 "$journey_max" env DEPLOY_STATE_DIR="$work/state" \
