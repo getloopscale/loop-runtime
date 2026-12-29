@@ -1009,3 +1009,6 @@
 2	TestVerifyFailsWhenNoNetworkHasTheVPCsCIDR	0.01
 2	TestProvisionDBRolesRunsAsAnOwnerWithoutCreatedb	4.24
 2	TestProvisionDBRolesTakesCreatedbFromARoleThatHasIt	3.77
+1	TestRegistryRefreshLeavesTheSecretOnAnyFailure	1.00
+1	TestRegistryRefreshTwiceAppliesTheSameSecret	1.00
+1	TestRegistryRefreshWritesTheECRLoginToThePullSecret	1.00

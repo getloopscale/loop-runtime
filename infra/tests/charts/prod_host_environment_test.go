@@ -328,11 +328,8 @@ func TestProdHostScalesNothingOnMetrics(t *testing.T) {
 func TestProdHostPinsItsImagesByDigest(t *testing.T) {
 	file := environmentFile(t, prodHost)
 	tags, _ := dig(file, "platformImages", "tags").(map[string]any)
-	// TODO(#1912): loopruntime-api is pinned once the first develop build that runs without a
-	// delivery plane is published; until then the install does not start (step 3).
-	pending := map[string]bool{"loopruntime-api": true}
 	for name, tag := range tags {
-		if s, _ := tag.(string); !strings.Contains(s, "@sha256:") && !pending[name] {
+		if s, _ := tag.(string); !strings.Contains(s, "@sha256:") {
 			t.Errorf("platformImages.tags.%s = %q, want a tag with its @sha256 digest", name, s)
 		}
 	}
