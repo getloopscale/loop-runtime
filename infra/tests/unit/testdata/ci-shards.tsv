@@ -956,3 +956,5 @@
 1	TestBackupInstallHelperRefusesABinaryThatIsNotThePinnedRelease	0.20
 1	TestBackupRefreshLeavesTheSecretWhenTheHelperFails	0.20
 1	TestBackupRefreshWritesTheSessionToTheSecretOnly	0.20
+1	TestAFailedControllerInstallStopsTheKindCellByName	1.05
+1	TestControllerInstallsThatAllPassLetTheKindCellGoOn	0.02

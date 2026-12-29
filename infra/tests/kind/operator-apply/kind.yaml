@@ -2,7 +2,10 @@
 # cells (v1.34.11, staging cell-0 on 2026-12-21), pinned by digest from the kind v0.33.0 release
 # notes. Traefik's websecure NodePort is published on the runner's loopback, where the tests
 # measure traffic. The API server's audit log directory is shared with the runner, where the
-# tests read it as the barrier's file audit source (install.sh, KIND_AUDIT_LOG).
+# tests read it as the barrier's file audit source (install.sh, KIND_AUDIT_LOG). The API server
+# starts with the audit policy install.sh puts in /tmp/loop-runtime-kind-audit-policy, through
+# kubeadm's ClusterConfiguration. kind v0.33 writes it as v1beta3 for Kubernetes 1.34, where
+# extraArgs is a map; a v1beta4 list fails kubeadm init.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
@@ -16,3 +19,24 @@ nodes:
     extraMounts:
       - hostPath: /tmp/loop-runtime-kind-audit
         containerPath: /var/log/kubernetes/audit
+      - hostPath: /tmp/loop-runtime-kind-audit-policy
+        containerPath: /etc/kubernetes/audit
+        readOnly: true
+kubeadmConfigPatches:
+  - |
+    kind: ClusterConfiguration
+    apiServer:
+      extraArgs:
+        audit-policy-file: /etc/kubernetes/audit/policy.yaml
+        audit-log-path: /var/log/kubernetes/audit/audit.log
+        audit-log-maxsize: "4096"
+      extraVolumes:
+        - name: audit-policy
+          hostPath: /etc/kubernetes/audit
+          mountPath: /etc/kubernetes/audit
+          readOnly: true
+          pathType: Directory
+        - name: audit-log
+          hostPath: /var/log/kubernetes/audit
+          mountPath: /var/log/kubernetes/audit
+          pathType: DirectoryOrCreate

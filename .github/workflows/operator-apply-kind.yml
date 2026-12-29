@@ -55,7 +55,7 @@ jobs:
       packages: read
     # A long run gets the hosted runner's 360 minutes; the go test timeout below bounds it.
     timeout-minutes: ${{ (inputs.sequences || inputs.seed) && 360 || 30 }}
-    # Five cells, each with its own share of the tests. `sequences` runs the release sequence
+    # Seven cells, each with its own share of the tests. `sequences` runs the release sequence
     # property, ok-fail-fail-ok and their mutants; the `cell-<part>` shards skip exactly those,
     # and each runs every `parts`-th of the other tests and that share of the mutants of
     # TestMutationsAreCaught (infra/tests/kind/operator-apply/part-pattern.sh and
@@ -64,7 +64,9 @@ jobs:
     # them in go test, and held the merge queue's wall clock (10 of 10 merge groups,
     # 2026-12-28 and 29).
     #
-    # `cell-<part>`: about twice a quarter of the 630 s, with room for one hung mutant (4m).
+    # `cell-<part>`: six parts since four held 102 to 230 s of go test each after about 3.5 min of
+    # set-up (run 52529082515), and the job's target is 6 min. 10m is twice a quarter of the
+    # 630 s, with room for one hung mutant (4m).
     # `sequences`: its tests took 68 s in run 51763596638, but 14m is the floor, not a margin to trim.
     # TestReleaseSequenceMutationsAreCaught runs its three mutants one after another, each
     # under a MutantTimeout of 4m, so a hung mutant fails alone, as hung, only if the package
@@ -75,22 +77,32 @@ jobs:
         include:
           - shard: cell-0
             part: 0
-            parts: 4
+            parts: 6
             skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
             timeout: 10m
           - shard: cell-1
             part: 1
-            parts: 4
+            parts: 6
             skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
             timeout: 10m
           - shard: cell-2
             part: 2
-            parts: 4
+            parts: 6
             skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
             timeout: 10m
           - shard: cell-3
             part: 3
-            parts: 4
+            parts: 6
+            skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
+            timeout: 10m
+          - shard: cell-4
+            part: 4
+            parts: 6
+            skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
+            timeout: 10m
+          - shard: cell-5
+            part: 5
+            parts: 6
             skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
             timeout: 10m
           - shard: sequences

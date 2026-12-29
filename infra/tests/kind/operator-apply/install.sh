@@ -60,8 +60,16 @@ if clusters="$(kind get clusters)" && grep -qxF -- "$cluster" <<<"$clusters"; th
 fi
 sudo rm -rf "$audit_dir"
 mkdir -p "$audit_dir"
+# The policy the API server starts with: kind.yaml mounts this directory into the node and passes
+# the audit flags to kubeadm, so the first API server already writes the log and none restarts.
+policy_dir=/tmp/loop-runtime-kind-audit-policy
+sudo rm -rf "$policy_dir"
+mkdir -p "$policy_dir"
+cp "$here/audit-policy.yaml" "$policy_dir/policy.yaml"
 # phase <name>: the seconds since the script started, so a slow step shows in the CI log.
 phase() { echo "install.sh: $1 at +${SECONDS}s"; }
+# shellcheck source=infra/tests/kind/operator-apply/parallel.sh
+. "$here/parallel.sh"
 # The node image with every pinned image already in it, when the registry serves the one this
 # lock names (node-image.sh, published by kind-node-image.yml); kind.yaml's own otherwise.
 node_image=$(bash "$here/node-image.sh" choose)
@@ -70,10 +78,10 @@ kind create cluster --name "$cluster" --config "$here/kind.yaml" --image "$node_
 phase "cluster created"
 
 # Every controller image the charts below run, pulled into the node by the digest images.lock
-# pins, all at once and while the API server restarts for its audit log: one after another,
-# inside each `helm install --wait`, the pulls held most of the 4.3 min this script took
-# (run 52490962021, Inferido from the waits on each install). An image the node image already
-# holds is not pulled again. The charts reference the same tag@digest with IfNotPresent, so the
+# pins, all at once and while the charts below install: one after another, inside each
+# `helm install --wait`, the pulls held most of the 4.3 min this script took (run 52490962021,
+# Inferido from the waits on each install). An image the node image already holds is not pulled
+# again. The charts reference the same tag@digest with IfNotPresent, so the
 # kubelet finds them; check-images.sh below still holds every container's imageID to the lock.
 prepull_pids=()
 prepull_refs=()
@@ -106,29 +114,17 @@ pod_cidr=$(kubectl get node "$node" -o jsonpath='{.spec.podCIDR}')
 [ -n "$node_ip" ] && [ -n "$pod_cidr" ] || { echo "no address or pod range for $node" >&2; exit 1; }
 sudo ip route add "$pod_cidr" via "$node_ip"
 
-# Audit log. kubeadm's API differs between versions, so the flags go into the static pod
-# manifest directly; the kubelet restarts the API server with them.
-docker exec "$node" mkdir -p /etc/kubernetes/audit /var/log/kubernetes/audit
-docker cp "$here/audit-policy.yaml" "$node:/etc/kubernetes/audit/policy.yaml"
-manifest=/etc/kubernetes/manifests/kube-apiserver.yaml
-docker exec "$node" cp "$manifest" /tmp/kube-apiserver.yaml
-docker exec "$node" sed -i \
-  -e 's#^    - kube-apiserver$#    - kube-apiserver\n    - --audit-policy-file=/etc/kubernetes/audit/policy.yaml\n    - --audit-log-path=/var/log/kubernetes/audit/audit.log\n    - --audit-log-maxsize=4096#' \
-  -e 's#^    volumeMounts:$#    volumeMounts:\n    - mountPath: /etc/kubernetes/audit\n      name: audit-policy\n      readOnly: true\n    - mountPath: /var/log/kubernetes/audit\n      name: audit-log#' \
-  -e 's#^  volumes:$#  volumes:\n  - hostPath:\n      path: /etc/kubernetes/audit\n      type: Directory\n    name: audit-policy\n  - hostPath:\n      path: /var/log/kubernetes/audit\n      type: DirectoryOrCreate\n    name: audit-log#' \
-  /tmp/kube-apiserver.yaml
-for flag in audit-policy-file audit-log-path audit-log-maxsize; do
-  docker exec "$node" grep -q -- "--$flag=" /tmp/kube-apiserver.yaml || { echo "the audit flag $flag did not go in" >&2; exit 1; }
-done
-docker exec "$node" cp /tmp/kube-apiserver.yaml "$manifest"
-# The kubelet notices the manifest, stops the old API server and starts the new one.
-for _ in $(seq 1 120); do
+# Audit log: kind.yaml starts the API server with the policy and the log, so the log exists once
+# the API server answers.
+for _ in $(seq 1 60); do
   if docker exec "$node" test -s /var/log/kubernetes/audit/audit.log && kubectl get --raw /readyz >/dev/null 2>&1; then
     break
   fi
-  sleep 2
+  sleep 1
 done
 docker exec "$node" test -s /var/log/kubernetes/audit/audit.log || { echo "the API server writes no audit log" >&2; exit 1; }
+docker exec "$node" grep -q -- '--audit-policy-file=/etc/kubernetes/audit/policy.yaml' /etc/kubernetes/manifests/kube-apiserver.yaml ||
+  { echo "the API server runs without the audit policy kind.yaml passes" >&2; exit 1; }
 # The API server creates its log readable by root only; the tests read it on the runner. With
 # --audit-log-maxsize at 4 GiB the log is not rotated during a run, so the mode holds.
 docker exec "$node" chmod 0644 /var/log/kubernetes/audit/audit.log
@@ -136,102 +132,125 @@ test -r "$audit_dir/audit.log" && grep -q '"auditID"' "$audit_dir/audit.log" || 
 kubectl get --raw /readyz >/dev/null
 
 phase "audit log on"
-prepull
-cm_controller=$(pinned quay.io/jetstack/cert-manager-controller)
-cm_webhook=$(pinned quay.io/jetstack/cert-manager-webhook)
-cm_cainjector=$(pinned quay.io/jetstack/cert-manager-cainjector)
-v=$(chart_version jetstack/cert-manager)
-fetch cert-manager.tgz "https://charts.jetstack.io/charts/cert-manager-$v.tgz" "$(locked_sha cert-manager "$v")"
-helm install cert-manager "$work/cert-manager.tgz" --namespace cert-manager --create-namespace \
-  --values "$repo/infra/helm/cert-manager/values.yaml" --set crds.enabled=true \
-  --set startupapicheck.enabled=false \
-  --set image.digest="${cm_controller#*@}" --set webhook.image.digest="${cm_webhook#*@}" \
-  --set cainjector.image.digest="${cm_cainjector#*@}" \
-  --wait --timeout 5m
-phase "cert-manager installed"
+
+# The controllers, at once: each chart with its dependencies in order, and the charts that do not
+# depend on one another side by side. One after another, their `helm install --wait` took 123 to
+# 210 s of the job (run 52529082515). A chart that fails stops the script with its name and log.
+install_cert_manager() {
+  cm_controller=$(pinned quay.io/jetstack/cert-manager-controller)
+  cm_webhook=$(pinned quay.io/jetstack/cert-manager-webhook)
+  cm_cainjector=$(pinned quay.io/jetstack/cert-manager-cainjector)
+  v=$(chart_version jetstack/cert-manager)
+  fetch cert-manager.tgz "https://charts.jetstack.io/charts/cert-manager-$v.tgz" "$(locked_sha cert-manager "$v")"
+  helm install cert-manager "$work/cert-manager.tgz" --namespace cert-manager --create-namespace \
+    --values "$repo/infra/helm/cert-manager/values.yaml" --set crds.enabled=true \
+    --set startupapicheck.enabled=false \
+    --set image.digest="${cm_controller#*@}" --set webhook.image.digest="${cm_webhook#*@}" \
+    --set cainjector.image.digest="${cm_cainjector#*@}" \
+    --wait --timeout 5m
+  phase "cert-manager installed"
+}
 
 # External Secrets, which writes the Secret of each ExternalSecret into the environments'
 # namespaces: a controller the barrier fences, like cert-manager. Its three containers run one
 # image.
-eso=$(pinned ghcr.io/external-secrets/external-secrets)
-v=$(chart_version external-secrets/external-secrets)
-fetch external-secrets.tgz \
-  "https://github.com/external-secrets/external-secrets/releases/download/helm-chart-$v/external-secrets-$v.tgz" \
-  "$(locked_sha external-secrets "$v")"
-helm install external-secrets "$work/external-secrets.tgz" --namespace external-secrets --create-namespace \
-  --values "$repo/infra/helm/external-secrets/values.yaml" \
-  --set image.repository=ghcr.io/external-secrets/external-secrets --set image.tag="$eso" \
-  --set webhook.image.repository=ghcr.io/external-secrets/external-secrets --set webhook.image.tag="$eso" \
-  --set certController.image.repository=ghcr.io/external-secrets/external-secrets --set certController.image.tag="$eso" \
-  --wait --timeout 5m
-phase "external-secrets installed"
+install_external_secrets() {
+  eso=$(pinned ghcr.io/external-secrets/external-secrets)
+  v=$(chart_version external-secrets/external-secrets)
+  fetch external-secrets.tgz \
+    "https://github.com/external-secrets/external-secrets/releases/download/helm-chart-$v/external-secrets-$v.tgz" \
+    "$(locked_sha external-secrets "$v")"
+  helm install external-secrets "$work/external-secrets.tgz" --namespace external-secrets --create-namespace \
+    --values "$repo/infra/helm/external-secrets/values.yaml" \
+    --set image.repository=ghcr.io/external-secrets/external-secrets --set image.tag="$eso" \
+    --set webhook.image.repository=ghcr.io/external-secrets/external-secrets --set webhook.image.tag="$eso" \
+    --set certController.image.repository=ghcr.io/external-secrets/external-secrets --set certController.image.tag="$eso" \
+    --wait --timeout 5m
+  phase "external-secrets installed"
+}
 
-helm install traefik-crds "$repo/infra/helm/traefik-crds" --namespace kube-system --wait --timeout 3m
-phase "traefik-crds installed"
-# The middlewares the cell's routes use, before the router: the websecure entry point puts the
-# rate limit in front of every route (values-cell.yaml), and Traefik disables a route whose
-# middleware does not exist. kind trusts no forwarded peer, so the plain file is the one
-# render-middlewares.sh prints for it.
-kubectl create namespace traefik --dry-run=client -o yaml | kubectl apply -f -
-bash "$repo/infra/helm/traefik/render-middlewares.sh" "$here/no-trusted-peers.yaml" | kubectl apply -f -
-v=$(chart_version traefik/traefik)
-fetch traefik.tgz "https://traefik.github.io/charts/traefik/traefik-$v.tgz" "$(locked_sha traefik "$v")"
-helm install traefik "$work/traefik.tgz" --namespace traefik --create-namespace --skip-crds \
-  --values "$repo/infra/helm/traefik/values.yaml" --values "$repo/infra/helm/traefik/values-cell.yaml" \
-  --values "$here/traefik-kind.yaml" \
-  --set image.registry=mirror.gcr.io --set image.repository=library/traefik \
-  --set image.tag="$(pinned mirror.gcr.io/library/traefik)" \
-  --wait --timeout 5m
-phase "traefik installed"
+# Traefik after its CRDs, which the middlewares below are.
+install_traefik() {
+  helm install traefik-crds "$repo/infra/helm/traefik-crds" --namespace kube-system --wait --timeout 3m
+  phase "traefik-crds installed"
+  # The middlewares the cell's routes use, before the router: the websecure entry point puts the
+  # rate limit in front of every route (values-cell.yaml), and Traefik disables a route whose
+  # middleware does not exist. kind trusts no forwarded peer, so the plain file is the one
+  # render-middlewares.sh prints for it.
+  kubectl create namespace traefik --dry-run=client -o yaml | kubectl apply -f -
+  bash "$repo/infra/helm/traefik/render-middlewares.sh" "$here/no-trusted-peers.yaml" | kubectl apply -f -
+  v=$(chart_version traefik/traefik)
+  fetch traefik.tgz "https://traefik.github.io/charts/traefik/traefik-$v.tgz" "$(locked_sha traefik "$v")"
+  helm install traefik "$work/traefik.tgz" --namespace traefik --create-namespace --skip-crds \
+    --values "$repo/infra/helm/traefik/values.yaml" --values "$repo/infra/helm/traefik/values-cell.yaml" \
+    --values "$here/traefik-kind.yaml" \
+    --set image.registry=mirror.gcr.io --set image.repository=library/traefik \
+    --set image.tag="$(pinned mirror.gcr.io/library/traefik)" \
+    --wait --timeout 5m
+  phase "traefik installed"
+}
 
 # The platform's wrapper chart, with the dependency its Chart.lock names. The package digest
 # is the one argo-helm's index.yaml publishes for argo-rollouts 2.38.1 (Argo Rollouts 1.7.2).
-rollouts_version=$(yq -e '.dependencies[] | select(.name == "argo-rollouts") | .version' "$repo/infra/helm/argo-rollouts/Chart.lock")
-[ "$rollouts_version" = 2.38.1 ] || { echo "argo-rollouts moved to $rollouts_version; pin its package digest here" >&2; exit 1; }
-cp -r "$repo/infra/helm/argo-rollouts" "$work/argo-rollouts-wrapper"
-mkdir -p "$work/argo-rollouts-wrapper/charts"
-fetch argo-rollouts-wrapper/charts/argo-rollouts-2.38.1.tgz \
-  "https://github.com/argoproj/argo-helm/releases/download/argo-rollouts-2.38.1/argo-rollouts-2.38.1.tgz" \
-  29404055123b587a6c75369c04c95f04f12fa287a822659a7a1121d456bdab5b
-helm install argo-rollouts "$work/argo-rollouts-wrapper" --namespace argo-rollouts --create-namespace \
-  --values "$repo/infra/helm/argo-rollouts/values.yaml" \
-  --set argo-rollouts.controller.image.tag="$(pinned quay.io/argoproj/argo-rollouts)" \
-  --wait --timeout 5m
-phase "argo-rollouts installed"
+install_argo_rollouts() {
+  rollouts_version=$(yq -e '.dependencies[] | select(.name == "argo-rollouts") | .version' "$repo/infra/helm/argo-rollouts/Chart.lock")
+  [ "$rollouts_version" = 2.38.1 ] || { echo "argo-rollouts moved to $rollouts_version; pin its package digest here" >&2; exit 1; }
+  cp -r "$repo/infra/helm/argo-rollouts" "$work/argo-rollouts-wrapper"
+  mkdir -p "$work/argo-rollouts-wrapper/charts"
+  fetch argo-rollouts-wrapper/charts/argo-rollouts-2.38.1.tgz \
+    "https://github.com/argoproj/argo-helm/releases/download/argo-rollouts-2.38.1/argo-rollouts-2.38.1.tgz" \
+    29404055123b587a6c75369c04c95f04f12fa287a822659a7a1121d456bdab5b
+  helm install argo-rollouts "$work/argo-rollouts-wrapper" --namespace argo-rollouts --create-namespace \
+    --values "$repo/infra/helm/argo-rollouts/values.yaml" \
+    --set argo-rollouts.controller.image.tag="$(pinned quay.io/argoproj/argo-rollouts)" \
+    --wait --timeout 5m
+  phase "argo-rollouts installed"
+}
 
 # KEDA, the autoscaler of every workload of a cell, with the platform's values: the scale tests
 # run its real ScaledObject controller and the HPA it derives.
-v=$(chart_version kedacore/keda)
-fetch keda.tgz "https://kedacore.github.io/charts/keda-$v.tgz" "$(locked_sha keda "$v")"
-helm install keda "$work/keda.tgz" --namespace keda --create-namespace \
-  --values "$repo/infra/helm/keda/values.yaml" --set image.pullPolicy=IfNotPresent \
-  --set image.keda.tag="$(pinned ghcr.io/kedacore/keda)" \
-  --set image.metricsApiServer.tag="$(pinned ghcr.io/kedacore/keda-metrics-apiserver)" \
-  --set image.webhooks.tag="$(pinned ghcr.io/kedacore/keda-admission-webhooks)" \
-  --wait --timeout 5m
-phase "keda installed"
+install_keda() {
+  v=$(chart_version kedacore/keda)
+  fetch keda.tgz "https://kedacore.github.io/charts/keda-$v.tgz" "$(locked_sha keda "$v")"
+  helm install keda "$work/keda.tgz" --namespace keda --create-namespace \
+    --values "$repo/infra/helm/keda/values.yaml" --set image.pullPolicy=IfNotPresent \
+    --set image.keda.tag="$(pinned ghcr.io/kedacore/keda)" \
+    --set image.metricsApiServer.tag="$(pinned ghcr.io/kedacore/keda-metrics-apiserver)" \
+    --set image.webhooks.tag="$(pinned ghcr.io/kedacore/keda-admission-webhooks)" \
+    --wait --timeout 5m
+  phase "keda installed"
 
-# The KEDA HTTP add-on, which serves the apps that scale to zero: its CRDs from the release the
-# cell helmfile installs them with (infra/helm/keda-http-addon-crds), then the chart with the
-# platform's values, so the interceptor tests forward real requests through it. The chart takes
-# one tag for its three images, so they are pulled by the tag the values set, which must be the
-# one images.lock pins; the imageID check below holds each to its pinned digest.
-helm install keda-http-addon-crds "$repo/infra/helm/keda-http-addon-crds" --namespace keda --wait --timeout 2m
-phase "keda-http-addon-crds installed"
-v=$(chart_version kedacore/keda-add-ons-http)
-fetch keda-add-ons-http.tgz "https://kedacore.github.io/charts/keda-add-ons-http-$v.tgz" "$(locked_sha keda-add-ons-http "$v")"
-addon_tag=$(yq -e '.images.tag' "$repo/infra/helm/keda-http-addon/values.yaml")
-for component in interceptor operator scaler; do
-  pin=$(pinned "ghcr.io/kedacore/http-add-on-$component")
-  [ "${pin%%@*}" = "$addon_tag" ] || { echo "images.lock pins http-add-on-$component at ${pin%%@*}, the add-on values at $addon_tag" >&2; exit 1; }
-done
-helm install keda-http-addon "$work/keda-add-ons-http.tgz" --namespace keda \
-  --values "$repo/infra/helm/keda-http-addon/values.yaml" \
-  --set images.tag="$addon_tag" \
-  --set interceptor.pullPolicy=IfNotPresent --set operator.pullPolicy=IfNotPresent --set scaler.pullPolicy=IfNotPresent \
-  --wait --timeout 5m
-phase "keda-http-addon installed"
-bash "$repo/infra/staging/keda-http-addon-crd-check.sh" "$(kubectl config current-context)"
+  # The KEDA HTTP add-on, which serves the apps that scale to zero: its CRDs from the release the
+  # cell helmfile installs them with (infra/helm/keda-http-addon-crds), then the chart with the
+  # platform's values, so the interceptor tests forward real requests through it. The chart takes
+  # one tag for its three images, so they are pulled by the tag the values set, which must be the
+  # one images.lock pins; the imageID check below holds each to its pinned digest.
+  helm install keda-http-addon-crds "$repo/infra/helm/keda-http-addon-crds" --namespace keda --wait --timeout 2m
+  phase "keda-http-addon-crds installed"
+  v=$(chart_version kedacore/keda-add-ons-http)
+  fetch keda-add-ons-http.tgz "https://kedacore.github.io/charts/keda-add-ons-http-$v.tgz" "$(locked_sha keda-add-ons-http "$v")"
+  addon_tag=$(yq -e '.images.tag' "$repo/infra/helm/keda-http-addon/values.yaml")
+  for component in interceptor operator scaler; do
+    pin=$(pinned "ghcr.io/kedacore/http-add-on-$component")
+    [ "${pin%%@*}" = "$addon_tag" ] || { echo "images.lock pins http-add-on-$component at ${pin%%@*}, the add-on values at $addon_tag" >&2; exit 1; }
+  done
+  helm install keda-http-addon "$work/keda-add-ons-http.tgz" --namespace keda \
+    --values "$repo/infra/helm/keda-http-addon/values.yaml" \
+    --set images.tag="$addon_tag" \
+    --set interceptor.pullPolicy=IfNotPresent --set operator.pullPolicy=IfNotPresent --set scaler.pullPolicy=IfNotPresent \
+    --wait --timeout 5m
+  phase "keda-http-addon installed"
+  bash "$repo/infra/staging/keda-http-addon-crd-check.sh" "$(kubectl config current-context)"
+}
+
+background cert-manager install_cert_manager
+background external-secrets install_external_secrets
+background traefik install_traefik
+background argo-rollouts install_argo_rollouts
+background keda install_keda
+wait_background
+phase "controllers installed"
+prepull
 
 # The cell delivery RBAC, rendered by helm from the chart the cell helmfile installs: the
 # ClusterRoles and Roles of the operator and the agent. The tests bind each run's operator to the
