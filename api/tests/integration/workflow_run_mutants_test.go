@@ -640,8 +640,12 @@ func TestWorkflowRunGuardsAreEachHeldByATest(t *testing.T) {
 		}
 	}
 
+	// Each mutant migrates a database of its own from a copy of the chain and runs this binary
+	// on it, so they run at once: one after another they took 260 s of the job's 475 s of tests
+	// (merge group run 52490962021).
 	for _, m := range workflowRunMutants {
 		t.Run(m.Name, func(t *testing.T) {
+			t.Parallel()
 			if m.Want == "" {
 				t.Fatal("the mutant names no assertion its test must fail on")
 			}
