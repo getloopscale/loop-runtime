@@ -54,6 +54,10 @@ RUN echo "patching OS packages for run ${OS_PATCH_RUN}" \
 
 COPY infra/tools/tools.lock infra/tools/test-tools.lock infra/tools/install-tools.sh infra/tools/install-envtest.sh /tmp/tools/
 RUN set -eux; \
+    # cosign and oras install the source builds (OCI artifacts), and stay out of the image.
+    grep -P '^(cosign|oras)\t' /tmp/tools/tools.lock > /tmp/tools/oci.lock; \
+    bash /tmp/tools/install-tools.sh /tmp/tools/oci.lock /tmp/tools/oci-bin linux/amd64; \
+    export PATH="/tmp/tools/oci-bin:${PATH}"; \
     grep -P '^(helm|kubectl|helmfile|jq|yq)\t' /tmp/tools/tools.lock > /tmp/tools/job.lock; \
     bash /tmp/tools/install-tools.sh /tmp/tools/job.lock /opt/tools linux/amd64; \
     bash /tmp/tools/install-tools.sh /tmp/tools/test-tools.lock /opt/test-tools linux/amd64; \
