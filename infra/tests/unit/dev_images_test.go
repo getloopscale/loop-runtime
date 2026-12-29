@@ -114,3 +114,19 @@ func TestTheDailyDevImageRunWarmsEveryImageThatCachesGo(t *testing.T) {
 		}
 	}
 }
+
+// dev-loop.sh swaps the API and the cell operator together, so a dev build of either builds both.
+func TestADevBuildOfTheAPIOrTheCellOperatorBuildsBoth(t *testing.T) {
+	dir := devImagesRepo(t, map[string]string{"README": "changed"})
+	for _, component := range []string{"api", "cell-operator"} {
+		got, err := runDevImages(t, dir, component)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, api := got["loopruntime-api"]
+		_, cell := got["loopruntime-cell-operator"]
+		if len(got) != 2 || !api || !cell {
+			t.Errorf("a dev build of %s chose %v, want loopruntime-api and loopruntime-cell-operator", component, got)
+		}
+	}
+}

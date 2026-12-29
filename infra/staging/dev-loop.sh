@@ -23,8 +23,14 @@
 # different components run side by side and none runs beside a deploy, a validate or a rebuild,
 # and it holds /run/loop-runtime-staging-dev-<context>-<release>.lock exclusively, so two rounds
 # never upgrade the same release. Each step has its own timeout, so a round holds the locks at most
-# about DEV_LOOP_JOURNEY_SECONDS plus 10 minutes, and a round that could reach 05:30 UTC, the
+# about the journey's ceiling plus 10 minutes, and a round that could reach 05:30 UTC, the
 # rebuild's window, does not start.
+#
+# The journey's ceiling is about twice its measured time (journey_seconds below), so a round
+# that overruns gives staging back soon. A journey with no measure needs DEV_LOOP_JOURNEY_SECONDS.
+#
+# The API renders the snapshot the cell operator applies, so naming either swaps both: an API of
+# the branch beside the cell operator of develop is refused by the cell for its operator level.
 #
 # --dry-run takes no lock and changes nothing: it reads the releases and prints every command
 # that would change something.
@@ -45,6 +51,15 @@ done
 sha="$1" journey="$2"
 shift 2
 components=("$@")
+# The API and the cell operator go together, in this order.
+paired=()
+for c in "${components[@]}"; do
+  case "$c" in api | cell-operator) ;; *) paired+=("$c") ;; esac
+done
+if [[ " ${components[*]} " =~ " api " || " ${components[*]} " =~ " cell-operator " ]]; then
+  paired=(api cell-operator "${paired[@]}")
+fi
+components=("${paired[@]}")
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "dev-loop: '$sha' is not a full commit SHA" >&2; exit 2; }
 tag="dev-${sha:0:7}"
 
@@ -52,7 +67,13 @@ lock_dir="${DEV_LOOP_LOCK_DIR:-/run}"
 platform_lock="$lock_dir/loop-runtime-staging-platform.lock"
 rebuild_window="${DEV_LOOP_REBUILD_WINDOW_UTC:-05:30}"
 lock_wait="${DEV_LOOP_LOCK_WAIT_SECONDS:-3600}"
-journey_max="${DEV_LOOP_JOURNEY_SECONDS:-600}"
+# Measured on staging on 2026-12-29: j10 29 to 36 s, cell-operator-deploy 355 s (steps 1 to 7).
+declare -A journey_seconds=([j10]=90 [cell-operator-deploy]=720)
+journey_max="${DEV_LOOP_JOURNEY_SECONDS:-${journey_seconds[$journey]:-}}"
+[[ "$journey_max" =~ ^[0-9]+$ ]] || {
+  echo "dev-loop: journey '$journey' has no measured ceiling; set DEV_LOOP_JOURNEY_SECONDS to about twice its time" >&2
+  exit 2
+}
 checkout="${DEV_LOOP_DEPLOY_CHECKOUT:-/var/lib/loop-runtime-staging/deploy/checkout}"
 repo_url="${DEV_LOOP_REPO:-https://github.com/getloopscale/loop-runtime.git}"
 registry="${DEV_LOOP_REGISTRY:-ghcr.io/getloopscale}"
@@ -78,6 +99,7 @@ done
 
 started=$(date +%s)
 mark() { printf 'dev-loop: %4ds %s\n' "$(( $(date +%s) - started ))" "$*"; }
+mark "components: ${components[*]}; journey $journey, ceiling ${journey_max}s"
 # Runs a command that changes the platform, or prints it under --dry-run. What it runs gets no
 # lock descriptor, so a leftover child never keeps the locks after the round.
 change() {
