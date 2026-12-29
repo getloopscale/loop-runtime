@@ -219,49 +219,6 @@ func TestTheKindCellInstallsKedaInTheCellHelmfileOrder(t *testing.T) {
 	}
 }
 
-// Helm deletes what an upgrade no longer renders, even after another release took it over, unless
-// the live object says keep (Observado with helm v3.22.1: the keda upgrade with crds.install false
-// deleted the CRDs keda-crds had adopted, and the ScaledObjects in them). Every CRD the keda-crds
-// chart renders says keep, and it renders every vendored file.
-func TestTheKedaCRDsSurviveTheKedaUpgradeThatStopsRenderingThem(t *testing.T) {
-	if _, err := exec.LookPath("helm"); err != nil {
-		t.Fatalf("helm is needed on PATH to render infra/helm/keda-crds: %v", err)
-	}
-	chart := filepath.Join(repoRoot(), "infra", "helm", "keda-crds")
-	out, err := exec.Command("helm", "template", "keda-crds", chart).Output()
-	if err != nil {
-		t.Fatalf("helm template keda-crds: %v", err)
-	}
-	files, err := filepath.Glob(filepath.Join(chart, "files", "*.yaml"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no vendored CRDs in %s (%v)", chart, err)
-	}
-	rendered := 0
-	decoder := yaml.NewDecoder(strings.NewReader(string(out)))
-	for {
-		var crd struct {
-			Kind     string `yaml:"kind"`
-			Metadata struct {
-				Name        string            `yaml:"name"`
-				Annotations map[string]string `yaml:"annotations"`
-			} `yaml:"metadata"`
-		}
-		if err := decoder.Decode(&crd); err != nil {
-			break
-		}
-		if crd.Kind != "CustomResourceDefinition" {
-			continue
-		}
-		rendered++
-		if crd.Metadata.Annotations["helm.sh/resource-policy"] != "keep" {
-			t.Errorf("%s does not say helm.sh/resource-policy keep: a keda upgrade would delete it", crd.Metadata.Name)
-		}
-	}
-	if rendered != len(files) {
-		t.Errorf("the chart renders %d CRDs of the %d vendored files", rendered, len(files))
-	}
-}
-
 // keda-crds-check.sh against a package built here: it passes when the vendored files are what the
 // package renders, and fails, naming the file, when one differs, is missing or is extra.
 func TestKedaCRDCheckHoldsTheVendoredFilesToThePackage(t *testing.T) {

@@ -36,7 +36,7 @@ const (
 func TestGatewayAPICRDsAreTheOfficialRelease(t *testing.T) {
 	dir := filepath.Join(repoRoot(t), "infra", "helm", "gateway-api-crds")
 
-	manifest, err := os.ReadFile(filepath.Join(dir, "templates", "standard-install.yaml"))
+	manifest, err := os.ReadFile(filepath.Join(dir, "files", "standard-install.yaml"))
 	if err != nil {
 		t.Fatalf("read the vendored Gateway API manifest: %v", err)
 	}

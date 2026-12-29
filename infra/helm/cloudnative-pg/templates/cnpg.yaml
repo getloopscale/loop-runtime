@@ -1,0 +1,7 @@
+{{- /* files/cnpg-1.31.0-rc1.yaml as the release publishes it, without its Namespace, each CRD with keep (_keep.tpl). */}}
+{{- range regexSplit "(?m)^---[ \t]*$" (.Files.Get "files/cnpg-1.31.0-rc1.yaml") -1 }}
+{{- if regexMatch "(?m)^[a-z]" . }}
+---
+{{ include "crds.keep" . | trim }}
+{{- end }}
+{{- end }}

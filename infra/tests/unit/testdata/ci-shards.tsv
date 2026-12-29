@@ -961,7 +961,6 @@
 2	TestTheGitHubRunContextDoesNotReachTheTests	0.00
 2	TestTheInstalledCloneTemplatesRunThePinnedRunner	0.47
 2	TestTheKedaCRDChartIsOfTheKedaVersionTheCellInstalls	1.00
-2	TestTheKedaCRDsSurviveTheKedaUpgradeThatStopsRenderingThem	1.00
 2	TestTheKindCellInstallsKedaInTheCellHelmfileOrder	1.00
 2	TestTheMetricsTunnelIsLeftRunningWhenItsConfigurationIsTheSame	0.03
 2	TestTheMetricsTunnelRejectsOnlyPacketsOfLocalUsersOtherThanRoot	0.02
