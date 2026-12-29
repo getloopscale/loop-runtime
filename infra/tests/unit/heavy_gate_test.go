@@ -662,3 +662,42 @@ func tree(t *testing.T) {
 		t.Errorf("infra-unit.fails does not name the failure of shard 1:\n%s", fails)
 	}
 }
+
+// ci.yml's changelog-fragments job runs before a merge into develop: the gate runs the same
+// check of the head against its base, without a heavy-run slot, and a fragment without the
+// issue it closes, `(#N)`, is RED.
+func TestTheGateChecksTheChangelogFragments(t *testing.T) {
+	script, err := os.ReadFile(filepath.Join(repoRoot(), ".github", "scripts", "changelog_fragments.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := newGateTree(t, gateUnitPasses)
+	repo.write(".github/scripts/changelog_fragments.py", string(script))
+	repo.write("CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-01-01\n\n### Added\n\n- The first release. (#1)\n")
+	repo.commit()
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", repo.dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	base := git("rev-parse", "HEAD")
+	commit := func(fragment string) string {
+		t.Helper()
+		repo.write("changelog.d/gate.fixed.md", fragment)
+		git("add", "-A")
+		git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fragment")
+		return git("rev-parse", "HEAD")
+	}
+	run := func(head string) (string, int) {
+		return exitOf(t, exec.Command("bash", filepath.Join(repoRoot(), "infra", "tools", "heavy-gate", "gate-changelog.sh"), repo.dir, head, base))
+	}
+	if out, code := run(commit("The gate checks the fragments. (#1953)\n")); code != 0 {
+		t.Errorf("gate-changelog.sh exited %d on a fragment that names its issue, want 0:\n%s", code, out)
+	}
+	if out, code := run(commit("The gate checks the fragments.\n")); code == 0 || !strings.Contains(out, "(#123)") {
+		t.Errorf("gate-changelog.sh exited %d on a fragment without (#N), want an error that says so:\n%s", code, out)
+	}
+}

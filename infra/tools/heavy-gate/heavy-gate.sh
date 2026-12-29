@@ -21,7 +21,9 @@
 # tip, the job image and gate-job.sh, and a base part found there is not run again. Every agent
 # gates against the same workspace, so the base is mostly read from there. The head always runs.
 #
-# result runs gate-collect.sh on each side, then gate-verdict.sh, once every job has ended.
+# start also runs ci.yml's changelog-fragments check (gate-changelog.sh) where it runs, without a
+# slot. result runs gate-collect.sh on each side, then gate-verdict.sh, once every job has ended,
+# and is RED when the changelog check did not pass.
 # HEAVY_GATE_HOST names the host (loopscale-ops), HEAVY_GATE_IMAGE the job image (go).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -85,6 +87,11 @@ start)
   ref=$(ssh "$host" "awk -v i='$image' '\$1 == i { print \$2 }' /etc/heavy-run/job-images")
   key=$( { echo "${ref:-$image}"; cat "$here/gate-job.sh"; } | sha256sum | cut -c 1-12)
   cache() { echo "$root/gate-cache/$1-$develop-$key"; }
+  # ci.yml's changelog-fragments check, here, without a slot; result reads what it said.
+  changelog_rc=0
+  changelog=$(bash "$here/gate-changelog.sh" "$repo" "$head" "$base" 2>&1) || changelog_rc=$?
+  # shellcheck disable=SC2029
+  printf 'rc=%s\n%s\n' "$changelog_rc" "$changelog" | ssh "$host" "cat > $root/$name.changelog"
   mapfile -t head_parts < <(parts "$repo" "$head" "$suites")
   mapfile -t base_parts < <(parts "$repo" "$base" "$suites")
   side head "$head" "$repo" "$(cache "$head")" 0 - "${head_parts[@]}"
@@ -101,7 +108,17 @@ result)
     dirs+=("$root/$name-$s")
   done
   [ ${#dirs[@]} -ge 2 ] || { echo "heavy-gate.sh: $name has no head and base on $host" >&2; exit 2; }
-  ssh "$host" bash -s -- "${dirs[@]}" < "$here/gate-verdict.sh" ;;
+  verdict_rc=0
+  ssh "$host" bash -s -- "${dirs[@]}" < "$here/gate-verdict.sh" || verdict_rc=$?
+  # shellcheck disable=SC2029
+  changelog=$(ssh "$host" "cat $root/$name.changelog") || changelog="rc=missing"
+  if [ "${changelog%%$'\n'*}" != rc=0 ]; then
+    echo "RED: the changelog fragments check did not pass (ci.yml, changelog-fragments):"
+    echo "$changelog"
+    echo "VERDICT RED"
+    exit 1
+  fi
+  exit "$verdict_rc" ;;
 clean)
   # shellcheck disable=SC2029
   ssh "$host" "cd $root && for s in head base docker; do
@@ -109,6 +126,7 @@ clean)
         [ \"\$out\" = - ] || { heavy-run clean $name-\$s-\$part; rm -f \"\$out\"; }
       done < $name-\$s.gate
       rm -rf $name-\$s $name-\$s-src $name-\$s.gate
-    done" ;;
+    done
+    rm -f $name.changelog" ;;
 *) usage ;;
 esac
