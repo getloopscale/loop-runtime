@@ -872,7 +872,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestAReplacedRoutesRootGoesBeforeTheInstanceItLeadsTo"}, Cause: "want Retiring before any probe"},
 	{Name: "an ended revision retires nothing", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\t\t\treturn a.retireConfirmed(ctx, release)\n", To: "\t\t\treturn reconcile.Result{}, nil\n"}},
-		CaughtBy: []string{"TestTheRootsOfAGivenUpCandidateAreRetiredWhileItsRevisionHasEnded"}, Cause: "is still Retained while the spec names it"},
+		CaughtBy: []string{"TestTheRootsOfAGivenUpCandidateAreRetiredWhileItsRevisionHasEnded"}, Cause: "a pass of the ended revision 2 leaves revision 2's workload root Retained"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

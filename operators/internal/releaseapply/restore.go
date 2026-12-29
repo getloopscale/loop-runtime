@@ -258,7 +258,7 @@ func (a *Applier) restored(ctx context.Context, release *loopruntimev1.Environme
 	if err != nil {
 		return err
 	}
-	snap, err := celldelivery.ParseSnapshot(raw)
+	snap, err := parseStoredSnapshot(raw)
 	if err != nil {
 		return err
 	}

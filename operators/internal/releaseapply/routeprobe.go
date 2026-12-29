@@ -75,7 +75,7 @@ func (a *Applier) retireConfirmed(ctx context.Context, release *loopruntimev1.En
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("read the copy of the confirmed revision %d: %w", rec.Confirmed, err)
 	}
-	snap, err := celldelivery.ParseSnapshot(raw)
+	snap, err := parseStoredSnapshot(raw)
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("the copy of the confirmed revision %d: %w", rec.Confirmed, err)
 	}
