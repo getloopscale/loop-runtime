@@ -221,6 +221,12 @@ func (h *RollbackHandler) Create(w http.ResponseWriter, r *http.Request) {
 		BaseDomain:    h.baseDomain,
 	})
 	if err != nil {
+		// The outbox refuses a rollback it cannot carry yet: a refusal of the request, not a
+		// server failure (#1658).
+		if errors.Is(err, ports.ErrDeliveryOperationNotSupported) {
+			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrRollbackNotSupported)
+			return
+		}
 		var loopRuntimeErr *loopruntimeerrors.LoopRuntimeError
 		if errors.As(err, &loopRuntimeErr) {
 			httpio.WriteLoopRuntimeError(w, loopRuntimeErr)
