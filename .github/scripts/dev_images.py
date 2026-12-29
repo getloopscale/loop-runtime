@@ -2,12 +2,16 @@
 """Chooses the images dev-image.yml builds, from release-artifacts.yml's own lists.
 
   dev_images.py [component ...]
+  dev_images.py --go-cached
 
 With components (`api`, `cell-operator`, or a full image name such as `loopruntime-api`), it
 builds those. Without, it builds every image whose directories (release-artifacts.yml's FILTERS)
 changed between the merge base with origin/develop and HEAD. It prints `images=<matrix>` for
 $GITHUB_OUTPUT, the same entries release-artifacts.yml builds (image, dockerfile, context), and
 fails when the selection is empty or names an image the release does not build.
+
+--go-cached builds every image whose Dockerfile keeps Go's module cache in a cache mount, the
+ones whose caches dev-image.yml saves: its daily run on main saves them where every branch reads.
 
 The image list and the filters are read from release-artifacts.yml, so a dev image is built
 from the same Dockerfile and context as the image staging runs, and a new image needs no
@@ -53,6 +57,18 @@ def by_change(images, filters, changed):
     return [i for i in images if i["image"] in touched]
 
 
+GO_CACHE_MOUNT = "--mount=type=cache,target=/root/go/pkg/mod"
+
+
+def go_cached(images):
+    chosen = []
+    for image in images:
+        with open(image["dockerfile"], encoding="utf-8") as f:
+            if GO_CACHE_MOUNT in f.read():
+                chosen.append(image)
+    return chosen
+
+
 def changed_since_develop():
     base = subprocess.run(["git", "merge-base", "origin/develop", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
     diff = subprocess.run(["git", "diff", "--name-only", base, "HEAD"], capture_output=True, text=True, check=True).stdout
@@ -62,8 +78,11 @@ def changed_since_develop():
 def main(argv):
     with open(WORKFLOW, encoding="utf-8") as f:
         images, filters = release_lists(f.read())
-    components = [c for arg in argv[1:] for c in re.split(r"[\s,]+", arg) if c]
-    chosen = by_component(images, components) if components else by_change(images, filters, changed_since_develop())
+    if argv[1:] == ["--go-cached"]:
+        chosen = go_cached(images)
+    else:
+        components = [c for arg in argv[1:] for c in re.split(r"[\s,]+", arg) if c]
+        chosen = by_component(images, components) if components else by_change(images, filters, changed_since_develop())
     if not chosen:
         print("dev_images: nothing to build: no component named and no image's directories changed since develop", file=sys.stderr)
         return 1

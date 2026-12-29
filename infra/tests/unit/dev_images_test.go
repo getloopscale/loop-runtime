@@ -91,3 +91,26 @@ func TestADevBuildOfNothingFails(t *testing.T) {
 		t.Errorf("a branch that touches no image built %v instead of failing", got)
 	}
 }
+
+// The daily run on main warms the images whose Dockerfile keeps Go's module cache in a cache
+// mount, and leaves out the ones that build no Go, whose caches there is nothing to save of.
+func TestTheDailyDevImageRunWarmsEveryImageThatCachesGo(t *testing.T) {
+	got, err := runDevImages(t, repoRoot(), "--go-cached")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, image := range []string{"loopruntime-api", "loopruntime-cell-operator", "loopruntime-tenant-operator"} {
+		if _, ok := got[image]; !ok {
+			t.Errorf("the daily run leaves %s cold: it warms %v", image, got)
+		}
+	}
+	for image, dockerfile := range got {
+		raw, err := os.ReadFile(filepath.Join(repoRoot(), dockerfile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), "--mount=type=cache,target=/root/go/pkg/mod") {
+			t.Errorf("the daily run builds %s, whose %s caches no Go", image, dockerfile)
+		}
+	}
+}

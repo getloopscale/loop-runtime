@@ -22,6 +22,11 @@ name: dev-image
 on:
   push:
     branches: ["dev/**"]
+  # The Actions cache a run saves is read by its own branch and by the branches of main's
+  # repository only from main: a new dev/* branch would start every image cold. This run, on
+  # main, builds every image that keeps Go caches, publishes nothing, and saves them there.
+  schedule:
+    - cron: "17 5 * * *"
   workflow_dispatch:
     inputs:
       ref:
@@ -62,7 +67,9 @@ jobs:
           set -euo pipefail
           # A push names its images in a `Dev-Images: api, cell-operator` trailer of its head
           # commit; without one, every image whose directories changed since develop is built.
-          if [[ -z "${COMPONENTS}" ]]; then
+          if [[ "${GITHUB_EVENT_NAME}" == schedule ]]; then
+            COMPONENTS=--go-cached
+          elif [[ -z "${COMPONENTS}" ]]; then
             COMPONENTS=$(git log -1 --format='%(trailers:key=Dev-Images,valueonly,separator=%x2C)')
           fi
           # shellcheck disable=SC2086
@@ -139,7 +146,7 @@ jobs:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
           platforms: linux/amd64
-          push: true
+          push: ${{ github.event_name != 'schedule' }}
           provenance: false
           sbom: false
           tags: ${{ steps.tag.outputs.ref }}
@@ -153,6 +160,7 @@ jobs:
             gomod_ssh_key=GOMOD_SSH_KEY
 
       - name: Name the image
+        if: github.event_name != 'schedule'
         env:
           REF: ${{ steps.tag.outputs.ref }}
           DIGEST: ${{ steps.build.outputs.digest }}
