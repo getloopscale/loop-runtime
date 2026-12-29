@@ -492,7 +492,7 @@ jobs:
       # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
       # network, and install-tools.sh checks each file against its lock (#1883).
       - name: Restore the tool downloads
-        if: matrix.shard == 'infra'
+        if: startsWith(matrix.shard, 'infra')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tool-downloads
@@ -518,7 +518,7 @@ jobs:
       # (infra/tools/fetch-downloads.sh): with a hit the step below installs without the
       # network, and install-tools.sh checks each file against its lock (#1883).
       - name: Restore the tool downloads
-        if: matrix.shard == 'infra'
+        if: startsWith(matrix.shard, 'infra')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tool-downloads
