@@ -61,6 +61,9 @@ JOURNEY_GROUPS_MAX_PARALLEL=2
 # No round on real AWS has measured the groups yet: they run in the order JOURNEY_GROUPS gives,
 # with no deadline of their own, until one does (infra/staging/journey-plan.sh).
 JOURNEY_DURATIONS=""
+# Every round runs every journey: a pre-production install is validated whole, once.
+JOURNEY_IMPACT=""
+FULL_EVERY_SECONDS=""
 # The machine runs no part of the platform, so the screen pass does not wait for it.
 SCREENS_MAX_MEMORY_PRESSURE=""
 SCREENS_MAX_IO_PRESSURE=""

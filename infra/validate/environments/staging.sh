@@ -27,6 +27,15 @@ JOURNEY_GROUPS_MAX_PARALLEL=2
 # round's budget, the time limit of loop-runtime-staging-validate.service, comes from it
 # (infra/staging/journey-plan.sh, #1123).
 JOURNEY_DURATIONS=staging-journey-durations.json
+# A round after a deploy runs the journey groups the paths changed since the last green round
+# can reach, by infra/validate/journey-impact.json (journey-impact.sh), and posts which ones in
+# staging/validate. Every group runs when no green round is recorded, when a changed path
+# reaches all of them, when $STATE_DIR/validate/impact/full-requested exists, and when the last
+# full round started FULL_EVERY_SECONDS ago or more; a full round posts staging/validate-full
+# too. A full round holds the platform lock for about an hour while the groups run two at a
+# time, so it runs every three hours until the builds are faster.
+JOURNEY_IMPACT=journey-impact.json
+FULL_EVERY_SECONDS=10800
 # The host also runs the whole platform. Every 5xx the screen pass met came with memory and
 # IO stalls, never with the load alone. On 2026-12-23, 6 runs passed at loads up to 12.9 and
 # 539c0e65b was refused at 14.5, all with IO pressure at or below 2.22% over five minutes, while
@@ -112,8 +121,20 @@ secret_files() {
     "$LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE" "$LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE"
 }
 
-# The host has every file already, and keeps its logs.
-prepare() { :; }
+# The host has every file already, and keeps its logs. A round refuses a platform that still runs
+# an image the dev loop swapped in: the dev loop writes DEV_IMAGES_LEFT_DIR/<component>, one line
+# "<image ref> <sha> <UTC time>", before it upgrades the component, and removes it only once its
+# rollback succeeded, so a journey never passes on an image no commit deployed.
+DEV_IMAGES_LEFT_DIR="${VALIDATE_DEV_IMAGES_LEFT_DIR:-/var/lib/loop-runtime-staging/dev-images-left}"
+prepare() {
+  local left found=""
+  for left in "$DEV_IMAGES_LEFT_DIR"/*; do
+    [[ -f "$left" ]] || continue
+    echo "dev image left on $(basename "$left"): $(head -n 1 "$left")" | tee -a "$log_file" >&2
+    found=yes
+  done
+  [[ -z "$found" ]]
+}
 finish() { :; }
 
 # kube_env: what kubectl needs to reach the emulator's EKS clusters.

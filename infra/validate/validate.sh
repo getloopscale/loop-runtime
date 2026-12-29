@@ -423,6 +423,54 @@ if [[ -n "${JOURNEY_DURATIONS:-}" && -z "${VALIDATE_JOURNEYS:-}" && -z "$ONLY_JO
   fi
 fi
 
+# Which groups the round runs. Where the environment names its impact rules (JOURNEY_IMPACT), a
+# round runs the groups that the paths changed since the last green round can reach
+# (journey-impact.sh), and a full round runs every group: when no green round is recorded, when
+# IMPACT_DIR/full-requested exists, when the last full round started FULL_EVERY_SECONDS ago or
+# more, and when the change reaches every group. The groups are planned whole first, so the
+# durations file keeps describing every group, and the round keeps the full round's deadline.
+# A round that names its own journeys, or runs one journey, is neither.
+ROUND_SCOPE=full scope_note="" impact_problem=""
+IMPACT_DIR="$STATE_DIR/validate/impact"
+if [[ -n "${JOURNEY_IMPACT:-}" && -z "${VALIDATE_JOURNEYS:-}" && -z "$ONLY_JOURNEY" ]]; then
+  mkdir -p "$IMPACT_DIR"
+  last_green=$(cat "$IMPACT_DIR/last-green" 2>/dev/null || true)
+  last_full_sha="" last_full_at=""
+  [[ ! -s "$IMPACT_DIR/last-full" ]] || read -r last_full_sha last_full_at <"$IMPACT_DIR/last-full" || true
+  if [[ "${VALIDATE_SCOPE:-}" == full ]]; then
+    scope_note="every journey group: VALIDATE_SCOPE asks for a full round"
+  elif [[ -e "$IMPACT_DIR/full-requested" ]]; then
+    rm -f "$IMPACT_DIR/full-requested"
+    scope_note="every journey group: $IMPACT_DIR/full-requested asked for a full round"
+  elif [[ ! "$last_full_at" =~ ^[0-9]+$ ]]; then
+    scope_note="every journey group: no full round is recorded"
+  elif (( round_start - last_full_at >= FULL_EVERY_SECONDS )); then
+    scope_note="every journey group: the last full round, of ${last_full_sha:0:7}, started $(( round_start - last_full_at ))s ago, and one runs every ${FULL_EVERY_SECONDS}s"
+  elif [[ -z "$last_green" ]]; then
+    scope_note="every journey group: no green round is recorded"
+  elif ! picked=$(bash "$VALIDATE_DIR/journey-impact.sh" "$VALIDATE_DIR/$JOURNEY_IMPACT" "$CHECKOUT" "$last_green" "${2:-}" \
+    "${JOURNEY_GROUPS[@]}" 2>"$IMPACT_DIR/reasons"); then
+    impact_problem="the journey groups could not be picked from the paths changed since ${last_green:0:7}: $(tail -n 1 "$IMPACT_DIR/reasons")"
+  else
+    mapfile -t picked_groups < <(grep -v -e '^screens$' -e '^$' <<<"$picked" || true)
+    screens_picked=""
+    if grep -qx screens <<<"$picked"; then screens_picked=" and the screens"; fi
+    if (( ${#picked_groups[@]} == ${#JOURNEY_GROUPS[@]} )) && [[ -n "$screens_picked" ]]; then
+      scope_note="every journey group: the paths changed since ${last_green:0:7} reach all of them"
+    else
+      ROUND_SCOPE=selective
+      scope_note="${#picked_groups[@]} of ${#JOURNEY_GROUPS[@]} journey groups$screens_picked, by the paths changed since ${last_green:0:7}"
+      JOURNEY_GROUPS=("${picked_groups[@]}")
+      [[ -n "$screens_picked" ]] || SCREENS_CMD=""
+    fi
+  fi
+  SCREENS_GROUPS=0
+  for group in "${JOURNEY_GROUPS[@]}"; do
+    [[ "${group%%:*}" == "$SCREENS_IDENTITY" ]] && SCREENS_GROUPS=$(( SCREENS_GROUPS + 1 ))
+  done
+  export SCREENS_GROUPS
+fi
+
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
 # a customer's is. The journey writes the TXT value of each run at VERIFY_RECORD in
 # VERIFY_ZONE through the Cloudflare API; environments/<environment>.sh says which records
@@ -469,6 +517,12 @@ github_token() {
 
 # status <state> <description>: the validate status of the commit.
 status() { status_of validate "$@"; }
+# full_status <state> <description>: the validate-full status of the commit, which only a round
+# of every group posts, where the environment picks the groups by impact (JOURNEY_IMPACT).
+full_status() {
+  [[ -n "${JOURNEY_IMPACT:-}" && "$ROUND_SCOPE" == full && -z "${VALIDATE_JOURNEYS:-}" && -z "$ONLY_JOURNEY" ]] || return 0
+  status_of validate-full "$@"
+}
 
 # status_of <validate|screens> <state> <description>: a commit status of the commit, or a line
 # of the log in an environment that reports with its exit code.
@@ -526,6 +580,7 @@ on_exit() {
   keep_partial_output || log "error: the output of the stopped run could not be kept"
   if [[ -z "$reported" ]]; then
     status failure "validation of $short stopped (exit $code); see $LOG_PLACE" || true
+    full_status failure "validation of $short stopped (exit $code); see $LOG_PLACE" || true
   fi
   finish || { log "error: the run could not clean up after itself"; exit 1; }
 }
@@ -1034,7 +1089,8 @@ run_screens() {
     bash -c 'cp /screens/package.json /screens/package-lock.json /screens/pillars.json /screens/*.mjs . && npm ci --no-audit --no-fund && npx playwright test'
 }
 
-status pending "validating $short"
+status pending "validating $short${scope_note:+: $scope_note}"
+full_status pending "validating every journey group on $short"
 mkdir -p "$STATE_DIR/validate" && chmod 700 "$STATE_DIR/validate"
 log "validating $short (log: $log_file)"
 : >"$log_file"
@@ -1045,6 +1101,25 @@ if [[ -n "$plan_problem" ]]; then
   reported=yes
   status failure "the journey groups of $short could not be planned from $JOURNEY_DURATIONS; see $LOG_PLACE"
   fail "$short: the journey groups could not be planned from $JOURNEY_GROUPS_DURATIONS"
+fi
+if [[ -n "$impact_problem" ]]; then
+  echo "$impact_problem" | tee -a "$log_file"
+  cat "$IMPACT_DIR/reasons" >>"$log_file" 2>/dev/null || true
+  reported=yes
+  status failure "the journey groups of $short could not be picked by impact; see $LOG_PLACE"
+  full_status failure "the journey groups of $short could not be picked by impact; see $LOG_PLACE"
+  fail "$short: $impact_problem"
+fi
+if [[ -n "$scope_note" ]]; then
+  echo "this round runs $scope_note" | tee -a "$log_file"
+  if [[ "$ROUND_SCOPE" == selective ]]; then
+    sed 's/^/  /' "$IMPACT_DIR/reasons" >>"$log_file"
+    for group in "${JOURNEY_GROUPS[@]}"; do echo "  runs $group"; done | tee -a "$log_file"
+  fi
+fi
+# A selective round whose paths reach no group builds no suite: the screens, if picked, still run.
+if (( ${#JOURNEY_GROUPS[@]} == 0 )); then
+  SUITE_CMD=true
 fi
 if [[ -n "$round_budget" ]]; then
   echo "the journey groups start longest first by $JOURNEY_DURATIONS; the round is given ${round_budget}s, until $(date -u -d "@$JOURNEY_GROUPS_DEADLINE" +%FT%TZ)" | tee -a "$log_file"
@@ -1119,7 +1194,16 @@ rm -f "$SCREENS_READY_FILE" "$SCREENS_READY_FILE.ended"
 
 if (( suite_code == 0 )); then
   reported=yes
-  status success "$ENVIRONMENT ${ONLY_JOURNEY:-journeys} passed on $short"
+  if [[ "$ROUND_SCOPE" == selective ]]; then
+    status success "$ENVIRONMENT journeys passed on $short: $scope_note"
+  else
+    status success "$ENVIRONMENT ${ONLY_JOURNEY:-journeys} passed on $short"
+  fi
+  full_status success "every $ENVIRONMENT journey group passed on $short"
+  if [[ -n "${JOURNEY_IMPACT:-}" && -z "${VALIDATE_JOURNEYS:-}" && -z "$ONLY_JOURNEY" ]]; then
+    echo "$sha" >"$IMPACT_DIR/last-green"
+    [[ "$ROUND_SCOPE" == full ]] && echo "$sha $round_start" >"$IMPACT_DIR/last-full"
+  fi
   log "$short validated"
 else
   code=$suite_code
@@ -1128,6 +1212,7 @@ else
   what="the $ENVIRONMENT journeys exited $code"
   (( failed > 0 )) && what="$failed $ENVIRONMENT journey specs failed"
   status failure "$what on $short; see $LOG_PLACE"
+  full_status failure "$what on $short; see $LOG_PLACE"
   fail "$short: the $ENVIRONMENT journeys failed (exit $code); see $log_file"
 fi
 # With no status of its own, a failed screen pass fails the run.
