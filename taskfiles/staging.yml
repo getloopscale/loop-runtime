@@ -529,11 +529,11 @@ tasks:
         # open its sources, and a template that did not install stops the deploy here.
         bash infra/helmfile/scripts/clone-runner-check.sh build infra/helmfile/environments/staging.yaml ${STAGING_STATE_VALUES:+"$STAGING_STATE_VALUES"}
         if [ "$(bash infra/helmfile/scripts/build-release-present.sh build)" = yes ]; then
-          bash infra/staging/retry.sh helmfile --selector name=loop-runtime-build-cwts -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+          bash infra/staging/sync-changed.sh helmfile --selector name=loop-runtime-build-cwts -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         fi
         bash infra/helmfile/scripts/clone-runner-installed-check.sh --before-api build infra/helmfile/environments/staging.yaml ${STAGING_STATE_VALUES:+"$STAGING_STATE_VALUES"}
-        bash infra/staging/retry.sh helmfile --selector 'name!=promtail,name!=loop-edge' -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
-        bash infra/staging/retry.sh helmfile -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        bash infra/staging/sync-changed.sh helmfile --selector 'name!=promtail,name!=loop-edge' -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        bash infra/staging/sync-changed.sh helmfile -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         # The clone templates the build sync installed run the runner checked above.
         bash infra/helmfile/scripts/clone-runner-installed-check.sh build infra/helmfile/environments/staging.yaml ${STAGING_STATE_VALUES:+"$STAGING_STATE_VALUES"}
         eval "$(bash infra/staging/monitoring-addresses.sh loki --wait 600)"
@@ -544,17 +544,17 @@ tasks:
         # which the build sync above wrote into the build cluster (#56).
         bash infra/staging/tenant-signing-pubkey.sh cell-0 cell-1
         for cell in cell-0 cell-1; do
-          LOOP_RUNTIME_CELL_CONTEXT=$cell bash infra/staging/retry.sh helmfile -f infra/helmfile/cell.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+          LOOP_RUNTIME_CELL_CONTEXT=$cell bash infra/staging/sync-changed.sh helmfile -f infra/helmfile/cell.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         done
         # Every tenant route served before the deploy is still served after the cells' sync.
         bash infra/staging/route-continuity.sh check "$continuity"
         # loop-runtime-api and Grafana again, for a rebuild: their first core sync ran before
         # the Loki ALB existed, and both read Loki through it.
-        bash infra/staging/retry.sh helmfile --selector name=promtail --selector name=loop-runtime-api --selector name=grafana -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        bash infra/staging/sync-changed.sh helmfile --selector name=promtail --selector name=loop-runtime-api --selector name=grafana -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         # The secrets cluster's Promtail and Prometheus agent, which ship OpenBao's audit
         # trail and its counters (#553): after the build sync, for the Loki ALB. Then the
         # trail is proved: a marker's read reaches Loki and its value does not.
-        bash infra/staging/retry.sh helmfile --selector name=promtail --selector name=prometheus-agent -f infra/helmfile/secrets.helmfile.yaml.gotmpl --kube-context secrets -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        bash infra/staging/sync-changed.sh helmfile --selector name=promtail --selector name=prometheus-agent -f infra/helmfile/secrets.helmfile.yaml.gotmpl --kube-context secrets -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         bash infra/staging/openbao-audit-check.sh
         # The way back in when no root token is left: the recovery keys produce one (#573).
         bash infra/staging/openbao-recovery-check.sh
@@ -566,7 +566,7 @@ tasks:
         eval "$(bash infra/staging/monitoring-addresses.sh cell-origins --wait 600)"
         kubectl --context core -n loop-runtime-system create configmap loop-edge-emulator-ca \
           --from-file=ca.pem="$AWS_CA_BUNDLE" --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
-        bash infra/staging/retry.sh helmfile --selector name=loop-edge -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        bash infra/staging/sync-changed.sh helmfile --selector name=loop-edge -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         kubectl --context core -n loop-runtime-system rollout status deployment/loop-edge --timeout=180s
         # The middlewares the routes name (traefik-rate-limit, traefik-body-limit), which
         # are not a release: infra:install:cell applies the same file after its sync.

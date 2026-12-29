@@ -277,7 +277,7 @@ func (h *deployHarness) deploy() (string, error) {
 		h.t.Fatal(err)
 	}
 	platform := filepath.Join(h.t.TempDir(), "platform")
-	platformScript := fmt.Sprintf("#!/usr/bin/env bash\ncat \"$STAGING_STATE_VALUES\" >> %q\necho >> %q\necho %q\nexit %s\n", h.calls, h.calls, h.platformOutput, h.exitCode)
+	platformScript := fmt.Sprintf("#!/usr/bin/env bash\ncat \"$STAGING_STATE_VALUES\" >> %q\necho >> %q\necho \"${STAGING_RELEASE_STATE:-}\" > %q\necho %q\nexit %s\n", h.calls, h.calls, h.calls+".release-state", h.platformOutput, h.exitCode)
 	if err := os.WriteFile(platform, []byte(platformScript), 0o755); err != nil {
 		h.t.Fatal(err)
 	}
@@ -370,6 +370,25 @@ func (h *deployHarness) validatedCommits() []string {
 		h.t.Fatal(err)
 	}
 	return strings.Fields(string(data))
+}
+
+// The platform task syncs only the releases whose inputs changed when it is given a directory
+// to keep its records in (infra/staging/sync-changed.sh). The deploy gives it one under its
+// state; the rebuild gives none, and stays a full sync.
+func TestStagingDeployGivesThePlatformTaskItsReleaseRecords(t *testing.T) {
+	h := newDeployHarness(t)
+	h.commit(stagingPins)
+	h.artifactsRun("completed", "success")
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+	got, err := os.ReadFile(h.calls + ".release-state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(h.state, "releases"); strings.TrimSpace(string(got)) != want {
+		t.Fatalf("STAGING_RELEASE_STATE = %q, want %q", strings.TrimSpace(string(got)), want)
+	}
 }
 
 func TestStagingDeployValidatesTheCommitItDeployed(t *testing.T) {

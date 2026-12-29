@@ -21,7 +21,8 @@
 #      from the tags platformImages.tags pins in the staging environment. The images
 #      other repositories build (loopconsole and loopconsole-dashboard from
 #      getloopscale/loop-console, looptrace from getloopscale/looptrace) keep the pins in git.
-#   4. Runs `task staging:platform` at that commit with those pins, applies the commit's
+#   4. Runs `task staging:platform` at that commit with those pins, syncing only the releases
+#      whose inputs changed (infra/staging/sync-changed.sh), applies the commit's
 #      edge Caddyfile when it differs from the installed one, and reports staging/deploy
 #      success or failure on the commit.
 #   5. After a successful deploy, hands the commit to its validation: writes it to
@@ -392,7 +393,10 @@ deploy_log="$LOGS/$sha.log"
 # and the log holds the output of the whole bring-up (#633).
 install -m 600 /dev/null "$deploy_log"
 log "deploying $short (log: $deploy_log)"
-if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATFORM_CMD) 2>&1 | stamp >"$deploy_log"; then
+# STAGING_RELEASE_STATE: the platform task syncs only the releases whose inputs changed since
+# this host last synced them (infra/staging/sync-changed.sh). The rebuild passes none.
+if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" STAGING_RELEASE_STATE="$STATE_DIR/releases" \
+  $PLATFORM_CMD) 2>&1 | stamp >"$deploy_log"; then
   echo "$sha" >"$STATE_DIR/handled"
   # The edge trusts a copy of the emulator's CA and holds the route token, the cells' origins
   # and the load balancer of the rebuild that set it up. The nightly rebuild runs
