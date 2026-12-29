@@ -37,9 +37,9 @@ resources:
 platformImages:
   registry: "ghcr.io/getloopscale/"
   tags:
-    # TODO(#1912): the first develop build with LOOP_RUNTIME_DELIVERY_PLANE, once 8d01a3a86
-    # merges; the build below exits at boot without a cell.
-    loopruntime-api: "develop-1d588e4"
+    # develop 915a7b1, the merge of #1908: the first build that boots with
+    # LOOP_RUNTIME_DELIVERY_PLANE=none (#1912).
+    loopruntime-api: "develop-915a7b1@sha256:f105eb3cb7c41c3f627cecdc4de63e56a0b26c51fa51ff3ed064d65136b61de2"
     loopconsole: "3.3.2@sha256:e3aab86b6589a902efceafc71e51d488edebc796ffd89e5942e362b83abc2899"
     loopconsole-dashboard: "3.3.2@sha256:71e83ff3abe50c316cba3f736fb6563a2a59229353469ade568edabfc341ef2d"
     # develop fff0776 of loop-trace: the decisions API and the per-workspace judge keys.
