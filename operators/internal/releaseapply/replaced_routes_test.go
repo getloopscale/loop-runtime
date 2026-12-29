@@ -121,7 +121,7 @@ func TestAReplacedRoutesRootGoesBeforeTheInstanceItLeadsTo(t *testing.T) {
 	}
 	pass := func(what string) {
 		t.Helper()
-		if _, err := f.applier.Apply(ctx, read(t, key)); err != nil {
+		if _, err := f.applier.Apply(ctx, f.admitted(t, key)); err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}

@@ -63,14 +63,14 @@ func TestTheReplacedInstanceIsRetiredOnlyOnceTheRouteServesTheNewOne(t *testing.
 	f.applier.RouteConvergence = probe
 	ctx, env := context.Background(), releaseapply.Environment(f.release)
 	key := types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
-	if _, err := f.applier.Apply(ctx, read(t, key)); err != nil {
+	if _, err := f.applier.Apply(ctx, f.admitted(t, key)); err != nil {
 		t.Fatalf("the pass of revision 1: %v", err)
 	}
 	if err := f.roots.Confirm(ctx, env, f.applier.Generation, 1); err != nil {
 		t.Fatalf("confirm revision 1: %v", err)
 	}
 	f.deliver(t, 2, servedSnapshot(t, f.release.Namespace, imageB))
-	if _, err := f.applier.Apply(ctx, read(t, key)); err != nil {
+	if _, err := f.applier.Apply(ctx, f.admitted(t, key)); err != nil {
 		t.Fatalf("the pass that prepares revision 2: %v", err)
 	}
 	if err := f.roots.Confirm(ctx, env, f.applier.Generation, 2); err != nil {
@@ -79,7 +79,7 @@ func TestTheReplacedInstanceIsRetiredOnlyOnceTheRouteServesTheNewOne(t *testing.
 
 	// The routers still serve revision 1: the pass moves the route to revision 2's instance
 	// and retires nothing.
-	if _, err := f.applier.Apply(ctx, read(t, key)); err != nil {
+	if _, err := f.applier.Apply(ctx, f.admitted(t, key)); err != nil {
 		t.Fatalf("the pass of the confirmed revision 2, routers on revision 1: %v", err)
 	}
 	if got := stableBackend(t, f.release.Namespace); got != deploymentsByRoot(t, f.release.Namespace)["web-workload-r2"].Name {
@@ -92,7 +92,7 @@ func TestTheReplacedInstanceIsRetiredOnlyOnceTheRouteServesTheNewOne(t *testing.
 
 	// The routers serve revision 2: the next pass retires revision 1's instance.
 	probe.serve(2)
-	if _, err := f.applier.Apply(ctx, read(t, key)); err != nil {
+	if _, err := f.applier.Apply(ctx, f.admitted(t, key)); err != nil {
 		t.Fatalf("the pass of the confirmed revision 2, routers on revision 2: %v", err)
 	}
 	if st := f.rootRecord(t, "web-workload-r1").State; st == roots.StateRetained || st == roots.StatePreparing {
@@ -143,7 +143,7 @@ func confirmedTwice(t *testing.T, f *effectsFixture, snapshot func(ns, digest st
 		if revision > 1 {
 			f.deliver(t, revision, snapshot(f.release.Namespace, digest))
 		}
-		if _, err := f.applier.Apply(ctx, read(t, key)); err != nil {
+		if _, err := f.applier.Apply(ctx, f.admitted(t, key)); err != nil {
 			t.Fatalf("the pass that prepares revision %d: %v", revision, err)
 		}
 		if r := read(t, key); stalled(r) {
@@ -168,7 +168,7 @@ func TestARouteThatDoesNotConvergeInTimeKeepsTheReplacedInstance(t *testing.T) {
 	ctx := context.Background()
 	pass := func(what string) {
 		t.Helper()
-		if _, err := f.applier.Apply(ctx, read(t, key)); err != nil {
+		if _, err := f.applier.Apply(ctx, f.admitted(t, key)); err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
@@ -202,7 +202,7 @@ func TestARouteThatDoesNotConvergeInTimeKeepsTheReplacedInstance(t *testing.T) {
 func TestNoProbeRetiresNothing(t *testing.T) {
 	f := effectsFor(t, faults{snapshot: func(ns string) []byte { return servedSnapshot(t, ns, strings.Repeat("a", 64)) }})
 	key := confirmedTwice(t, f, func(ns, digest string) []byte { return servedSnapshot(t, ns, digest) })
-	if _, err := f.applier.Apply(context.Background(), read(t, key)); err != nil {
+	if _, err := f.applier.Apply(context.Background(), f.admitted(t, key)); err != nil {
 		t.Fatalf("the pass of the confirmed revision 2: %v", err)
 	}
 	routeConverged(t, read(t, key), metav1.ConditionFalse, releaseapply.ReasonRouteConverging)
@@ -241,7 +241,7 @@ func TestARouteThatCannotBeProbedRetiresNothing(t *testing.T) {
 			probe := &heldRoutes{serves: 2}
 			f.applier.RouteConvergence = probe
 			key := confirmedTwice(t, f, snapshot)
-			if _, err := f.applier.Apply(context.Background(), read(t, key)); err != nil {
+			if _, err := f.applier.Apply(context.Background(), f.admitted(t, key)); err != nil {
 				t.Fatalf("the pass of the confirmed revision 2: %v", err)
 			}
 			routeConverged(t, read(t, key), metav1.ConditionFalse, releaseapply.ReasonRouteNotProvable)
@@ -266,7 +266,7 @@ func TestADeadlineOfAnEarlierRevisionDoesNotCount(t *testing.T) {
 	ctx, env := context.Background(), releaseapply.Environment(f.release)
 	pass := func(what string) {
 		t.Helper()
-		if _, err := f.applier.Apply(ctx, read(t, key)); err != nil {
+		if _, err := f.applier.Apply(ctx, f.admitted(t, key)); err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
