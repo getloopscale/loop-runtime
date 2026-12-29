@@ -125,13 +125,18 @@ group_of() {
     # other checks of the handoff, 317s in all; scale-alternate-safety (114s), with the other
     # scale and alternation checks, the longest witness and barrier-safety, 329s;
     # recovery-safety (59s), with everything else, 363s. As one group they took 1009s, and the merge group ran past its
-    # 22 minute step (#1246).
+    # 22 minute step (#1246). The second of those took 566s of TLC on run 52529082515 and is three
+    # groups now, by the times of that run: scale-alternate-safety alone (195s); the traffic
+    # alternation, the objects and barrier-safety (193s); the longest witness and the convergence
+    # (178s).
     ApplyDesign)
       case "$2" in
         apply-design-scale-safety) echo apply-design-scale ;;
         apply-design-scale-pause-two-safety) echo apply-design-scale-pause-two ;;
         apply-design-handoff-safety|apply-design-progress-handoff|apply-design-progress-handoff-without-recovery) echo apply-design-handoff ;;
-        apply-design-scale-alternate-safety|apply-design-scale-alternate-traffic-safety|apply-design-scale-objects-safety|apply-design-progress-converge|apply-design-witness-10|apply-design-barrier-safety) echo apply-design-alternate ;;
+        apply-design-scale-alternate-safety) echo apply-design-alternate ;;
+        apply-design-scale-alternate-traffic-safety|apply-design-scale-objects-safety|apply-design-barrier-safety) echo apply-design-alternate-traffic ;;
+        apply-design-progress-converge|apply-design-witness-10) echo apply-design-converge ;;
         apply-design-progress-*|apply-design-mutant-*) echo apply-design-mutants-progress ;;
         *) echo apply-design ;;
       esac ;;
@@ -249,7 +254,10 @@ check status-version-without-revision StatusVersion invariant:AcceptedOfAckedKey
 check status-version-without-epoch StatusVersion invariant:AcceptedOfAckedKey 10
 check status-version-without-read-after StatusVersion property:NeverOlder 10
 check status-version-without-resend StatusVersion property:LatestHeard 10
-check status-version-certification StatusVersion pass 30
+# The certification at two creations and two applies took 648s of TLC on run 52529082515
+# (57,695,197 distinct states) and runs in the deep profile; quick lowers one bound at a time.
+check status-version-certification-one-uid StatusVersion pass 10
+check status-version-certification-one-apply StatusVersion pass 10
 check status-version-certification-liveness StatusVersion pass 15
 check status-version-certification-liveness-drops StatusVersion pass 15
 check status-version-without-activation-uid StatusVersion invariant:ActivatedOnAckedUID 10
@@ -505,6 +513,7 @@ else
   check apply-protocol-protection-deep ApplyProtocol pass 60
   check apply-protocol-pause-deep ApplyProtocol pass 60
   check status-version-liveness-deep StatusVersion pass 240
+  check status-version-certification StatusVersion pass 60
   check status-version-certification-deep StatusVersion pass 240
   check status-version-certification-drops StatusVersion pass 240
   check status-version-certification-liveness-deep StatusVersion pass 240

@@ -64,10 +64,20 @@ cfg("runs-outputs", "The protocol, every guard on: two producers of one Job and 
     ["p1", "p2"], outside=False)
 cfg("runs-outside", "The protocol, every guard on: two pods, a create sent twice, outside deletions of the Job and the WorkflowRun; no outputs.",
     ["p1", "p2"], creates=2, outputs=False)
-cfg("runs-dark", "The protocol, every guard on: one producer with outputs, outside deletions, and its node cut off (or the pod removed by force).",
+cfg("runs-dark", "The protocol, every guard on: one producer with outputs, outside deletions, and its node cut off (or the pod removed by force) (deep profile only).",
     ["p1"], dark=True)
-cfg("runs-retry", "The protocol, every guard on: one pod and a second attempt, its node cut off, nobody outside, no outputs (runs-retry-outputs, deep, adds them).",
+cfg("runs-retry", "The protocol, every guard on: one pod and a second attempt, its node cut off, nobody outside, no outputs (deep profile only; runs-retry-outputs adds the outputs).",
     ["p1"], attempts=2, outputs=False, dark=True, outside=False)
+# runs-dark and runs-retry took 231s and 297s of TLC on run 52529082515 (2,434,544 and
+# 3,936,596 distinct states) and moved to the deep profile. Quick checks a node cut off with
+# outputs or with outside deletions, not both at once, and a second attempt without the node
+# cut off: on 3 CPUs of the test runner host 15s, 22s and 64s.
+cfg("runs-dark-without-outside", "The protocol, every guard on: one producer with outputs and its node cut off (or the pod removed by force), nobody outside.",
+    ["p1"], dark=True, outside=False)
+cfg("runs-dark-without-outputs", "The protocol, every guard on: one pod with no outputs, outside deletions, and its node cut off (or the pod removed by force).",
+    ["p1"], dark=True, outputs=False)
+cfg("runs-retry-without-dark", "The protocol, every guard on: one pod and a second attempt, no node cut off, nobody outside, no outputs.",
+    ["p1"], attempts=2, outputs=False, outside=False)
 cfg("runs-retry-outputs", "The protocol, every guard on: one producer with outputs and a second attempt, nobody outside (deep profile only).",
     ["p1"], attempts=2, outside=False)
 cfg("runs-live-dark", "Liveness, every guard on: one producer with outputs and its node cut off, nobody outside, under fairness of every platform step.",
@@ -176,7 +186,7 @@ mutants = [
  ("without-success-needs-complete", ["SuccessNeedsComplete"], "invariant:WinnerEligible", dict(pods=P1), "Success without the Job's Complete."),
  ("without-success-needs-pod", ["SuccessNeedsPod"], "invariant:WinnerEligible", dict(pods=P2), "Success without the producer's succeeded outcome: one producer uploads and fails, another succeeds."),
  ("without-success-needs-intact", ["SuccessNeedsIntact"], "invariant:WinnerEligible", dict(pods=P1), "Success from content of another digest."),
- ("without-success-first-recorded", ["SuccessFirstRecorded"], "invariant:FirstRecordedWins", dict(pods=P2), "A later output wins over an earlier one that can also win."),
+ ("without-success-first-recorded", ["SuccessFirstRecorded"], "invariant:FirstRecordedWins", dict(pods=P2, outside=False), "A later output wins over an earlier one that can also win, nobody outside (without-success-first-recorded-outside, deep, adds outside deletions)."),
  ("without-cancel-blocks-success", ["CancelBlocksSuccess"], "invariant:NoDecisionAfterCancel", dict(pods=P1), "Cancelling lets success through."),
  ("without-cancel-blocks-job-fail", ["CancelBlocksJobFail"], "invariant:NoDecisionAfterCancel", dict(pods=P1, outputs=False), "Cancelling lets the Job's failure through."),
  ("without-cancel-blocks-deadline", ["CancelBlocksDeadline"], "invariant:NoDecisionAfterCancel", dict(pods=P1, outputs=False), "Cancelling lets the deadline's failure through."),
@@ -217,6 +227,11 @@ mutants = [
 # moment, a subset of the behaviors, so a violation they find is one of the full model and they
 # fit CI time.
 REPORT_GUARDS = {"GoneNeedsAdopted", "EmptyNeedsStop", "LostIsFinal", "LossRereadsStatus"}
+# The mutant of SuccessFirstRecorded with outside deletions took 316s on run 52529082515; without
+# them TLC finds the same violation in 35s on 3 CPUs of the test runner host. The one with outside
+# deletions runs in the deep profile.
+cfg("without-success-first-recorded-outside", "A later output wins over an earlier one that can also win, with outside deletions (deep profile only).",
+    P2, off=["SuccessFirstRecorded"], invs=["TypeOK", "FirstRecordedWins"], acts=(), split=False)
 for name, off, expected, kw, comment in mutants:
     kind, target = expected.split(":")
     kw.setdefault("split", bool(REPORT_GUARDS & set(off)))
@@ -343,8 +358,9 @@ ccfg("commands-without-stale-ignored", "A repeated old report overwrites a newer
 CHECKS += [
     ("quick", "runs-outputs", "WorkflowRun", "pass", 20),
     ("quick", "runs-outside", "WorkflowRun", "pass", 20),
-    ("quick", "runs-dark", "WorkflowRun", "pass", 20),
-    ("quick", "runs-retry", "WorkflowRun", "pass", 20),
+    ("quick", "runs-dark-without-outside", "WorkflowRun", "pass", 10),
+    ("quick", "runs-dark-without-outputs", "WorkflowRun", "pass", 10),
+    ("quick", "runs-retry-without-dark", "WorkflowRun", "pass", 10),
     ("quick", "runs-late", "WorkflowRun", "pass", 10),
     ("quick", "runs-late-outputs", "WorkflowRun", "pass", 10),
     ("quick", "runs-live-dark", "WorkflowRun", "pass", 10),
@@ -364,6 +380,9 @@ CHECKS += [
     ("quick", "commands-without-outbox-until-ack", "RunCommands", "property:CommandsApplied", 10),
     ("quick", "commands-without-stale-ignored", "RunCommands", "property:OldReportKeepsFact", 10),
     ("quick", "runs-commands", "RunCommands", "pass", 10),
+    ("deep", "runs-dark", "WorkflowRun", "pass", 60),
+    ("deep", "runs-retry", "WorkflowRun", "pass", 60),
+    ("deep", "without-success-first-recorded-outside", "WorkflowRun", "invariant:FirstRecordedWins", 60),
     ("deep", "runs-retry-outputs", "WorkflowRun", "pass", 120),
     ("deep", "runs-live-outside", "WorkflowRun", "pass", 120),
     ("deep", "runs-live", "WorkflowRun", "pass", 600),
@@ -386,7 +405,7 @@ def group_of(scope, config, module):
         return "runs-commands"
     if module == "RunDeadline" or config == "runs-outputs":
         return "runs-outputs"
-    if config in ("runs-outside", "runs-dark", "runs-retry"):
+    if config in ("runs-outside", "runs-dark-without-outside", "runs-dark-without-outputs", "runs-retry-without-dark"):
         return "runs-core"
     if config in ("runs-late", "runs-late-outputs"):
         return "runs-late"
@@ -394,6 +413,10 @@ def group_of(scope, config, module):
         return "runs-live-outside"
     if config.startswith("runs-live-"):
         return config
+    # The mutant of SuccessNeedsBound took 189s on run 52529082515 and needs outside deletions to
+    # break (without them it passes), so it has a job of its own.
+    if config == "without-success-needs-bound":
+        return "runs-mutants-bound"
     if config.startswith("without-success-"):
         return "runs-mutants-success"
     return "runs-mutants"

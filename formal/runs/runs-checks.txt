@@ -3,7 +3,7 @@ quick runs-mutants without-adopt-once WorkflowRun invariant:OneReleasedJobPerRun
 quick runs-mutants without-stop-blocks-release WorkflowRun invariant:CancelledNoReleasedJob 10 auto -
 quick runs-mutants without-start-gate WorkflowRun invariant:CancelledNoProgram 10 auto -
 quick runs-mutants without-gate-checks-job WorkflowRun invariant:AdmittedAreBound 10 auto -
-quick runs-mutants-success without-success-needs-bound WorkflowRun invariant:WinnerEligible 10 auto -
+quick runs-mutants-bound without-success-needs-bound WorkflowRun invariant:WinnerEligible 10 auto -
 quick runs-mutants-success without-success-needs-complete WorkflowRun invariant:WinnerEligible 10 auto -
 quick runs-mutants-success without-success-needs-pod WorkflowRun invariant:WinnerEligible 10 auto -
 quick runs-mutants-success without-success-needs-intact WorkflowRun invariant:WinnerEligible 10 auto -
@@ -45,8 +45,9 @@ quick runs-mutants without-job-owned-by-run WorkflowRun property:ResidualJobGoes
 quick runs-mutants without-stop-keeps-cond WorkflowRun property:StopInUnknownPreservesProof 10 auto -
 quick runs-outputs runs-outputs WorkflowRun pass 20 auto -
 quick runs-core runs-outside WorkflowRun pass 20 auto -
-quick runs-core runs-dark WorkflowRun pass 20 auto -
-quick runs-core runs-retry WorkflowRun pass 20 auto -
+quick runs-core runs-dark-without-outside WorkflowRun pass 10 auto -
+quick runs-core runs-dark-without-outputs WorkflowRun pass 10 auto -
+quick runs-core runs-retry-without-dark WorkflowRun pass 10 auto -
 quick runs-late runs-late WorkflowRun pass 10 auto -
 quick runs-late runs-late-outputs WorkflowRun pass 10 auto -
 quick runs-live-dark runs-live-dark WorkflowRun pass 10 auto -
@@ -66,6 +67,9 @@ quick runs-commands commands-without-ahead-rereported RunCommands property:StopF
 quick runs-commands commands-without-outbox-until-ack RunCommands property:CommandsApplied 10 auto -
 quick runs-commands commands-without-stale-ignored RunCommands property:OldReportKeepsFact 10 auto -
 quick runs-commands runs-commands RunCommands pass 10 auto -
+deep - runs-dark WorkflowRun pass 60 auto -
+deep - runs-retry WorkflowRun pass 60 auto -
+deep - without-success-first-recorded-outside WorkflowRun invariant:FirstRecordedWins 60 auto -
 deep - runs-retry-outputs WorkflowRun pass 120 auto -
 deep - runs-live-outside WorkflowRun pass 120 auto -
 deep - runs-live WorkflowRun pass 600 auto -

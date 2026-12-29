@@ -78,11 +78,15 @@ jobs:
             job-minutes: 23
           # The certification of ACTIVE. On run 52126706435: safety 430s (57,695,197
           # distinct states, 10m47s on run 51379563279), the liveness 136s with the
-          # reactivation mutants 68s and 92s, and the liveness under drops 243s.
+          # reactivation mutants 68s and 92s, and the liveness under drops 243s. The
+          # safety check took 648s of TLC on run 52529082515 and runs in the deep
+          # profile; quick checks it with one creation of the release and with one
+          # apply, 86s together on 2 CPUs of the test runner host, where the deep one
+          # took 1762s on 3 CPUs.
           - group: status-version-certification
             script: formal/delivery/check.sh
-            minutes: 32
-            job-minutes: 35
+            minutes: 4
+            job-minutes: 7
           - group: status-version-certification-liveness
             script: formal/delivery/check.sh
             minutes: 16
@@ -127,18 +131,30 @@ jobs:
             script: formal/runs/check.sh
             minutes: 10
             job-minutes: 13
+          # runs-core took 556s of TLC on run 52529082515 and 812s on 2 CPUs of the
+          # test runner host; with runs-dark and runs-retry in the deep profile and
+          # three smaller checks in their place it took 169s there.
           - group: runs-core
             script: formal/runs/check.sh
-            minutes: 13
-            job-minutes: 16
+            minutes: 5
+            job-minutes: 8
           - group: runs-late
             script: formal/runs/check.sh
             minutes: 14
             job-minutes: 17
+          # runs-mutants-success took 529s of TLC on run 52529082515 and 877s on 2 CPUs
+          # of the test runner host. Its mutant of SuccessFirstRecorded runs without
+          # outside deletions now (the one with them is deep), and the mutant of
+          # SuccessNeedsBound, 189s on that run, has a job of its own: the group took
+          # 90s on the test runner host, the bound 301s.
           - group: runs-mutants-success
             script: formal/runs/check.sh
-            minutes: 15
-            job-minutes: 18
+            minutes: 3
+            job-minutes: 6
+          - group: runs-mutants-bound
+            script: formal/runs/check.sh
+            minutes: 6
+            job-minutes: 9
           - group: runs-mutants
             script: formal/runs/check.sh
             minutes: 12
@@ -212,10 +228,21 @@ jobs:
             script: formal/delivery/check.sh
             minutes: 13
             job-minutes: 16
+          # The alternation checks took 566s of TLC as one group on run 52529082515 and
+          # are three groups now (group_of in check.sh), each at most 195s of TLC there;
+          # the limits are those times times 1.6 plus four minutes, as above.
           - group: apply-design-alternate
             script: formal/delivery/check.sh
-            minutes: 13
-            job-minutes: 16
+            minutes: 7
+            job-minutes: 10
+          - group: apply-design-alternate-traffic
+            script: formal/delivery/check.sh
+            minutes: 7
+            job-minutes: 10
+          - group: apply-design-converge
+            script: formal/delivery/check.sh
+            minutes: 7
+            job-minutes: 10
           # The progress checks and the mutants of ApplyDesign, apart from its safety
           # checks: together they ran past the group's 22 minutes once the core ended
           # operations on its own (run 51964291192: 21m39s for 99 of 101 checks).
