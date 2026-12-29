@@ -9,7 +9,7 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/mutationtest"
 )
 
-// The agent's guards of a snapshot's encoding, each broken in turn.
+// The agent's guards of a snapshot's encoding and level, each broken in turn.
 func TestMutationsAreCaught(t *testing.T) {
 	mutationtest.Run(t, []mutationtest.Mutant{
 		{Name: "the agent hashes the snapshot as it travels", Edits: []mutationtest.Edit{{File: "agent.go",
@@ -24,5 +24,11 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "the reporter reports the digest of the release as it is held", Edits: []mutationtest.Edit{{File: "reporter.go",
 			From: "held, err := releaseDigest(rel)", To: "held, err := cellapi.SnapshotDigest(cellapi.SnapshotEncodingIdentity, rel.Spec.Snapshot)"}},
 			CaughtBy: []string{"TestReporterReportsTheCanonicalDigestOfAGzipRelease"}, Cause: "want the canonical bytes'"},
+		{Name: "the agent acts on a snapshot above its operator level", Edits: []mutationtest.Edit{{File: "agent.go",
+			From: "if why := aboveOperatorLevel(cmd); why != nil {", To: "if why := aboveOperatorLevel(cmd); why != nil && false {"}},
+			CaughtBy: []string{"TestAgentFailsASnapshotAboveItsOperatorLevel"}, Cause: "want one fail"},
+		{Name: "the agent reads the level of a snapshot as it travels", Edits: []mutationtest.Edit{{File: "agent.go",
+			From: "canonical, err := cellapi.DecodeSnapshot(cmd.SnapshotEncoding, cmd.Snapshot)", To: "canonical, err := cmd.Snapshot, error(nil)"}},
+			CaughtBy: []string{"TestAgentFailsASnapshotAboveItsOperatorLevel"}, Cause: "want one fail"},
 	})
 }

@@ -104,7 +104,19 @@ const (
 	DirectScaleToZero = "scaleToZero"
 	// DirectWorker: a worker receives no traffic to weigh.
 	DirectWorker = "worker"
+	// DirectCellLevel: the environment runs canaries and this cell's operator does not
+	// (OperatorLevel): a server with a floor is then delivered directly.
+	DirectCellLevel = "cellLevel"
 )
+
+// OperatorLevel is the level this operator runs: 1, the direct delivery. A canary unit
+// requires CanaryOperatorLevel, and the operator runs no canary yet, so it acts on no
+// snapshot that holds one (formal/delivery/OperatorUpgrade.tla, CheckRequired). The agent
+// announces it to the API in #1894.
+const OperatorLevel = 1
+
+// CanaryOperatorLevel is the level a snapshot with a canary unit requires.
+const CanaryOperatorLevel = 2
 
 // SnapshotObject is one object of the revision and the root it hangs from. The manifest has
 // no owner references and no environment labels: the cell sets both.
@@ -121,6 +133,28 @@ var (
 		loopruntimev1.OwnershipUnitRoutes, loopruntimev1.OwnershipUnitDomain,
 	}
 )
+
+// RequiredOperatorLevel is the operator level a snapshot's canonical bytes require, read
+// from the units of its roots alone, as the API reads it (manifests.SnapshotOperatorLevel):
+// CanaryOperatorLevel when a canary unit is in it, 1 otherwise. It does not check the rest of
+// the snapshot, which ParseSnapshot does, nor its size, which cellapi.DecodeSnapshot bounds;
+// bytes whose roots do not decode are ErrSnapshotInvalid.
+func RequiredOperatorLevel(raw []byte) (int, error) {
+	var units struct {
+		Roots []struct {
+			Unit loopruntimev1.OwnershipUnit `json:"unit"`
+		} `json:"roots"`
+	}
+	if err := json.Unmarshal(raw, &units); err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrSnapshotInvalid, err)
+	}
+	for _, r := range units.Roots {
+		if r.Unit == loopruntimev1.OwnershipUnitCanary {
+			return CanaryOperatorLevel, nil
+		}
+	}
+	return 1, nil
+}
 
 // ParseSnapshot reads a snapshot's canonical bytes (cellapi.DecodeSnapshot decodes a
 // release's). The schema version is read first, and any version but
@@ -420,7 +454,7 @@ func (s Snapshot) validateUnits(known map[string]SnapshotRoot) error {
 	}
 	// An environment runs canaries or not as a whole: either every workload is delivered
 	// directly because of the environment, or none is.
-	environment, other := "", ""
+	environment, other, cellLevel := "", "", ""
 	for _, r := range s.Roots {
 		if r.Unit != loopruntimev1.OwnershipUnitWorkload {
 			continue
@@ -435,9 +469,16 @@ func (s Snapshot) validateUnits(known map[string]SnapshotRoot) error {
 		} else {
 			other = r.Name
 		}
+		if r.DirectReason == DirectCellLevel {
+			cellLevel = r.Name
+		}
 	}
 	if environment != "" && other != "" {
 		return invalid("workload %s is delivered directly because its environment runs no canary, and workload %s because it runs canaries", environment, other)
+	}
+	// A cell runs canaries or not as a whole too.
+	if cellLevel != "" && len(canaryOf) > 0 {
+		return invalid("workload %s is delivered directly because its cell runs no canary, and the snapshot holds a canary", cellLevel)
 	}
 	return nil
 }
@@ -461,8 +502,14 @@ func validateWorkload(r SnapshotRoot) error {
 			if r.Role != RoleWorker {
 				return invalid("workload %s: delivered directly as a worker, with role %s", r.Name, r.Role)
 			}
+		case DirectCellLevel:
+			if r.Role != RoleServer || *r.MinReplicas == 0 {
+				return invalid("workload %s: delivered directly because of the cell, as a %s with a floor of %d: only a server that serves would have a canary",
+					r.Name, r.Role, *r.MinReplicas)
+			}
 		default:
-			return invalid("workload %s: directReason %q is not %s, %s or %s", r.Name, r.DirectReason, DirectEnvironment, DirectScaleToZero, DirectWorker)
+			return invalid("workload %s: directReason %q is not %s, %s, %s or %s", r.Name, r.DirectReason,
+				DirectEnvironment, DirectScaleToZero, DirectWorker, DirectCellLevel)
 		}
 	case DeliveryProgressive:
 		if r.DirectReason != "" {
