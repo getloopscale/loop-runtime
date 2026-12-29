@@ -854,3 +854,31 @@ func TestLoad_ReadsTheCellsThatRunAnEdgeCanary(t *testing.T) {
 		t.Errorf("no setting gives the cells %q", got)
 	}
 }
+
+// The canary pauses render as the plans declare them unless the environment says otherwise.
+func TestLoad_CanaryPausePercent_DefaultsToTheFullPause(t *testing.T) {
+	t.Setenv("LOOP_RUNTIME_CANARY_PAUSE_PERCENT", "")
+	if got := Load().CanaryPausePercent; got != 100 {
+		t.Fatalf("CanaryPausePercent = %d, want 100", got)
+	}
+}
+
+func TestLoad_CanaryPausePercent_ReadsTheEnvironment(t *testing.T) {
+	t.Setenv("LOOP_RUNTIME_CANARY_PAUSE_PERCENT", "10")
+	if got := Load().CanaryPausePercent; got != 10 {
+		t.Fatalf("CanaryPausePercent = %d, want 10", got)
+	}
+}
+
+// A value outside 1 to 100 stops the API at start instead of rendering pauses of zero or
+// longer than the plan's.
+func TestValidate_RejectsACanaryPausePercentOutsideOneToAHundred(t *testing.T) {
+	t.Setenv("LOOP_RUNTIME_CLUSTER_ISSUER", "letsencrypt-prod")
+	for _, v := range []string{"0", "101", "-5", "ten"} {
+		t.Setenv("LOOP_RUNTIME_CANARY_PAUSE_PERCENT", v)
+		err := Load().Validate()
+		if err == nil || !strings.Contains(err.Error(), "LOOP_RUNTIME_CANARY_PAUSE_PERCENT") {
+			t.Errorf("LOOP_RUNTIME_CANARY_PAUSE_PERCENT=%s: Validate() = %v, want an error naming the variable", v, err)
+		}
+	}
+}

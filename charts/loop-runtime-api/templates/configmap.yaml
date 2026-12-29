@@ -129,6 +129,7 @@ data:
   LOOP_RUNTIME_MAINTENANCE_MODE: {{ .Values.config.loopRuntimeMaintenanceMode | quote }}
   LOOP_RUNTIME_PROGRESSIVE_DELIVERY: {{ .Values.config.loopRuntimeProgressiveDelivery | quote }}
   LOOP_RUNTIME_LEAN_RESOURCES: {{ .Values.config.loopRuntimeLeanResources | quote }}
+  LOOP_RUNTIME_CANARY_PAUSE_PERCENT: {{ .Values.config.loopRuntimeCanaryPausePercent | quote }}
   LOOP_RUNTIME_ENV_BLOCKLIST_MODE: {{ .Values.config.loopRuntimeEnvBlocklistMode | quote }}
   LOOP_RUNTIME_ENV_READINESS_CHECKER: {{ .Values.config.loopRuntimeEnvReadinessChecker | quote }}
   LOOP_RUNTIME_TRUSTED_PROXY_CIDRS: {{ .Values.config.loopRuntimeTrustedProxyCidrs | quote }}

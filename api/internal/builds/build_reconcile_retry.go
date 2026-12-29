@@ -214,6 +214,7 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 		PrometheusAddress:   r.cfg.PrometheusAddress,
 		ProgressiveDelivery: r.cfg.ProgressiveDelivery,
 		LeanResources:       r.cfg.LeanResources,
+		CanaryPausePercent:  r.cfg.CanaryPausePercent,
 		// The tenant's plan picks the canary steps and the pods' PriorityClass (#682),
 		// and its app_request_body_mb caps the routes' request body (#678).
 		Plan:                plan.Name,

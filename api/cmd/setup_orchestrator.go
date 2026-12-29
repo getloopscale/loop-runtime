@@ -385,6 +385,7 @@ func setupOrchestrator(
 				PrometheusAddress:     cfg.PrometheusAddress,
 				ProgressiveDelivery:   cfg.ProgressiveDelivery,
 				LeanResources:         cfg.LeanResources,
+				CanaryPausePercent:    cfg.CanaryPausePercent,
 			},
 		}
 		// A rollback renders the older release for the environment as it is

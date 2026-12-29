@@ -51,6 +51,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -394,7 +395,8 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		Expect(SecretCopiesWrittenSince(before, after)).To(BeEmpty(), "setting a secret wrote a copy of its value on core")
 
 		// The source did not change, so this build reuses the image: the pods
-		// roll only because the release does.
+		// roll only because the release does. Events carry whole seconds.
+		canaryFrom := time.Now().Add(-2 * time.Second)
 		deploy("step 2", map[string]any{"redeploy_of": buildID})
 
 		for _, name := range []string{firstSecretName, secondSecretName} {
@@ -413,6 +415,33 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 				return true, ""
 			}))
 		}
+
+		// The redeploy is the app's first canary. The platform renders the plan's pauses at
+		// the environment's share of them (full on preprod, shorter on staging), and the
+		// Rollout must have taken each pause for about as long as it declares: arriving at
+		// ACTIVE alone would pass with the pauses skipped or with a share the API ignored.
+		rawPercent := os.Getenv(CanaryPausePercentEnv)
+		percent, err := strconv.Atoi(rawPercent)
+		if err != nil || percent < 1 || percent > 100 {
+			Fail(fmt.Sprintf("step 2: %s=%q, want the platform's canary pause share from 1 to 100", CanaryPausePercentEnv, rawPercent))
+		}
+		namespace := TenantNamespace(target.TenantID, target.Name, ProbeEnvironment)
+		rollout := target.Name + "-" + ProbeApp
+		_, cell, err := RolloutReplicas(ctx, HostKubectl, CellContexts(), namespace, rollout)
+		must("step 2: find the cell that runs Rollout "+namespace+"/"+rollout, err)
+		steps, err := RolloutCanarySteps(ctx, HostKubectl, cell, namespace, rollout)
+		must("step 2: read the canary steps of Rollout "+namespace+"/"+rollout, err)
+		var completions map[int]time.Time
+		must("", WaitFor(ctx, fmt.Sprintf("step 2: Rollout %s/%s records its %d canary steps completed", namespace, rollout, len(steps)), releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			completions, err = RolloutStepCompletions(ctx, HostKubectl, cell, namespace, rollout, canaryFrom)
+			if err != nil {
+				return false, err.Error()
+			}
+			return len(completions) >= len(steps), fmt.Sprintf("%d of %d steps completed", len(completions), len(steps))
+		}))
+		By(fmt.Sprintf("step 2: canary steps %+v completed at %v", steps, completions))
+		must(fmt.Sprintf("step 2: the canary of %s/%s takes the plan's pauses at %d%%", namespace, rollout, percent),
+			CheckCanaryPauses(steps, completions, percent))
 	})
 
 	// The platform stores one object per archive and tenant. A second upload of the same

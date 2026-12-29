@@ -87,7 +87,7 @@ func buildRollout(ri renderScope, app AppManifestInput, port int) k8sRollout {
 	var canary *k8sCanaryStrategy
 	if app.Type == ServiceTypeWorker {
 		canary = &k8sCanaryStrategy{
-			Steps:                 workerCanarySteps(),
+			Steps:                 workerCanarySteps(ri.CanaryPausePercent),
 			ScaleDownDelaySeconds: &scaleDownDelay,
 		}
 	} else {
@@ -104,7 +104,7 @@ func buildRollout(ri renderScope, app AppManifestInput, port int) k8sRollout {
 					WeightedTraefikServiceName: resName,
 				},
 			},
-			Steps: canaryStepsForPlan(ri.Plan, canaryAnalysisTemplateFor(ri, app)),
+			Steps: canaryStepsForPlan(ri.Plan, canaryAnalysisTemplateFor(ri, app), ri.CanaryPausePercent),
 		}
 	}
 
@@ -179,41 +179,44 @@ func buildRollout(ri renderScope, app AppManifestInput, port int) k8sRollout {
 // canaryStepsForPlan returns the canary step sequence for a tenant plan (D2).
 // analysisTemplate names the app's AnalysisTemplate, empty when Prometheus is
 // not configured; then the Analysis steps are replaced with extra Pause steps
-// (still validates via pod health but skips Prometheus probe).
+// (still validates via pod health but skips Prometheus probe). pausePercent
+// scales every pause (RenderInput.CanaryPausePercent); the steps and weights
+// stay the plan's.
 //
 // Empty plan defaults to "starter" (most conservative — single 50/100 split).
-func canaryStepsForPlan(plan, analysisTemplate string) []k8sCanaryStep {
+func canaryStepsForPlan(plan, analysisTemplate string, pausePercent int) []k8sCanaryStep {
+	pause := func(seconds int) k8sCanaryStep { return pauseStep(seconds, pausePercent) }
 	switch plan {
 	case "pro":
 		steps := []k8sCanaryStep{
 			intStep(20),
-			pauseStep("30s"),
+			pause(30),
 		}
-		steps = append(steps, analysisOrPause(analysisTemplate, "60s")...)
-		steps = append(steps, intStep(50), pauseStep("30s"))
+		steps = append(steps, analysisOrPause(analysisTemplate, pause(60))...)
+		steps = append(steps, intStep(50), pause(30))
 		return steps
 	case "team", "enterprise":
 		steps := []k8sCanaryStep{
 			intStep(10),
-			pauseStep("30s"),
+			pause(30),
 		}
-		steps = append(steps, analysisOrPause(analysisTemplate, "60s")...)
-		steps = append(steps, intStep(30), pauseStep("30s"))
-		steps = append(steps, intStep(60), pauseStep("30s"))
+		steps = append(steps, analysisOrPause(analysisTemplate, pause(60))...)
+		steps = append(steps, intStep(30), pause(30))
+		steps = append(steps, intStep(60), pause(30))
 		return steps
 	default: // "starter" or empty
 		return []k8sCanaryStep{
 			intStep(50),
-			pauseStep("60s"),
+			pause(60),
 		}
 	}
 }
 
 // workerCanarySteps returns simple steps for worker apps (no traffic split).
 // Argo Rollouts still validates pod health between steps.
-func workerCanarySteps() []k8sCanaryStep {
+func workerCanarySteps(pausePercent int) []k8sCanaryStep {
 	return []k8sCanaryStep{
-		pauseStep("30s"),
+		pauseStep(30, pausePercent),
 	}
 }
 
@@ -222,11 +225,17 @@ func intStep(weight int) k8sCanaryStep {
 	return k8sCanaryStep{SetWeight: &w}
 }
 
-func pauseStep(duration string) k8sCanaryStep {
-	return k8sCanaryStep{Pause: &k8sCanaryPause{Duration: duration}}
+// pauseStep is a pause of seconds scaled by percent (zero is 100), rounded up and never
+// shorter than one second.
+func pauseStep(seconds, percent int) k8sCanaryStep {
+	if percent == 0 {
+		percent = 100
+	}
+	scaled := max((seconds*percent+99)/100, 1)
+	return k8sCanaryStep{Pause: &k8sCanaryPause{Duration: fmt.Sprintf("%ds", scaled)}}
 }
 
-func analysisOrPause(analysisTemplate, fallbackPause string) []k8sCanaryStep {
+func analysisOrPause(analysisTemplate string, fallback k8sCanaryStep) []k8sCanaryStep {
 	if analysisTemplate != "" {
 		return []k8sCanaryStep{
 			{Analysis: &k8sStepAnalysis{
@@ -237,7 +246,7 @@ func analysisOrPause(analysisTemplate, fallbackPause string) []k8sCanaryStep {
 			}},
 		}
 	}
-	return []k8sCanaryStep{pauseStep(fallbackPause)}
+	return []k8sCanaryStep{fallback}
 }
 
 // canaryAnalysisTemplateName is the name of an app's AnalysisTemplate. Each

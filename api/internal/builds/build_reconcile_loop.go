@@ -61,6 +61,8 @@ type BuildReconcileLoopConfig struct {
 	// LOOP_RUNTIME_LEAN_RESOURCES).
 	ProgressiveDelivery bool
 	LeanResources       bool
+	// CanaryPausePercent is Config.CanaryPausePercent, copied into every RenderInput.
+	CanaryPausePercent int
 	// MaxConcurrent is the maximum number of builds reconciled concurrently.
 	// Bounds pressure on the Kubernetes API and Argo Workflow queries.
 	// Default: 10.

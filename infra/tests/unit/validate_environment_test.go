@@ -827,6 +827,32 @@ func TestEachEnvironmentNamesWhereTheTenantAppMustNotReachThePooler(t *testing.T
 	}
 }
 
+// The app lifecycle journey checks its canary takes the pauses the API renders. Each
+// environment hands it the share its API is configured with: staging's own value from its API
+// values, and preprod the full pauses production runs.
+func TestEachEnvironmentTellsTheJourneyTheCanaryPausesItsAPIRenders(t *testing.T) {
+	stagingValue := canaryPausePercentsIn(t, "infra", "helmfile", "values", "staging", "loop-runtime-api.yaml.gotmpl")
+	if len(stagingValue) != 1 {
+		t.Fatalf("the staging API values set loopRuntimeCanaryPausePercent %d times, want once", len(stagingValue))
+	}
+	staging, preprod := stagingRun(t), runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA})
+	for _, c := range []struct {
+		name string
+		run  validateRun
+		want string
+	}{
+		{"staging", staging, "LOOP_RUNTIME_DOGFOOD_CANARY_PAUSE_PERCENT=" + stagingValue[0] + "\n"},
+		{"preprod", preprod, "LOOP_RUNTIME_DOGFOOD_CANARY_PAUSE_PERCENT=100\n"},
+	} {
+		if c.run.err != nil {
+			t.Fatalf("%s: %v\n%s", c.name, c.run.err, c.run.out)
+		}
+		if !strings.Contains(c.run.env, c.want) {
+			t.Errorf("the suite runs on %s without %s:\n%s", c.name, strings.TrimSpace(c.want), c.run.env)
+		}
+	}
+}
+
 // The s3-upload journey sends a presigned GET that names another AWS API, and what answers
 // depends on what serves the S3 host: staging's edge in front of the emulator, or Amazon S3.
 func TestEachEnvironmentNamesWhatServesItsS3Host(t *testing.T) {

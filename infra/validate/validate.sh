@@ -501,12 +501,14 @@ fi
 # app's Rollout from the one that runs it. CLUSTER_CONTEXTS names every cluster, which the
 # policy probes journey reads. DATABASE_ENTRY is the database address customers'
 # apps connect to, empty where there is none, and POOLER_TARGET where the journey finds the
-# tenant pooler inside the network, which no app may reach.
+# tenant pooler inside the network, which no app may reach. CANARY_PAUSE_PERCENT is the share
+# of the plans' canary pauses the API renders, which the journey checks the canary takes.
 export LOOP_RUNTIME_DOGFOOD_GITHUB_APP_FILE="$GITHUB_APP_FILE"
 export LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO LOOP_RUNTIME_DOGFOOD_FIXTURE_REMOTE LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE \
   LOOP_RUNTIME_DOGFOOD_FIXTURE_PREVIEW_PR LOOP_RUNTIME_DOGFOOD_STRIPE_FILE LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN \
   LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE \
-  LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY LOOP_RUNTIME_DOGFOOD_POOLER_TARGET
+  LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY LOOP_RUNTIME_DOGFOOD_POOLER_TARGET \
+  LOOP_RUNTIME_DOGFOOD_CANARY_PAUSE_PERCENT
 
 sha="${2:-}"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "usage: $0 <staging|preprod> <sha of the deployed commit>" >&2; exit 2; }

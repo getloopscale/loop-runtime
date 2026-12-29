@@ -132,6 +132,10 @@ LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY="${LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY:-db.s
 # Where the app lifecycle journey checks an app cannot reach the tenant pooler: Traefik
 # publishes it on a node port of EDGE_FLEET_CONTEXT, an address in the host's network.
 LOOP_RUNTIME_DOGFOOD_POOLER_TARGET=traefik-node-port
+# The share of the plans' canary pauses the staging API renders
+# (loopRuntimeCanaryPausePercent in infra/helmfile/values/staging/loop-runtime-api.yaml.gotmpl):
+# the app lifecycle journey checks its canary takes these pauses.
+LOOP_RUNTIME_DOGFOOD_CANARY_PAUSE_PERCENT=10
 
 # secret_files: the files of the host that hold a secret the run reads, one per line; redact
 # takes their values out of the service logs a failed round keeps.

@@ -131,6 +131,9 @@ CLUSTER_CONTEXTS="core build cell-0 cell-1 secrets"
 # publishes no database port here, and the pooler's pods have VPC addresses a cell could route
 # to, so the journey dials one of them.
 LOOP_RUNTIME_DOGFOOD_POOLER_TARGET=pooler-pod
+# Preprod renders the plans' canary pauses in full, as production does: the app lifecycle
+# journey checks its canary takes them.
+LOOP_RUNTIME_DOGFOOD_CANARY_PAUSE_PERCENT=100
 
 # The caller's KUBECONFIG and AWS credentials are the ones to use.
 kube_env() { :; }

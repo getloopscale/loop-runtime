@@ -708,3 +708,94 @@ func TestProbeDialsFailsWhenADialFails(t *testing.T) {
 		t.Fatalf("a failed dial gave %v, want an error that names bad:2", err)
 	}
 }
+
+// The steps of a pro canary as the API renders them at 10% of the plans' pauses.
+const proCanaryAtTenPercent = `[{"setWeight":20},{"pause":{"duration":"3s"}},{"pause":{"duration":"6s"}},{"setWeight":50},{"pause":{"duration":"3s"}}]`
+
+func completedAt(base time.Time, seconds ...int) map[int]time.Time {
+	at := map[int]time.Time{}
+	for i, s := range seconds {
+		at[i+1] = base.Add(time.Duration(s) * time.Second)
+	}
+	return at
+}
+
+func TestParseCanaryStepsReadsWeightsPausesAndAnalysis(t *testing.T) {
+	steps, err := ParseCanarySteps([]byte(`[{"setWeight":20},{"pause":{"duration":"30s"}},{"analysis":{"templates":[{"templateName":"a"}]}}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(steps) != 3 || steps[0].Weight == nil || *steps[0].Weight != 20 || !steps[1].IsPause || steps[1].Pause != 30*time.Second || !steps[2].Analysis {
+		t.Fatalf("parsed %+v", steps)
+	}
+}
+
+// The latest time of each step counts, and the events of an earlier canary do not.
+func TestParseStepCompletionsKeepsTheLatestTimeOfEachStepSinceTheCanary(t *testing.T) {
+	raw := `{"items":[
+	 {"message":"Rollout step 1/5 completed (setWeight: 20)","lastTimestamp":"2026-12-29T10:00:00Z"},
+	 {"message":"Rollout step 2/5 completed (pause: 3s)","lastTimestamp":"2026-12-29T10:00:03Z"},
+	 {"message":"Rollout step 1/5 completed (setWeight: 20)","lastTimestamp":"2026-12-29T09:00:00Z"},
+	 {"message":"Rollout step 4/5 completed (setWeight: 50)","lastTimestamp":"2026-12-29T09:30:00Z"},
+	 {"message":"Rollout step 3/5 completed (pause: 6s)","eventTime":"2026-12-29T10:00:09Z"},
+	 {"message":"Rollout paused","lastTimestamp":"2026-12-29T10:00:01Z"}]}`
+	base := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	got, err := ParseStepCompletions([]byte(raw), base.Add(-time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := completedAt(base, 0, 3, 9)
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for step, at := range want {
+		if !got[step].Equal(at) {
+			t.Errorf("step %d completed at %s, want %s", step, got[step], at)
+		}
+	}
+}
+
+// A canary that took the pauses it declares, at the share the platform renders, passes.
+func TestCheckCanaryPausesAcceptsPausesTakenAsDeclared(t *testing.T) {
+	steps, _ := ParseCanarySteps([]byte(proCanaryAtTenPercent))
+	base := time.Now()
+	if err := CheckCanaryPauses(steps, completedAt(base, 0, 3, 10, 14, 18), 10); err != nil {
+		t.Fatal(err)
+	}
+	full, _ := ParseCanarySteps([]byte(`[{"setWeight":20},{"pause":{"duration":"30s"}},{"pause":{"duration":"60s"}},{"setWeight":50},{"pause":{"duration":"30s"}}]`))
+	if err := CheckCanaryPauses(full, completedAt(base, 0, 31, 92, 99, 130), 100); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The full pauses rendered where the platform should shorten them, or the other way round,
+// fail: the configuration did not reach the Rollout.
+func TestCheckCanaryPausesRefusesPausesOfAnotherPercentage(t *testing.T) {
+	full, _ := ParseCanarySteps([]byte(`[{"setWeight":20},{"pause":{"duration":"30s"}},{"pause":{"duration":"60s"}},{"setWeight":50},{"pause":{"duration":"30s"}}]`))
+	err := CheckCanaryPauses(full, completedAt(time.Now(), 0, 30, 90, 95, 125), 10)
+	if err == nil || !strings.Contains(err.Error(), "not a plan pause at 10%") {
+		t.Fatalf("full pauses checked at 10%%: %v", err)
+	}
+	short, _ := ParseCanarySteps([]byte(proCanaryAtTenPercent))
+	if err := CheckCanaryPauses(short, completedAt(time.Now(), 0, 3, 9, 13, 16), 100); err == nil {
+		t.Fatal("pauses of 10% checked at 100% passed")
+	}
+}
+
+// A pause the controller cut short or held much longer than declared fails, and so does a
+// canary with a step that never completed.
+func TestCheckCanaryPausesRefusesAPauseNotTakenAsDeclared(t *testing.T) {
+	steps, _ := ParseCanarySteps([]byte(proCanaryAtTenPercent))
+	for name, at := range map[string]map[int]time.Time{
+		"cut short":      completedAt(time.Now(), 0, 0, 6, 10, 13),
+		"held 30s":       completedAt(time.Now(), 0, 30, 36, 40, 43),
+		"step 5 missing": completedAt(time.Now(), 0, 3, 9, 13),
+	} {
+		if err := CheckCanaryPauses(steps, at, 10); err == nil {
+			t.Errorf("%s: passed", name)
+		}
+	}
+	if err := CheckCanaryPauses([]CanaryStep{{Weight: new(int)}}, completedAt(time.Now(), 0), 10); err == nil {
+		t.Error("a canary without a pause passed")
+	}
+}

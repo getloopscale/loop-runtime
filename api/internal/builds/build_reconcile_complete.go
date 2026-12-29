@@ -134,6 +134,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 		PrometheusAddress:   r.cfg.PrometheusAddress,
 		ProgressiveDelivery: r.cfg.ProgressiveDelivery,
 		LeanResources:       r.cfg.LeanResources,
+		CanaryPausePercent:  r.cfg.CanaryPausePercent,
 	}
 	renderedManifests, renderErr := manifests.Render(renderInput)
 	if renderErr != nil {

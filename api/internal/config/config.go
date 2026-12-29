@@ -268,6 +268,13 @@ type Config struct {
 	// default; LOOP_RUNTIME_LEAN_RESOURCES "true" or "1" turns it on.
 	LeanResources bool
 
+	// CanaryPausePercent scales every pause of the canary steps the renderer writes
+	// (manifests.RenderInput.CanaryPausePercent): 100 renders the plan's pauses as they are,
+	// 10 renders a 30s pause as 3s. The steps and their weights do not change. Production
+	// keeps 100; an environment that redeploys all day to check the platform, such as
+	// staging, sets less (LOOP_RUNTIME_CANARY_PAUSE_PERCENT, from 1 to 100, default 100).
+	CanaryPausePercent int
+
 	// Data-plane readiness poller (environments.ReadinessPoller,
 	// loop-console#128): records per-environment ready replicas for the
 	// dashboard badge. Off unless LOOP_RUNTIME_DATA_PLANE_POLLER_ENABLED; when on,
@@ -614,6 +621,7 @@ func Load() Config {
 		PrometheusAddress:       os.Getenv("LOOP_RUNTIME_PROMETHEUS_ADDRESS"),
 		ProgressiveDelivery:     progressiveDeliveryEnabled(os.Getenv("LOOP_RUNTIME_PROGRESSIVE_DELIVERY")),
 		LeanResources:           leanResourcesEnabled(os.Getenv("LOOP_RUNTIME_LEAN_RESOURCES")),
+		CanaryPausePercent:      l.percent("LOOP_RUNTIME_CANARY_PAUSE_PERCENT", 100),
 
 		DataPlanePollerEnabled:       envBool("LOOP_RUNTIME_DATA_PLANE_POLLER_ENABLED", false),
 		DataPlanePollerPrometheusURL: os.Getenv("LOOP_RUNTIME_DATA_PLANE_POLLER_PROMETHEUS_URL"),
@@ -1304,6 +1312,17 @@ func (l *envLoader) int(key string, defaultValue int) int {
 		return defaultValue
 	}
 	return i
+}
+
+// percent returns the variable as a whole percentage from 1 to 100, or defaultValue when it
+// is unset.
+func (l *envLoader) percent(key string, defaultValue int) int {
+	p := l.int(key, defaultValue)
+	if p < 1 || p > 100 {
+		l.errs = append(l.errs, fmt.Errorf("%s=%d is not a percentage from 1 to 100", key, p))
+		return defaultValue
+	}
+	return p
 }
 
 // duration returns the variable as a Go duration ("30s", "5m", "1h"), or

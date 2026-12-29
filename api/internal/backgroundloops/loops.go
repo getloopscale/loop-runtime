@@ -218,6 +218,7 @@ func newReconcileLoop(cfg config.Config, d Deps, logger *slog.Logger) *builds.Bu
 		PrometheusAddress:     cfg.PrometheusAddress,
 		ProgressiveDelivery:   cfg.ProgressiveDelivery,
 		LeanResources:         cfg.LeanResources,
+		CanaryPausePercent:    cfg.CanaryPausePercent,
 		MaxBuildsPerTenant:    cfg.MaxConcurrentBuildsPerTenant,
 		CellID:                d.CellID,
 	}
@@ -321,6 +322,7 @@ func newDomainProvisioner(cfg config.Config, d Deps, logger *slog.Logger) *domai
 			PrometheusAddress:     cfg.PrometheusAddress,
 			ProgressiveDelivery:   cfg.ProgressiveDelivery,
 			LeanResources:         cfg.LeanResources,
+			CanaryPausePercent:    cfg.CanaryPausePercent,
 			// The plan the deploy rendered with, from the same store (#682).
 			Plans: store.NewPlanLimitsStore(d.WorkerPool, cfg.BillingStanding),
 		})
