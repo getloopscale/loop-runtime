@@ -9,11 +9,11 @@
 #       prints the groups longest first, one per line; groups of the same length keep the order
 #       they were given in. journey-groups.sh starts them in that order, so the longest group
 #       never waits for a place at the end of a round (#1123).
-#   journey-plan.sh budget <durations> <places> <screens identity> <group>...
+#   journey-plan.sh budget <durations> <places> <group>...
 #       prints the seconds a round needs: the slowest of the groups' total over the places, the
-#       end of the longest-first schedule on those places, and the end of the screen pass (it
-#       starts once every group of its identity ended, or after the last group when none is
-#       of that identity), plus 15%, plus the preamble before the first group, rounded up.
+#       end of the longest-first schedule on those places, and the screen pass, which runs
+#       beside the groups from the start, plus 15%, plus the preamble before the first group,
+#       rounded up.
 #
 # Both refuse, naming them, the groups the file does not record and the entries of the file no
 # group has: either means the file no longer describes the round.
@@ -22,7 +22,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: journey-plan.sh order <durations> <group>... | budget <durations> <places> <screens identity> <group>..." >&2
+  echo "usage: journey-plan.sh order <durations> <group>... | budget <durations> <places> <group>..." >&2
   exit 2
 }
 [[ $# -ge 2 ]] || usage
@@ -30,13 +30,13 @@ command=$1 durations=$2
 shift 2
 [[ -r "$durations" ]] || { echo "journey-plan.sh: cannot read $durations" >&2; exit 2; }
 
-places="" identity=""
+places=""
 case "$command" in
   order) ;;
   budget)
     [[ $# -ge 2 ]] || usage
-    places=$1 identity=$2
-    shift 2
+    places=$1
+    shift
     [[ "$places" =~ ^[1-9][0-9]*$ ]] || { echo "journey-plan.sh: places is not a positive number: $places" >&2; exit 2; }
     ;;
   *) usage ;;
@@ -63,7 +63,7 @@ if [[ "$command" == order ]]; then
   exit 0
 fi
 
-jq -r --argjson places "$places" --arg identity "$identity" '
+jq -r --argjson places "$places" '
   . as $file
   | .groups as $d
   | [$ARGS.positional | to_entries[] | {name: .value, index: .key, seconds: $d[.value].seconds}]
@@ -75,7 +75,6 @@ jq -r --argjson places "$places" --arg identity "$identity" '
       | .free[$place] = $start + $g.seconds
       | .ends += [{name: $g.name, end: ($start + $g.seconds)}])) as $schedule
   | ($schedule.ends | map(.end) | max) as $last
-  | ([$schedule.ends[] | select(.name | startswith($identity + ":")) | .end] | if length > 0 then max else $last end) as $screens_ready
   | ([$ordered[].seconds] | add / $places) as $even
-  | ([$even, $last, $screens_ready + ($file.screens.seconds // 0)] | max) as $round
+  | ([$even, $last, ($file.screens.seconds // 0)] | max) as $round
   | ($round * 1.15 + ($file.preamble.seconds // 0)) | ceil' --args "$@" <"$durations"

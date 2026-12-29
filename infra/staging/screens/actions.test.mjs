@@ -6,7 +6,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { expand, locate, problemsOf, runAction, runApi } from './actions.mjs'
+import { expand, locate, namesThatMeet, problemsOf, runAction, runApi } from './actions.mjs'
 
 // A page whose locators record the chain of calls that built them and what was done.
 function fakePage({ failOn } = {}) {
@@ -292,4 +292,24 @@ test('the pass project is its own and no screen creates or deletes it', () => {
       }
     }
   }
+})
+
+// The pillars run side by side, so no two of them may meet on a name in one list (namesThatMeet).
+test('no two pillars that write to one list meet on a name in it', () => {
+  const { pillars } = JSON.parse(readFileSync(new URL('./pillars.json', import.meta.url), 'utf8'))
+  assert.deepEqual(namesThatMeet(pillars), [])
+})
+
+// The check above sees a meeting: two pillars that make "screens-{run}" and
+// "screens-{run}-settings" in one list.
+test('the name check sees two pillars that meet in one list', () => {
+  const hook = (label) => ({
+    steps: [{ fill: { role: 'textbox', name: 'Label' }, with: label, creates: true }, { see: { text: label } }],
+    cleanup: [{ api: 'DELETE /v1/settings/webhooks/{hook}' }],
+  })
+  const pillars = [
+    { id: 'a', screens: [{ name: 'A', action: hook('screens-{run}') }] },
+    { id: 'b', screens: [{ name: 'B', action: hook('screens-{run}-settings') }] },
+  ]
+  assert.deepEqual(namesThatMeet(pillars), ['a/A looks for "screens-{run}" in /v1/settings/webhooks/{}, where b/B makes "screens-{run}-settings"'])
 })

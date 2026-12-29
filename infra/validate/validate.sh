@@ -30,9 +30,9 @@
 #      by side.
 #   6. Runs the screen pass (infra/staging/screens): every console screen opened in a
 #      browser with the session of SCREENS_IDENTITY (signed out for the sign-in screens),
-#      and the main action pillars.json declares for it run there. It starts as soon as every
-#      journey group of SCREENS_IDENTITY ended, while the other groups still run, or
-#      after the journeys when none reports its end. It reports its own status,
+#      and the main action pillars.json declares for it run there. SCREENS_IDENTITY is an
+#      identity with a team of its own that no journey group acts as, so the pass starts with
+#      the journeys and runs beside them. It reports its own status,
 #      <environment>/screens, and never changes <environment>/validate (#414).
 #   7. Posts the validate status, success or failure. Any exit before that, an error in a step
 #      included, posts failure: a run never leaves the status pending.
@@ -405,18 +405,19 @@ fi
 # declared_round: the round runs the groups this file declares, picked by the environment's
 # rules, so it plans their deadline and records what it validated.
 declared_round() { [[ -z "${VALIDATE_JOURNEYS:-}" && -z "$ONLY_JOURNEY" && -z "$SCREENS_ONLY" ]]; }
-# The identity the screen pass opens the console as: the validation identity, whose team
-# the Team screen searches and whose project app-lifecycle leaves its deploy history in.
-SCREENS_IDENTITY=validate
-# The groups of that identity change state the screens read or change too (app-lifecycle's
-# deploy history, team-roles' member), so the pass starts once every one of them ended:
-# group_ended touches SCREENS_READY_FILE when the last of them reports its end.
-export SCREENS_READY_FILE="$STATE_DIR/validate/screens-ready"
-SCREENS_GROUPS=0
+# The identity the screen pass opens the console as, $IDENTITY-screens@getloopscale.com, with a
+# team of its own on $PLAN like every identity of the round (seed_token, set_plan). It used to
+# be the validation identity, and then the pass had to wait for every group of that identity:
+# db-entry and db-restore change the team's one database, which the Databases screens create
+# and delete, and team-roles adds the member identity the Members screen adds and removes. The
+# pass makes everything else it reads (its project, global-setup.mjs; each screen's objects,
+# pillars.json). On a team of its own it waits for no group, and its calls count against an
+# identity no journey shares. No journey group may act as it (a unit test).
+SCREENS_IDENTITY=screens
 for group in "${JOURNEY_GROUPS[@]}"; do
-  [[ "${group%%:*}" == "$SCREENS_IDENTITY" ]] && SCREENS_GROUPS=$(( SCREENS_GROUPS + 1 ))
+  [[ "${group%%:*}" != "$SCREENS_IDENTITY" ]] || { echo "the journey group \"$group\" acts as the screen pass's identity, whose team the pass changes" >&2; exit 2; }
 done
-export SCREENS_IDENTITY SCREENS_GROUPS
+export SCREENS_IDENTITY
 
 # When the round started, and the seconds it is given. A round of the declared groups, in an
 # environment that records their durations, is planned from that file (#1123): the groups start
@@ -433,7 +434,7 @@ if [[ -n "${JOURNEY_DURATIONS:-}" ]] && declared_round; then
   if ! ordered=$(bash "$JOURNEY_PLAN" order "$JOURNEY_GROUPS_DURATIONS" "${JOURNEY_GROUPS[@]}" 2>&1); then
     plan_problem=$ordered
   elif ! round_budget=$(bash "$JOURNEY_PLAN" budget "$JOURNEY_GROUPS_DURATIONS" "${JOURNEY_PLAN_PLACES:-${JOURNEY_GROUPS_MAX_PARALLEL:-${#JOURNEY_GROUPS[@]}}}" \
-    "$SCREENS_IDENTITY" "${JOURNEY_GROUPS[@]}" 2>&1); then
+    "${JOURNEY_GROUPS[@]}" 2>&1); then
     plan_problem=$round_budget round_budget=""
   else
     mapfile -t JOURNEY_GROUPS <<<"$ordered"
@@ -483,11 +484,6 @@ if [[ -n "${JOURNEY_IMPACT:-}" ]] && declared_round; then
       [[ -n "$screens_picked" ]] || SCREENS_CMD=""
     fi
   fi
-  SCREENS_GROUPS=0
-  for group in "${JOURNEY_GROUPS[@]}"; do
-    [[ "${group%%:*}" == "$SCREENS_IDENTITY" ]] && SCREENS_GROUPS=$(( SCREENS_GROUPS + 1 ))
-  done
-  export SCREENS_GROUPS
 fi
 
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
@@ -618,6 +614,15 @@ identity_dir() {
   fi
 }
 
+# identity_email <name>: the address of a group's identity in Kratos.
+identity_email() {
+  if [[ "$1" == validate ]]; then
+    echo "$LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL"
+  else
+    echo "$IDENTITY-$1@getloopscale.com"
+  fi
+}
+
 # identities: the identities of JOURNEY_GROUPS and of the screen pass, one per line, the
 # validation identity first.
 identities() {
@@ -718,7 +723,7 @@ seed_token() {
   # and after the 06:00 rebuild no identity has a team: grant them all before the first seed.
   local granted=("$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL" "$LOOP_RUNTIME_DOGFOOD_PEER_EMAIL")
   while read -r name; do
-    if [[ "$name" == validate ]]; then granted+=("$LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL"); else granted+=("$IDENTITY-$name@getloopscale.com"); fi
+    granted+=("$(identity_email "$name")")
   done < <(identities)
   # The console account too: the rebuild empties the list, and without a grant the account
   # gets no team and the console-admin journey is refused (#706).
@@ -730,8 +735,7 @@ seed_token() {
   seed_identity "$LOOP_RUNTIME_DOGFOOD_PEER_EMAIL" "$PEER_SESSION" || return 1
   while read -r name; do
     home=$(identity_dir "$name")
-    email="$LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL"
-    [[ "$name" == validate ]] || email="$IDENTITY-$name@getloopscale.com"
+    email=$(identity_email "$name")
     mkdir -p "$home" && chmod 700 "$home" || return 1
     seed_identity "$email" "$home/session" || return 1
     exchange_token "$home" || return 1
@@ -973,20 +977,9 @@ run_group() {
   LOOP_RUNTIME_DOGFOOD_JWT_PATH="$home/jwt" LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$home/session" \
     "$DOGFOOD_SUITE" -test.v -test.count=1 -test.timeout 30m -test.run TestDogfoodLive \
     -ginkgo.label-filter="${1#*: }" -ginkgo.fail-on-empty -ginkgo.v -ginkgo.no-color || code=$?
-  group_ended "$1"
   return "$code"
 }
 
-# group_ended "<identity>: <label filter>": a group of the screen pass's identity ended; once
-# all SCREENS_GROUPS of them did, SCREENS_READY_FILE starts the pass. Two groups ending at
-# once both append before either counts, so the last count sees every end.
-group_ended() {
-  [[ "${1%%:*}" == "$SCREENS_IDENTITY" ]] || return 0
-  echo "$1" >>"$SCREENS_READY_FILE.ended"
-  if (( $(wc -l <"$SCREENS_READY_FILE.ended") >= SCREENS_GROUPS )); then
-    touch "$SCREENS_READY_FILE"
-  fi
-}
 
 # redact <from> <to> <relative path>...: each file under <from> written to <to> (the same
 # directory redacts in place) with the secrets of the environment (secret_files of
@@ -1065,7 +1058,7 @@ keep_service_logs() {
 
 # run_screens: the screen pass, in the Playwright image of the version
 # infra/staging/screens/package.json pins. It shares the host's network, as the journeys
-# do, and reads the validation identity's Kratos session. Where the machine also runs the
+# do, and reads the Kratos session of SCREENS_IDENTITY. Where the machine also runs the
 # platform, the pass waits up to five minutes for the host's memory and IO pressure to drop
 # below SCREENS_MAX_MEMORY_PRESSURE and SCREENS_MAX_IO_PRESSURE (host-pressure.sh) and fails
 # plainly if they do not.
@@ -1100,8 +1093,8 @@ run_screens() {
   local env=(-e HOME=/work -e SCREENS_RUN="$run"
     -e SCREENS_PROBE_DIR=/probe -e SCREENS_SESSION_FILE=/session -e SCREENS_BASE_URL="$LOOP_RUNTIME_DOGFOOD_APP_URL"
     -e SCREENS_AUTH_URL="$LOOP_RUNTIME_DOGFOOD_AUTH_URL" -e SCREENS_MCP_URL="$LOOP_RUNTIME_DOGFOOD_MCP_URL"
-    -e SCREENS_IDENTITY_EMAIL="$LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL" -e SCREENS_MEMBER_EMAIL="$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL"
-    -e SCREENS_REPORT_FILE=/work/report.json)
+    -e SCREENS_IDENTITY_EMAIL="$(identity_email "$SCREENS_IDENTITY")" -e SCREENS_MEMBER_EMAIL="$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL"
+    -e SCREENS_REPORT_FILE=/work/report.json -e SCREENS_WORKERS="${SCREENS_WORKERS:-1}")
   if [[ -z "${SCREENS_DOCKER_ZONE:-}" ]]; then
     docker run --rm --init --ipc=host --network host --user "$(id -u):$(id -g)" \
       -v "$dir:/screens:ro" -v "$work:/work" -v "$LOOP_RUNTIME_DOGFOOD_SESSION_PATH:/session:ro" \
@@ -1228,14 +1221,10 @@ if ! (cd "$CHECKOUT" && $CLEAR_CMD) >>"$log_file" 2>&1; then
   fail "$short: the projects an earlier round left could not be deleted; see $log_file"
 fi
 
-# The journeys and the screen pass run side by side: the pass waits for SCREENS_READY_FILE,
-# which group_ended touches once every group of the pass's identity ended, or for the
-# journeys to end. Each writes its own
-# file, joined into the log in that order, so neither's lines land in the middle of the
-# other's. The pass runs whatever the journeys did: a failed journey says nothing about the
-# screens of the other pillars.
-rm -f "$SCREENS_READY_FILE" "$SCREENS_READY_FILE.ended"
-export -f group_ended
+# The journeys and the screen pass run side by side, from the start: the pass acts as an
+# identity no group shares. Each writes its own file, joined into the log in that order, so
+# neither's lines land in the middle of the other's. The pass runs whatever the journeys did:
+# a failed journey says nothing about the screens of the other pillars.
 rm -rf "$JOURNEY_GROUPS_WORK_DIR" && mkdir -p "$JOURNEY_GROUPS_WORK_DIR"
 suite_out=$(mktemp "$STATE_DIR/validate/suite.XXXXXX")
 screens_out=$(mktemp "$STATE_DIR/validate/screens.XXXXXX")
@@ -1243,9 +1232,6 @@ screens_out=$(mktemp "$STATE_DIR/validate/screens.XXXXXX")
 suite_pid=$!
 (
   [[ -n "$SCREENS_CMD" ]] || exit 0
-  while [[ ! -e "$SCREENS_READY_FILE" ]] && kill -0 "$suite_pid" 2>/dev/null; do
-    sleep 2
-  done
   status_of screens pending "opening the console screens and running their actions on $short" || true
   cd "$CHECKOUT" && LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$(identity_dir "$SCREENS_IDENTITY")/session" $SCREENS_CMD
 ) >"$screens_out" 2>&1 &
@@ -1268,7 +1254,6 @@ else
 fi
 rm -rf "$suite_out" "$screens_out" "$JOURNEY_GROUPS_WORK_DIR"
 suite_out="" screens_out=""
-rm -f "$SCREENS_READY_FILE" "$SCREENS_READY_FILE.ended"
 
 if (( suite_code == 0 )); then
   reported=yes

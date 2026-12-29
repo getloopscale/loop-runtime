@@ -80,6 +80,7 @@
 0	TestMonitoringAddressesExportsTheCoreAPISecretFetchALB	0.01
 0	TestNoAPIOrPkgTestSkipsInCI	0.10
 0	TestNoCellLoadBalancerFailsTheOrigins	0.01
+0	TestNoJourneyGroupActsAsTheScreenPassIdentity	0.00
 0	TestNoTestFileDeletedWithoutDeclaration	1.00
 0	TestNodeJournaldCapsTheJournalOfEveryStagingNode	0.05
 0	TestOnlyThePRBotJobsReadTheBotKey	0.01
@@ -151,6 +152,7 @@
 0	TestStagingHostFailsWhenTheStoreDoesNotServeARuleGroupItWasSent	2.59
 0	TestStagingHostSendsTheRenderedRulesToTheStore	0.54
 0	TestStagingNamesTheConsoleAccountToTheSuite	2.19
+0	TestStagingRunsTheScreenPassInThreeBrowsersAsItsOwnIdentity	2.20
 0	TestStagingValidateGivesTheSuiteTheGitHubAppFile	1.00
 0	TestStagingValidateKeepsTheScreenPassOutputTogether	2.64
 0	TestStagingValidateRefusesAnArgumentThatIsNotACommit	0.03
@@ -158,8 +160,7 @@
 0	TestStagingValidateReportsTheScreenPassOnItsOwnStatus	2.12
 0	TestStagingValidateReportsWithTheAppsToken	2.26
 0	TestStagingValidateRunsTheLongestGroupsFirst	2.21
-0	TestStagingValidateRunsTheScreenPassAfterTheJourneysWithoutAReadyProject	2.14
-0	TestStagingValidateRunsTheScreenPassOnceEveryGroupOfItsIdentityEnded	2.15
+0	TestStagingValidateRunsTheScreenPassBesideTheJourneysFromTheStart	2.15
 0	TestStagingValidatesTheCellsItGivesADeliveryIdentity	2.17
 0	TestSyncChangedRetriesATransientFailure	1.00
 0	TestSyncChangedSyncsAReleaseWhoseLocalChartDependencyChanged	1.00
@@ -356,7 +357,7 @@
 1	TestStagingSeedsTheConsoleAccountFromThePasswordFile	2.53
 1	TestStagingValidateAdmitsTheGroupsByTheHostPressure	1.00
 1	TestStagingValidateBindsTheFixtureInstallationBeforeTheJourneys	2.12
-1	TestStagingValidateGivesTheScreenPassTheValidationSession	2.13
+1	TestStagingValidateGivesTheScreenPassASessionOfItsOwn	2.13
 1	TestStagingValidateReportsAFailedScreenPassWithoutFailingTheJourneys	2.13
 1	TestStagingValidateReportsFailureWhenTheInstallationCannotBeBound	0.09
 1	TestStagingValidateReportsFailureWhenThePlanCannotBeSet	0.07

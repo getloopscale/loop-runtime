@@ -69,6 +69,8 @@ JOURNEY_DURATIONS=""
 # Every round runs every journey: a pre-production install is validated whole, once.
 JOURNEY_IMPACT=""
 FULL_EVERY_SECONDS=""
+# One browser, until a run on real AWS measures more.
+SCREENS_WORKERS=
 # The runner runs no part of the platform, so the screen pass runs on its own Docker.
 SCREENS_DOCKER_ZONE=""
 SCREENS_DOCKER_HOSTS_FILE=""

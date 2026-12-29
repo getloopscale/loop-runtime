@@ -43,10 +43,13 @@ JOURNEY_DURATIONS=staging-journey-durations.json
 # staging/validate. Every group runs when no green round is recorded, when a changed path
 # reaches all of them, when $STATE_DIR/validate/impact/full-requested exists, and when the last
 # full round started FULL_EVERY_SECONDS ago or more; a full round posts staging/validate-full
-# too. A full round holds the platform lock for about an hour while the groups run two at a
+# too. A full round held the platform lock for about an hour while the groups ran two at a
 # time, so it runs every three hours until the builds are faster.
 JOURNEY_IMPACT=journey-impact.json
 FULL_EVERY_SECONDS=10800
+# The screen pass runs three browsers, one console pillar each at a time
+# (infra/staging/screens/screens.spec.mjs): it ran one, and took 7 minutes for 78 screens.
+SCREENS_WORKERS=3
 # The screen pass runs on the Docker of the zone host of SCREENS_DOCKER_ZONE, as
 # SCREENS_DOCKER_HOSTS_FILE records it (infra/staging/zone-host), so its browser takes no CPU
 # from this host, which runs the platform. Empty runs it on this host's Docker.

@@ -327,3 +327,40 @@ export async function runAction(action, { page, expect, vars, base, call, timeou
   if (failure) throw failure
   if (leftovers.length) throw new Error(`the action passed but its cleanup failed: ${leftovers.join('; ')}`)
 }
+
+// namesThatMeet(pillars): where two pillars, which run side by side (screens.spec.mjs), make
+// names in one list such that one contains the other. A screen finds what it made by name, and
+// a role name matches any name that contains it, so a screen looking for "screens-{run}" would
+// also find another pillar's "screens-{run}-settings" and act on an object that is not its own.
+// A list is named by the DELETE of a cleanup. A screen makes a name in it by typing it in a
+// field marked creates, or by a setup POST to the list, such as POST /v1/api-keys for
+// DELETE /v1/api-keys/{id}.
+export function namesThatMeet(pillars) {
+  const named = /screens-\{(?:run|RUN)(?::\d+)?\}[\w{}.:-]*/g
+  const names = (text) => String(text).match(named) ?? []
+  const made = []
+  for (const pillar of pillars) {
+    for (const screen of pillar.screens) {
+      const action = screen.action
+      const lists = (action.cleanup ?? [])
+        .filter((step) => typeof step.api === 'string' && step.api.startsWith('DELETE '))
+        .map((step) => step.api.slice('DELETE '.length).replace(/\{[^}]+\}/g, '{}'))
+      const typed = action.steps.filter((step) => step.creates).flatMap((step) => names(step.with))
+      for (const list of new Set(lists)) {
+        const posted = (action.setup ?? [])
+          .filter((step) => step.api === `POST ${list.replace(/\/\{\}$/, '')}`)
+          .flatMap((step) => names(JSON.stringify(step.body ?? {})))
+        for (const name of new Set([...typed, ...posted])) made.push({ pillar: pillar.id, screen: `${pillar.id}/${screen.name}`, list, name })
+      }
+    }
+  }
+  const meetings = []
+  for (const a of made) {
+    for (const b of made) {
+      if (a.pillar !== b.pillar && a.list === b.list && b.name.includes(a.name)) {
+        meetings.push(`${a.screen} looks for "${a.name}" in ${a.list}, where ${b.screen} makes "${b.name}"`)
+      }
+    }
+  }
+  return meetings
+}

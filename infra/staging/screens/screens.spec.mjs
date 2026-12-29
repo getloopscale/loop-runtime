@@ -30,21 +30,25 @@ const required = (name) => {
 }
 const base = required('SCREENS_BASE_URL')
 const sessionFile = process.env.SCREENS_SESSION_FILE
-if (!sessionFile) throw new Error('SCREENS_SESSION_FILE is not set: the pass needs the Kratos session of the validation identity')
+if (!sessionFile) throw new Error('SCREENS_SESSION_FILE is not set: the pass needs the Kratos session of its identity')
 const session = readFileSync(sessionFile, 'utf8').trim()
-if (!session) throw new Error(`${sessionFile} is empty: the validation identity was not seeded`)
-// The API counts the pass's calls against the validation identity: 1,000 reads a minute,
-// shared with the two journey groups that act as the same identity while the pass runs
-// (#416). After each screen the pass waits until its /engine calls fit this budget, under a
-// third of the identity's reads.
-const engineCallsPerMinute = Number(process.env.SCREENS_ENGINE_CALLS_PER_MINUTE || 300)
+if (!session) throw new Error(`${sessionFile} is empty: the pass's identity was not seeded`)
+// The API counts the pass's calls against its identity: 1,000 reads a minute (#416), which
+// no journey group shares, since the pass has an identity of its own. After each screen a
+// worker waits until its /engine calls fit its share of this budget, two thirds of the
+// identity's reads split evenly between the workers (SCREENS_WORKERS, as
+// playwright.config.mjs reads it), so the pass as a whole stays under the budget.
+const engineCallsPerMinute = Number(process.env.SCREENS_ENGINE_CALLS_PER_MINUTE || 600)
 if (!(engineCallsPerMinute > 0)) throw new Error(`SCREENS_ENGINE_CALLS_PER_MINUTE must be a positive number, got ${process.env.SCREENS_ENGINE_CALLS_PER_MINUTE}`)
+const workers = Number(process.env.SCREENS_WORKERS || 1)
+if (!Number.isInteger(workers) || workers < 1) throw new Error(`SCREENS_WORKERS must be a positive whole number, got ${process.env.SCREENS_WORKERS}`)
+const workerCallsPerMinute = engineCallsPerMinute / workers
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 // The Kratos session cookie is set for the parent domain of the console's host.
 const cookieDomain = new URL(base).hostname.replace(/^[^.]+/, '')
 
 
-// The /engine calls of the current screen and when it started; the pass runs one worker.
+// The /engine calls of the current screen of this worker and when it started.
 const pace = { calls: 0, started: 0 }
 
 // The values the actions' strings name. {run} tells this pass's throwaway objects apart
@@ -100,100 +104,111 @@ test.beforeEach(async ({ context }) => {
 
 // Runs after a failed screen too: its calls count against the limit all the same.
 test.afterEach(async () => {
-  const wait = (pace.calls * 60_000) / engineCallsPerMinute - (Date.now() - pace.started)
+  const wait = (pace.calls * 60_000) / workerCallsPerMinute - (Date.now() - pace.started)
   if (wait > 0) await sleep(wait)
 })
 
+// The pillars run side by side, each in one worker, and the screens of a pillar one after
+// another in the order pillars.json gives: screens of one pillar share what they change, such
+// as the team's one database or the account Registration makes and Login signs in with. Two
+// pillars never meet on a name: what a screen creates and finds is unique to its pillar where
+// two pillars write to one list (actions.test.mjs). A failed screen restarts its worker, and
+// the pillar's next screens run in the new one.
+test.describe.configure({ mode: 'parallel' })
+
 for (const pillar of pillars) {
-  for (const screen of pillar.screens) {
-    const path = screen.path
-    test(`${pillar.label} / ${screen.name}${path ? ` (${path})` : ''}: ${screen.action.does}`, async ({ page: signedIn, browser }) => {
-      // A screen whose action waits on something slow, such as a new database, says how long.
-      if (screen.timeout) test.setTimeout(screen.timeout)
-      // The sign-in screens run signed out, in a context with no session cookie.
-      const context = screen.signedOut ? await browser.newContext() : null
-      const page = context ? await context.newPage() : signedIn
-      const problems = []
-      page.on('request', (request) => {
-        if (new URL(request.url()).pathname.startsWith('/engine/')) pace.calls++
-      })
-      page.on('response', (response) => {
-        if (response.status() >= 500) problems.push(`${response.status()} ${response.request().method()} ${response.url()}`)
-        if (response.status() === 429) problems.push(`429 ${response.request().method()} ${response.url()}: rate limited, the pass outran the API's per-address limit`)
-      })
-      page.on('console', (message) => {
-        if (message.type() !== 'error') return
-        // A failed resource load names no URL in its text; its location is the resource.
-        const where = message.location()?.url
-        if (isExpected(message.text(), where, Boolean(screen.signedOut))) return
-        problems.push(`console error: ${message.text().slice(0, 300)}${where ? ` (${where})` : ''}`)
-      })
-      page.on('pageerror', (error) => problems.push(`uncaught: ${String(error).slice(0, 300)}`))
-      // Every URL the page asks for, for the actions that assert a redirect, and the writes
-      // still in flight, which the page must not drop by leaving.
-      const requested = []
-      const writes = new Set()
-      page.on('request', (request) => {
-        requested.push(request.url())
-        if (request.method() !== 'GET') writes.add(request)
-      })
-      for (const done of ['requestfinished', 'requestfailed']) page.on(done, (request) => writes.delete(request))
-      // An action that leaves the console, such as the upgrade checkout, ends on a page
-      // stubbed here: the pass asserts where the console sent the browser, not the page
-      // of a third party.
-      // A stub on a loopback port, such as an OAuth client's callback, is a server on that
-      // port for the length of the screen: the browser reaches it through a redirect, which
-      // a route does not intercept.
-      const servers = []
-      for (const stub of screen.stubs ?? []) {
-        const loopback = /^http:\/\/127\.0\.0\.1:(\d+)\//.exec(stub)
-        if (loopback) {
-          const server = createServer((_, res) => res.writeHead(200, { 'Content-Type': 'text/html' }).end('<title>stub</title>'))
-          await new Promise((resolve, reject) => server.once('error', reject).listen(Number(loopback[1]), '127.0.0.1', resolve))
-          servers.push(server)
-        } else {
-          await page.route(stub, (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<title>stub</title>' }))
+  test.describe(pillar.label, () => {
+    test.describe.configure({ mode: 'default' })
+    for (const screen of pillar.screens) {
+      const path = screen.path
+      test(`${pillar.label} / ${screen.name}${path ? ` (${path})` : ''}: ${screen.action.does}`, async ({ page: signedIn, browser }) => {
+        // A screen whose action waits on something slow, such as a new database, says how long.
+        if (screen.timeout) test.setTimeout(screen.timeout)
+        // The sign-in screens run signed out, in a context with no session cookie.
+        const context = screen.signedOut ? await browser.newContext() : null
+        const page = context ? await context.newPage() : signedIn
+        const problems = []
+        page.on('request', (request) => {
+          if (new URL(request.url()).pathname.startsWith('/engine/')) pace.calls++
+        })
+        page.on('response', (response) => {
+          if (response.status() >= 500) problems.push(`${response.status()} ${response.request().method()} ${response.url()}`)
+          if (response.status() === 429) problems.push(`429 ${response.request().method()} ${response.url()}: rate limited, the pass outran the API's per-address limit`)
+        })
+        page.on('console', (message) => {
+          if (message.type() !== 'error') return
+          // A failed resource load names no URL in its text; its location is the resource.
+          const where = message.location()?.url
+          if (isExpected(message.text(), where, Boolean(screen.signedOut))) return
+          problems.push(`console error: ${message.text().slice(0, 300)}${where ? ` (${where})` : ''}`)
+        })
+        page.on('pageerror', (error) => problems.push(`uncaught: ${String(error).slice(0, 300)}`))
+        // Every URL the page asks for, for the actions that assert a redirect, and the writes
+        // still in flight, which the page must not drop by leaving.
+        const requested = []
+        const writes = new Set()
+        page.on('request', (request) => {
+          requested.push(request.url())
+          if (request.method() !== 'GET') writes.add(request)
+        })
+        for (const done of ['requestfinished', 'requestfailed']) page.on(done, (request) => writes.delete(request))
+        // An action that leaves the console, such as the upgrade checkout, ends on a page
+        // stubbed here: the pass asserts where the console sent the browser, not the page
+        // of a third party.
+        // A stub on a loopback port, such as an OAuth client's callback, is a server on that
+        // port for the length of the screen: the browser reaches it through a redirect, which
+        // a route does not intercept.
+        const servers = []
+        for (const stub of screen.stubs ?? []) {
+          const loopback = /^http:\/\/127\.0\.0\.1:(\d+)\//.exec(stub)
+          if (loopback) {
+            const server = createServer((_, res) => res.writeHead(200, { 'Content-Type': 'text/html' }).end('<title>stub</title>'))
+            await new Promise((resolve, reject) => server.once('error', reject).listen(Number(loopback[1]), '127.0.0.1', resolve))
+            servers.push(server)
+          } else {
+            await page.route(stub, (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<title>stub</title>' }))
+          }
         }
-      }
 
-      // The screen opens once the action's setup has made what its path names.
-      const open = async () => {
-        if (!path) return
-        await page.goto(base + expand(path, vars), { waitUntil: 'domcontentloaded' })
-        // Screens with live streams (logs, status) never go idle; the wait is bounded.
-        await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => {})
-        if (!screen.signedOut) await expect(page, 'the session was not accepted').not.toHaveURL(/\/login(\?|$)/)
-        // A standalone page, such as an artifact's /r/ page, has no console layout around it.
-        if (!screen.signedOut && !screen.standalone) await expect(page.locator('main').first()).toBeVisible()
-        await expect(page.getByRole('heading', { name: 'This page crashed' })).toHaveCount(0)
-        await expect(page.getByText("That page doesn't exist")).toHaveCount(0)
-      }
-
-      try {
-        // What the screen showed when the action failed, for the validate log. A screen
-        // may be showing a secret it just made (a new API key, a database password), so
-        // every long run of token characters is cut out first.
-        const failed = async (error) => {
-          const dialog = page.getByRole('dialog').first()
-          const main = page.locator('main').first()
-          const where = (await dialog.count().catch(() => 0)) > 0 ? dialog : (await main.count().catch(() => 0)) > 0 ? main : page.locator('body')
-          const shown = await where.ariaSnapshot({ timeout: 5_000 }).catch(() => '(no snapshot)')
-          error.message += `\nThe screen showed (${new URL(page.url()).pathname}):\n${redact(shown).slice(0, 3000)}`
+        // The screen opens once the action's setup has made what its path names.
+        const open = async () => {
+          if (!path) return
+          await page.goto(base + expand(path, vars), { waitUntil: 'domcontentloaded' })
+          // Screens with live streams (logs, status) never go idle; the wait is bounded.
+          await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => {})
+          if (!screen.signedOut) await expect(page, 'the session was not accepted').not.toHaveURL(/\/login(\?|$)/)
+          // A standalone page, such as an artifact's /r/ page, has no console layout around it.
+          if (!screen.signedOut && !screen.standalone) await expect(page.locator('main').first()).toBeVisible()
+          await expect(page.getByRole('heading', { name: 'This page crashed' })).toHaveCount(0)
+          await expect(page.getByText("That page doesn't exist")).toHaveCount(0)
         }
-        const leave = async () => {
-          if (await page.getByRole('heading', { name: 'This page crashed' }).count().catch(() => 0)) problems.push('the screen crashed during its action')
-          // A screen may drop a row before its delete answers; leaving then would cancel it.
-          for (let waited = 0; writes.size > 0 && waited < 15_000; waited += 100) await sleep(100)
-          if (writes.size > 0) problems.push(`${writes.size} write(s) still unanswered after 15 seconds: ${[...writes].map((r) => `${r.method()} ${new URL(r.url()).pathname}`).join(', ')}`)
-          await page.goto('about:blank').catch(() => {})
-        }
-        await runAction(screen.action, { page, expect, vars, base, call, open, requested, failed, leave })
 
-        expect(problems, 'responses and console errors while the screen loaded and its action ran').toEqual([])
-      } finally {
-        await context?.close()
-        for (const server of servers) await new Promise((resolve) => server.close(resolve))
-      }
-    })
-  }
+        try {
+          // What the screen showed when the action failed, for the validate log. A screen
+          // may be showing a secret it just made (a new API key, a database password), so
+          // every long run of token characters is cut out first.
+          const failed = async (error) => {
+            const dialog = page.getByRole('dialog').first()
+            const main = page.locator('main').first()
+            const where = (await dialog.count().catch(() => 0)) > 0 ? dialog : (await main.count().catch(() => 0)) > 0 ? main : page.locator('body')
+            const shown = await where.ariaSnapshot({ timeout: 5_000 }).catch(() => '(no snapshot)')
+            error.message += `\nThe screen showed (${new URL(page.url()).pathname}):\n${redact(shown).slice(0, 3000)}`
+          }
+          const leave = async () => {
+            if (await page.getByRole('heading', { name: 'This page crashed' }).count().catch(() => 0)) problems.push('the screen crashed during its action')
+            // A screen may drop a row before its delete answers; leaving then would cancel it.
+            for (let waited = 0; writes.size > 0 && waited < 15_000; waited += 100) await sleep(100)
+            if (writes.size > 0) problems.push(`${writes.size} write(s) still unanswered after 15 seconds: ${[...writes].map((r) => `${r.method()} ${new URL(r.url()).pathname}`).join(', ')}`)
+            await page.goto('about:blank').catch(() => {})
+          }
+          await runAction(screen.action, { page, expect, vars, base, call, open, requested, failed, leave })
+
+          expect(problems, 'responses and console errors while the screen loaded and its action ran').toEqual([])
+        } finally {
+          await context?.close()
+          for (const server of servers) await new Promise((resolve) => server.close(resolve))
+        }
+      })
+    }
+  })
 }
