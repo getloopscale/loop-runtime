@@ -199,6 +199,15 @@ func (o *RollbackOrchestrator) Rollback(ctx context.Context, req RollbackRequest
 		"correlation_id", req.CorrelationID,
 	)
 
+	// The delivery refuses before any release moves: a refusal after beginRollback would
+	// leave the active release to a restore the same delivery refuses (#1658).
+	if err := o.deps.Delivery.RefuseRollback(ctx, req.TenantID, req.ProjectID, req.Environment); err != nil {
+		cause := fmt.Errorf("rollback: refused by the delivery: %w", err)
+		span.RecordError(cause)
+		span.SetStatus(codes.Error, cause.Error())
+		return nil, cause
+	}
+
 	begun, err := o.beginRollback(ctx, req)
 	if err != nil {
 		span.RecordError(err)

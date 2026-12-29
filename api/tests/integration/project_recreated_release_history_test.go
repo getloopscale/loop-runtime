@@ -72,6 +72,10 @@ func (d *recordingRollbackDelivery) AwaitRollback(context.Context, deploycontrac
 	return nil
 }
 
+func (d *recordingRollbackDelivery) RefuseRollback(context.Context, string, string, string) error {
+	return nil
+}
+
 func (d *recordingRollbackDelivery) RollbackConverged(context.Context, deploycontracts.RollbackDeliveryRequest) (bool, error) {
 	return true, nil
 }

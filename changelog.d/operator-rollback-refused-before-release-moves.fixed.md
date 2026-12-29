@@ -1,0 +1,1 @@
+A refused rollback of an environment that its cell's operator delivers no longer touches its releases. The refusal comes before any release changes state. Before this, the active release was left in manual resolve, and the API logged that the cluster might run the rollback target. (#1658)

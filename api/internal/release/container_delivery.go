@@ -236,6 +236,11 @@ func (c *ContainerDeliveryActivator) AwaitRollback(ctx context.Context, req depl
 
 // RollbackConverged reports whether the environment's Application is synced
 // and the workloads of the target release's apps are healthy.
+// RefuseRollback refuses nothing: GitOps rolls back every environment it delivers.
+func (c *ContainerDeliveryActivator) RefuseRollback(context.Context, string, string, string) error {
+	return nil
+}
+
 func (c *ContainerDeliveryActivator) RollbackConverged(ctx context.Context, req deploycontracts.RollbackDeliveryRequest) (bool, error) {
 	argoAppName, nameErr := naming.ArgoAppName(req.TenantID, req.ProjectID, req.Environment)
 	if nameErr != nil {

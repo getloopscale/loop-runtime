@@ -75,6 +75,10 @@ func (fakeRollbackDelivery) AwaitRollback(context.Context, deploycontracts.Rollb
 	return nil
 }
 
+func (fakeRollbackDelivery) RefuseRollback(context.Context, string, string, string) error {
+	return nil
+}
+
 func (fakeRollbackDelivery) RollbackConverged(context.Context, deploycontracts.RollbackDeliveryRequest) (bool, error) {
 	return true, nil
 }

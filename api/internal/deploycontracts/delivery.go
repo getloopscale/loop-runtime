@@ -74,6 +74,11 @@ type DeliveryActivator interface {
 	// depending on which phase failed).
 	Activate(ctx context.Context, build ActivationBuild, result BuildCallbackRequest) error
 
+	// RefuseRollback returns why the environment cannot be rolled back on its delivery
+	// path, or nil when it can. The RollbackOrchestrator asks it before any release
+	// changes state, so a refusal leaves the environment as it was (#1658).
+	RefuseRollback(ctx context.Context, tenantID, projectID, environment string) error
+
 	// Rollback re-delivers a previous release's manifests (read back from the
 	// GitOps history) and triggers the sync. It returns once the sync is
 	// triggered, not once it is confirmed: a release rolls its pods through

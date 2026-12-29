@@ -84,6 +84,10 @@ func (d *slowSyncDelivery) AwaitRollback(ctx context.Context, _ deploycontracts.
 	return d.awaitErr
 }
 
+func (d *slowSyncDelivery) RefuseRollback(context.Context, string, string, string) error {
+	return nil
+}
+
 func (d *slowSyncDelivery) RollbackConverged(context.Context, deploycontracts.RollbackDeliveryRequest) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
