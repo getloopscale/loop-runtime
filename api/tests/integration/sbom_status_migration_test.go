@@ -90,7 +90,8 @@ func TestTheSBOMStatusMigrationSettlesExistingRowsAndLeavesNewOnesPending(t *tes
 			t.Fatalf("seed %q: %v", q, err)
 		}
 	}
-	migrate("up")
+	// To this migration and back, by version: a later migration must not be the one undone.
+	migrate("goto", "120")
 	if _, err := scoped.Exec(ctx, `INSERT INTO release_app_attestations (id, release_id, tenant_id, app_name, image_digest, cell_id)
 		VALUES ('raa-after', 'r-sbom', 'tn-sbom', 'worker', 'sha256:03', 'cell-0')`); err != nil {
 		t.Fatal(err)
@@ -125,7 +126,7 @@ func TestTheSBOMStatusMigrationSettlesExistingRowsAndLeavesNewOnesPending(t *tes
 			t.Errorf("%s was accepted", q)
 		}
 	}
-	migrate("down", "1")
+	migrate("goto", "119")
 	var columns int
 	if err := scoped.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_name = 'release_app_attestations' AND column_name LIKE 'sbom_%' AND column_name IN ('sbom_status', 'sbom_failure', 'sbom_attempts')`).Scan(&columns); err != nil {
 		t.Fatal(err)
