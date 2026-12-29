@@ -66,7 +66,10 @@ SyncEndpoints ==
   /\ UNCHANGED <<pod, passed, route, proof, active, reached>>
 
 \* A request through the stable route reaches an endpoint. The routers answer
-\* from the candidate's instance, which is what the route proof of B27 asks.
+\* from the candidate's instance, which is what the route proof of B27 asks. The
+\* proof here needs an endpoint; the probe in the cell also takes an answer of
+\* the revision Middleware with no endpoint behind it (routes.Prober), a
+\* weaker condition that changes neither property.
 Request(p) ==
   /\ route /\ p \in eps
   /\ reached' = reached \cup {p} /\ proof' = TRUE
