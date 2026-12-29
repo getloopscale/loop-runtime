@@ -137,12 +137,9 @@ var (
 // RequiredOperatorLevel is the operator level a snapshot's canonical bytes require, read
 // from the units of its roots alone, as the API reads it (manifests.SnapshotOperatorLevel):
 // CanaryOperatorLevel when a canary unit is in it, 1 otherwise. It does not check the rest of
-// the snapshot, which ParseSnapshot does; bytes whose roots do not decode are
-// ErrSnapshotInvalid.
+// the snapshot, which ParseSnapshot does, nor its size, which cellapi.DecodeSnapshot bounds;
+// bytes whose roots do not decode are ErrSnapshotInvalid.
 func RequiredOperatorLevel(raw []byte) (int, error) {
-	if len(raw) > MaxCanonicalSnapshotBytes {
-		return 0, fmt.Errorf("%w: %d bytes, at most %d", ErrSnapshotInvalid, len(raw), MaxCanonicalSnapshotBytes)
-	}
 	var units struct {
 		Roots []struct {
 			Unit loopruntimev1.OwnershipUnit `json:"unit"`
@@ -506,7 +503,7 @@ func validateWorkload(r SnapshotRoot) error {
 				return invalid("workload %s: delivered directly as a worker, with role %s", r.Name, r.Role)
 			}
 		case DirectCellLevel:
-			if r.Role != RoleServer || *r.MinReplicas < 1 {
+			if r.Role != RoleServer || *r.MinReplicas == 0 {
 				return invalid("workload %s: delivered directly because of the cell, as a %s with a floor of %d: only a server that serves would have a canary",
 					r.Name, r.Role, *r.MinReplicas)
 			}
