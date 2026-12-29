@@ -87,6 +87,8 @@ jobs:
             formal:
               - 'formal/**'
               - '.github/workflows/formal.yml'
+              - '.github/scripts/formal_group_inputs.py'
+              - '.github/scripts/ci_job_inputs.py'
             operator_kind:
               - 'operators/**'
               - 'infra/tests/kind/operator-apply/**'
@@ -125,8 +127,8 @@ jobs:
   #           2026-12-27, 24 of 26 develop pushes in 24 hours were merge-group commits. The jobs
   #           that save develop's caches (go, race, public-checks, envtest-cache) still run:
   #           pull requests restore what develop saves.
-  #   formal  formal/, formal.yml, and of this file the formal-models job and the lines above
-  #           `jobs:`, comments left out. A merge group that does not touch them proves what
+  #   formal  formal/, formal.yml, the scripts that key its jobs, and of this file the
+  #           formal-models job and the lines above `jobs:`, comments left out. A merge group that does not touch them proves what
   #           develop's head proved: 44 of 45 merge groups that day, about 22 of the run's 52 jobs
   #           and half its runner minutes.
   # Every doubt (an API error, no green full-tier gate on the candidate, one differing object)
@@ -1781,6 +1783,8 @@ jobs:
       github.event.pull_request.draft != true && (always() && ((github.event_name != 'pull_request' && needs.prior-verdict.outputs.formal != 'reused') || (github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.formal == 'true')))
     permissions:
       contents: read
+      # formal.yml finds the result of an earlier run with the same inputs.
+      actions: read
     uses: ./.github/workflows/formal.yml
 
   # The operator guards that need real controllers (cert-manager, Traefik, the Argo
@@ -1846,7 +1850,7 @@ jobs:
   # (`reuse-shadow ...`) are what the shadow numbers are counted from.
   reuse-audit:
     name: reuse audit
-    needs: [prior-verdict, tenant-isolation, operator-admission, operator-kind]
+    needs: [prior-verdict, tenant-isolation, operator-admission, operator-kind, formal-models]
     if: >-
       github.event.pull_request.draft != true && (always() && needs.prior-verdict.result == 'success' &&
       (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'))
@@ -1854,6 +1858,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       issues: write
+      # The answers of formal.yml's jobs are the names of this run's formal-shadow-* artifacts.
+      actions: read
     steps:
       - name: Hold each answer to the job's result
         env:
@@ -1880,13 +1886,36 @@ jobs:
               esac
             done
           done <<<"$ANSWERS"
+          api() { curl -fsS --retry 3 -H "Authorization: Bearer ${TOKEN}" -H "Accept: application/vnd.github+json" "$@"; }
+          # formal.yml: formal-shadow-<group>-<run with the same inputs, or none>-<job status>.
+          # A job that failed where an earlier run passed with its key is a key that misses an
+          # input (.github/scripts/formal_group_inputs.py).
+          formal=""
+          for page in 1 2 3 4 5; do
+            names=$(api "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100&page=${page}" |
+              jq -r '.artifacts[].name')
+            [ -n "$names" ] || break
+            formal+=$(grep '^formal-shadow-' <<<"$names" || [ $? -eq 1 ])$'\n'
+          done
+          while read -r name; do
+            [ -n "$name" ] || continue
+            status=${name##*-}
+            rest=${name%-*}
+            prior=${rest##*-}
+            group=${rest%-*}
+            group=${group#formal-shadow-}
+            echo "reuse-shadow event=${EVENT} job=formal ${group} result=${status} prior=${prior}"
+            echo "| formal ${group} | ${status} | prior:${prior} | no |" >>"$GITHUB_STEP_SUMMARY"
+            if [ "$status" = failure ] && [ "$prior" != none ]; then
+              wrong+=("formal group ${group} failed where run ${prior} passed with the same inputs")
+            fi
+          done <<<"$formal"
           [ "${#wrong[@]}" -gt 0 ] || { echo "every reuse answer agrees with the job's result"; exit 0; }
           printf '::error::%s\n' "${wrong[@]}"
-          api() { curl -fsS --retry 3 -H "Authorization: Bearer ${TOKEN}" -H "Accept: application/vnd.github+json" "$@"; }
           title="A reused CI job verdict disagreed with the job's own run"
           body="Run: ${RUN_URL} (${EVENT}, commit ${GITHUB_SHA}).
           $(printf -- '- %s\n' "${wrong[@]}")
-          The inputs prior-verdict compared missed something the job reads (.github/scripts/ci_job_inputs.py). Keep CI_JOB_REUSE off until the record covers it."
+          The inputs prior-verdict compared missed something the job reads (.github/scripts/ci_job_inputs.py). Keep CI_JOB_REUSE and FORMAL_GROUP_REUSE off until the record covers it (formal: .github/scripts/formal_group_inputs.py)."
           number=$(api "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/issues?state=open&per_page=100" |
             jq -r --arg t "$title" 'map(select(.title == $t and (.pull_request | not)))[0].number // empty')
           if [ -n "$number" ]; then

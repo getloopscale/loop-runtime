@@ -65,7 +65,9 @@ GATE_JOB = "CI gate"
 FULL_TIER_EVENTS = ("merge_group", "push")
 GROUPS = {
     "tree": [""],
-    "formal": ["formal", ".github/workflows/formal.yml", ".github/workflows/ci.yml#jobs.formal-models"],
+    # formal.yml runs the two scripts that key each of its jobs (formal_group_inputs.py).
+    "formal": ["formal", ".github/workflows/formal.yml", ".github/workflows/ci.yml#jobs.formal-models",
+               ".github/scripts/formal_group_inputs.py", ".github/scripts/ci_job_inputs.py"],
 }
 SHA = re.compile(r"^[0-9a-f]{40}$")
 

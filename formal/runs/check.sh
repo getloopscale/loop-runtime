@@ -88,6 +88,8 @@ echo "${TLA_SHA256}  ${jar}" | sha256sum --check --quiet
 group=${FORMAL_GROUP:-}
 only=${FORMAL_CONFIG:-}
 listing=${FORMAL_LIST_GROUPS:-false}
+list_checks=${FORMAL_LIST_CHECKS:-false}
+[ "$list_checks" != true ] || listing=true
 if [ "$listing" != true ]; then
   java -version 2>&1 | head -1
   echo "TLC ${TLA_VERSION}, $(nproc) processors"
@@ -167,14 +169,19 @@ python3 "$here/configs.py" --check
 # minutes, TLC workers ("auto" takes FORMAL_WORKERS), and the steps the counterexample must
 # take in order ("-" for none; trace-order.sh). Quick runs the quick lines of FORMAL_GROUP (every group when it is empty); deep runs
 # the deep lines. FORMAL_LIST_GROUPS=true runs nothing and prints the group of every quick line,
-# for CI to compare with its jobs. A group that selects no check fails the run.
+# for CI to compare with its jobs; FORMAL_LIST_CHECKS=true prints "<group> <config> <module>"
+# instead (.github/scripts/formal_group_inputs.py keys each group on them). A group that
+# selects no check fails the run.
 ran=0
 while read -r scope in config module expected minutes workers trace; do
   case "$scope" in
     '#'* | '') continue ;;
   esac
   [ "$scope" = "$profile" ] || continue
-  if [ "$listing" = true ]; then
+  if [ "$list_checks" = true ]; then
+    echo "$in $config $module"
+    continue
+  elif [ "$listing" = true ]; then
     echo "$in"
     continue
   fi

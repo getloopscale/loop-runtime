@@ -16,6 +16,8 @@
 #          37,193,308 distinct states in about 40 minutes with four workers,
 #          so it runs by hand on a dedicated host, never in a workflow.
 #
+# FORMAL_LIST_CHECKS=true runs nothing and prints "sources <check> SourceObjects" for each
+# check of the profile (.github/scripts/formal_group_inputs.py keys the group on them).
 # FORMAL_WORKERS sets TLC's worker count (default: one per processor).
 # FORMAL_LOG_DIR keeps every TLC log (default: a temporary directory). TLC is
 # the jar in formal/tools, checked against its SHA-256 (see formal/tools/NOTICE).
@@ -47,8 +49,11 @@ trap 'rm -rf "$work"' EXIT
 jar="$here/../tools/tla2tools.jar"
 echo "${TLA_SHA256}  ${jar}" | sha256sum --check --quiet
 
-java -version 2>&1 | head -1
-echo "TLC ${TLA_VERSION}, $(nproc) processors"
+list_checks=${FORMAL_LIST_CHECKS:-false}
+if [ "$list_checks" != true ]; then
+  java -version 2>&1 | head -1
+  echo "TLC ${TLA_VERSION}, $(nproc) processors"
+fi
 
 failures=0
 
@@ -56,6 +61,10 @@ failures=0
 # "invariant:<Name>".
 check() {
   local config=$1 expected=$2 minutes=$3
+  if [ "$list_checks" = true ]; then
+    echo "sources $config SourceObjects"
+    return
+  fi
   local log="$logs/${config}.log" status=0 started=$SECONDS
   # A check that must pass checks its temporal properties once, on the complete state graph
   # (-lncheck final): the same check as TLC's default, which also stops every worker each time

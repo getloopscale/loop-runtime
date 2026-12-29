@@ -37,7 +37,8 @@
 # FORMAL_GROUP runs only the checks of one group of models (group_of below), so
 # CI runs the groups as parallel jobs. FORMAL_LIST_GROUPS=true runs nothing and
 # prints the group of every check the profile has, one per line, for CI to
-# compare with its jobs; FORMAL_LIST_CHECKS=true prints "<group> <check>" instead.
+# compare with its jobs; FORMAL_LIST_CHECKS=true prints "<group> <check> <module>" instead
+# (.github/scripts/formal_group_inputs.py keys each group on them).
 # A model without a group fails the run, and so does a group that selects no check.
 #
 # FORMAL_WORKERS sets TLC's worker count (default: one per processor); a shared
@@ -178,7 +179,7 @@ check() {
     return
   fi
   if [ "$list_checks" = true ]; then
-    echo "$in $config"
+    echo "$in $config $module"
     return
   elif [ "$listing" = true ]; then
     echo "$in"

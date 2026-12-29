@@ -9,6 +9,15 @@
 # group the scripts know left the proof that its job ran it to the end. The deep
 # profiles run by hand on a dedicated host (see each check.sh), never in a
 # workflow.
+#
+# A job whose inputs did not change can reuse a result (.github/scripts/formal_group_inputs.py):
+# its key covers the check script, each check's configuration and modules (EXTENDS and
+# INSTANCE, transitively), these jobs, the exact Java and the runner image. A job that passed
+# with fanotify watching what its checks opened, and read nothing outside its key, leaves an
+# artifact named by the key; a later job with the same key finds it through the API. Only a
+# pull request reuses, and only while the repository variable FORMAL_GROUP_REUSE is `on`;
+# otherwise every job runs and logs the result it would have reused, and ci.yml's reuse-audit
+# opens an issue where such a job failed.
 name: Formal models
 
 on:
@@ -23,6 +32,10 @@ jobs:
     runs-on: ubuntu-latest
     # Above the step's limit, so a stuck run still leaves time to upload its logs.
     timeout-minutes: ${{ matrix.job-minutes }}
+    permissions:
+      contents: read
+      # The artifacts and jobs of earlier runs, to find a result with the same inputs.
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -258,10 +271,28 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '21'
+          # The exact build: it enters the key of a reused result.
+          java-version: '21.0.13+2'
+      - name: Find a result with the same inputs
+        id: inputs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          JOB_GROUPS: ${{ matrix.group }} ${{ matrix.also }}
+          SCRIPT: ${{ matrix.script }}
+          INPUTS: ${{ runner.temp }}/formal-inputs/inputs.json
+          APPLY: ${{ github.event_name == 'pull_request' && vars.FORMAL_GROUP_REUSE == 'on' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$INPUTS")"
+          python3 .github/scripts/formal_group_inputs.py find --script "$SCRIPT" --groups "$JOB_GROUPS" \
+            --root . --out "$INPUTS" --apply "$APPLY" >>"$GITHUB_OUTPUT"
+      - name: Watch what the checks read
+        if: steps.inputs.outputs.reused == 'false'
+        run: python3 .github/scripts/ci_job_inputs.py start "$GITHUB_WORKSPACE" "$RUNNER_TEMP/formal-read/opened"
       # The group, then each group of matrix.also, with the same script. Every group runs even
       # when one before it failed, so the log names every failure of the job.
       - name: Check the models of the group
+        if: steps.inputs.outputs.reused == 'false'
         timeout-minutes: ${{ matrix.minutes }}
         env:
           FORMAL_LOG_DIR: ${{ runner.temp }}/formal-logs
@@ -282,7 +313,19 @@ jobs:
             echo "::error::groups that failed:${failed}"
             exit 1
           fi
-      # Written only after the script passed: the job "TLC (quick)" requires one
+      # Every file the checks opened must be in the key, or the key would reuse a result that
+      # depends on something it does not compare.
+      - name: Hold what the checks read to the key
+        id: verify
+        if: steps.inputs.outputs.reused == 'false'
+        env:
+          INPUTS: ${{ runner.temp }}/formal-inputs/inputs.json
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/ci_job_inputs.py stop "$RUNNER_TEMP/formal-read/opened"
+          python3 .github/scripts/formal_group_inputs.py verify --inputs "$INPUTS" \
+            --observed "$RUNNER_TEMP/formal-read/opened" --root . >>"$GITHUB_OUTPUT"
+      # Written only after the script passed, or for a result reused from an earlier run: the job "TLC (quick)" requires one
       # for each group the scripts know, whatever the matrix lists. It names the
       # commit of the checkout, the head of a pull request, never GITHUB_SHA,
       # which on a pull request is the merge GitHub synthesizes.
@@ -291,12 +334,15 @@ jobs:
           JOB_GROUPS: ${{ matrix.group }} ${{ matrix.also }}
           SCRIPT: ${{ matrix.script }}
           PASSED: ${{ runner.temp }}/formal-passed
+          REUSED: ${{ steps.inputs.outputs.reused }}
         run: |
           set -euo pipefail
           commit=$(git rev-parse HEAD)
+          suffix=""
+          [ "$REUSED" = false ] || suffix=" reused ${REUSED}"
           mkdir -p "$PASSED"
           for group in $JOB_GROUPS; do
-            printf '%s quick %s\n' "$SCRIPT" "$commit" >"$PASSED/$group"
+            printf '%s quick %s%s\n' "$SCRIPT" "$commit" "$suffix" >"$PASSED/$group"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -305,6 +351,27 @@ jobs:
           # As long as a run's failed jobs can be re-run.
           retention-days: 30
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4 (SHA-pin)
+        if: steps.verify.outputs.recordable == 'true'
+        with:
+          name: formal-inputs-${{ matrix.group }}-${{ steps.inputs.outputs.key }}
+          path: ${{ runner.temp }}/formal-inputs
+          retention-days: 30
+          if-no-files-found: error
+      # What this job would have reused, and how it ended: reuse-audit in ci.yml reads the
+      # names and opens an issue where a job failed with the inputs of a run that passed.
+      - name: Write the reuse answer of the job
+        if: always()
+        env:
+          ANSWER: ${{ runner.temp }}/formal-shadow/answer
+          GROUP: ${{ matrix.group }}
+        run: mkdir -p "$(dirname "$ANSWER")" && echo "$GROUP" >"$ANSWER"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4 (SHA-pin)
+        if: always()
+        with:
+          name: formal-shadow-${{ matrix.group }}-${{ steps.inputs.outputs.prior || 'none' }}-${{ job.status }}
+          path: ${{ runner.temp }}/formal-shadow
+          retention-days: 14
       - name: Keep the TLC logs of a failed run
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

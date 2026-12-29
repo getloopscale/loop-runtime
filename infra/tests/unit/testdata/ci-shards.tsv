@@ -187,6 +187,7 @@
 0	TestTheDatabaseEntrySendsEachClientToTheProxyWithItsAddress	0.03
 0	TestTheDrillPinOnTheNewestMinorPasses	0.02
 0	TestTheEnvironmentsSetTheSameVariablesAndTheSuiteGetsThem	2.17
+0	TestTheFormalKeyClosureMutantsAreCaught	15.00
 0	TestTheGateRefusesARunWithoutTheProofOfAnyDeliveryGroup	7.82
 0	TestTheInstalledTemplatesMatchTheChartWholly	2.25
 0	TestTheIssueIsOpenedWhenThePushFails	0.05
@@ -231,6 +232,7 @@
 1	TestAFailedRebuildRunsNoRestoreDrill	0.12
 1	TestAFailedRestoreDrillReportsFailureAndRaisesItsAlarm	0.08
 1	TestAFailedStagingRoundRedactsTheServiceLogsItKeeps	2.62
+1	TestAFormalResultIsRecordedOnlyWhenEveryFileItsChecksReadIsInTheKey	3.00
 1	TestAPassingRoundKeepsNoServiceLogs	2.30
 1	TestAPreprodBillingRunFailsWithItsJourneyOrWithoutWhatItNeeds	0.54
 1	TestAPreprodBillingRunRunsOnlyItsJourney	0.15
@@ -378,6 +380,8 @@
 1	TestFailureMatrixNamesRealTestsAndAnOwnerForEveryMissingProof	0.00
 1	TestFailureMatrixOwersAreReadFromGitHub	0.00
 1	TestFailureMatrixProofBacklog	0.00
+1	TestFormalJobsReuseOnlyOnAPullRequestWithTheSwitchOn	1.00
+1	TestFormalProofsMayNameTheRunTheyReused	2.00
 1	TestFormalTraceOrderAcceptsTheStepsInOrderWithOthersBetween	0.00
 1	TestFormalTraceOrderMatchesAStepWithoutArgumentsToAnyArguments	0.01
 1	TestFormalTraceOrderRefusesAMissingStep	0.00
@@ -521,6 +525,7 @@
 1	TestRetryKeepsTheCommandsStdout	0.01
 1	TestRetryRepeatsATransientFailure	0.13
 1	TestReusableJobsDoNotReadTheEvent	1.00
+1	TestReuseAuditOpensAnIssueWhereAFormalJobFailedWithAReusableKey	1.00
 1	TestRolloutCheckNamesTheStuckDeploymentAndItsPodReason	2.09
 1	TestRolloutCheckPassesADeploymentWhoseReplicasBecameReadyAfterItsProgressDeadline	0.03
 1	TestRolloutCheckRefusesToRunWithoutAContext	0.00
@@ -690,6 +695,7 @@
 1	TestTheHostInstallsAPinnedAndCheckedLego	0.00
 1	TestTheHostUpgradeNeverRestartsTheServicesStagingRunsOn	0.00
 1	TestTheHostUpgradesPackagesOutsideTheRebuildWindow	0.00
+1	TestTheKeyOfAFormalGroupCoversWhatItsChecksRead	5.00
 1	TestTheMCPServerReleaseDoesNotWaitForSecretsMadeLater	0.00
 1	TestTheMetricsTunnelStopsWithItsOldConfigurationBeforeWritingTheNewOne	0.03
 1	TestTheOperatorCellsAreRegisteredWithOperatorDelivery	0.09
@@ -774,6 +780,7 @@
 2	TestAFailedControllerInstallStopsTheKindCellByName	1.05
 2	TestAFailedRebuildRaisesTheRebuildAlarm	0.11
 2	TestAFormalJobChecksAndRecordsEachOfItsGroups	1.00
+2	TestAFormalJobReusesOnlyAPassingRunOfThisRepositoryWithItsKey	20.00
 2	TestAGoodRebuildPagesNobody	0.11
 2	TestAPinnedGrafanaAdminLoginOutlivesTheSeed	7.88
 2	TestAPreprodRunStoppedHalfwayKeepsWhatItHad	0.66
