@@ -618,7 +618,7 @@
 1	TestStagingShortensTheCanaryPauses	0.00
 1	TestStagingSyncsTheApiAgainOnceTheLokiALBIsKnown	0.00
 1	TestStagingUnitsKeepTheSbinDirectoriesInTheirPath	0.00
-1	TestStagingValidateAdmitsTheGroupsByTheHostPressure	1.00
+1	TestStagingValidateRunsTwoGroupsAtATimeByTheHostPressure	1.00
 1	TestStagingValidateBindsTheFixtureToTheSampleJourneysIdentity	0.00
 1	TestStagingValidateChecksThatCriticalAlertsHaveASignal	0.00
 1	TestStagingValidateFailsAJourneyFilterThatSelectsNothing	0.00
