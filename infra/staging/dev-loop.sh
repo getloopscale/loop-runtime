@@ -14,7 +14,8 @@
 # Components:
 #   api            release loop-runtime-api (loop-runtime-system, core), image.tag
 #   cell-operator  release admission-policies (cosign-system, cell-1): the release operator, the
-#                  barrier and the delivery agent, which run one build (#1247, #1466)
+#                  barrier and the delivery agent in loop-runtime-system, which run one build
+#                  (#1247, #1466)
 #   tenant-operator release loop-runtime-tenant-operator (loop-runtime-system, core), image.tag
 #
 # Locks. deploy.sh, the official validate and the rebuild hold
@@ -64,6 +65,9 @@ left_dir="${DEV_LOOP_LEFT_DIR:-/var/lib/loop-runtime-staging/dev-images-left}"
 
 declare -A release=([api]=loop-runtime-api [cell-operator]=admission-policies [tenant-operator]=loop-runtime-tenant-operator)
 declare -A namespace=([api]=loop-runtime-system [cell-operator]=cosign-system [tenant-operator]=loop-runtime-system)
+# The namespace of the release's Deployments, which is not always the release's: the cell
+# operator's three run in loop-runtime-system from the admission-policies release.
+declare -A workload_ns=([api]=loop-runtime-system [cell-operator]=loop-runtime-system [tenant-operator]=loop-runtime-system)
 declare -A context=([api]=core [cell-operator]=cell-1 [tenant-operator]=core)
 declare -A image=([api]=loopruntime-api [cell-operator]=loopruntime-cell-operator [tenant-operator]=loopruntime-tenant-operator)
 declare -A lock_fd=([api]=7 [cell-operator]=8 [tenant-operator]=6)
@@ -213,8 +217,8 @@ done
 for c in "${components[@]}"; do
   while read -r d images; do
     [[ "$images" == *":${tag}"* || $dry == true ]] || continue
-    change kubectl --context "${context[$c]}" -n "${namespace[$c]}" rollout status "deploy/$d" --timeout=240s
-  done < <(kubectl --context "${context[$c]}" -n "${namespace[$c]}" get deploy -o jsonpath='{range .items[*]}{.metadata.name} {.spec.template.spec.containers[*].image}{"\n"}{end}' |
+    change kubectl --context "${context[$c]}" -n "${workload_ns[$c]}" rollout status "deploy/$d" --timeout=240s
+  done < <(kubectl --context "${context[$c]}" -n "${workload_ns[$c]}" get deploy -o jsonpath='{range .items[*]}{.metadata.name} {.spec.template.spec.containers[*].image}{"\n"}{end}' |
     grep " .*/${image[$c]}:")
 done
 mark "rolled out"
