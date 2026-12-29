@@ -1,6 +1,19 @@
 -- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
+-- replaces function delivery_reason_code_fits from delivery_refusal_reason_codes
+-- replaces function delivery_operations_guard from delivery_pending_operations
+-- replaces function delivery_revisions_operation_guard from delivery_pending_operations
+-- replaces function delivery_terminal_event_type from delivery_operations
+-- replaces function delivery_operations_name_a_release from delivery_operation_release
+-- replaces trigger delivery_operations_name_a_release on delivery_operations from delivery_operation_release
+-- replaces function delivery_record_operation_end from delivery_operation_release
+-- replaces function delivery_start_pending_operation from delivery_pending_operations
+-- replaces function delivery_finish_operation from delivery_pending_operations
+-- replaces function delivery_cancel from delivery_pending_operations
+-- replaces function delivery_begin_operation from delivery_operations
+-- replaces function delivery_request_operation from delivery_pending_operations
+
 -- Configuration changes as delivery operations, and the render of an operation when it
 -- starts (§3.1 of the operator plan, B24, #1628; formal/delivery/PendingConfiguration.tla).
 --

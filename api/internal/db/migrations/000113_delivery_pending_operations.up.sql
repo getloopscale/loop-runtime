@@ -1,6 +1,13 @@
 -- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
+-- replaces function delivery_reason_code_fits from delivery_operations
+-- replaces function delivery_operations_guard from delivery_operations
+-- replaces function delivery_record_revision from delivery_restore_fence
+-- replaces function delivery_finish_operation from delivery_operations
+-- replaces function delivery_settle_operation from delivery_operations
+-- replaces function delivery_cancel from delivery_decision
+
 -- Operations that wait for their turn (§3.1 of the operator plan, phase 6 of #1062).
 --
 -- An environment runs one operation at a time. A deploy, rollback or promote asked for

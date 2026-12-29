@@ -1,6 +1,8 @@
 -- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
+-- replaces function delivery_record_operation_end from delivery_pending_operations
+
 -- The release of a delivery deploy follows its operation (#1649).
 --
 -- A deploy through the outbox records its release READY. Nothing else moves it: the GitOps

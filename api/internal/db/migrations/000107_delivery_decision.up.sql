@@ -1,6 +1,10 @@
 -- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
+-- replaces function delivery_observe_cell from delivery_cell_observation
+-- replaces function delivery_report_status from delivery_cell_observation
+-- replaces function delivery_report_unobservable from delivery_cell_observation
+
 -- The decision that ends a delivery operation (#1094 part (d), plan sections 4.4, 4.5 and
 -- 4.7; formal/delivery/ActivationDecision.tla).
 --

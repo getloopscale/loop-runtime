@@ -1,3 +1,5 @@
+-- replaces function audit_sensitive_mutation from initial_schema
+
 -- ============================================================================
 -- 000004_preview_environments
 --

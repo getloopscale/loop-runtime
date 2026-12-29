@@ -1,3 +1,6 @@
+-- replaces function delivery_acknowledge_command from delivery_status_version
+-- replaces function delivery_report_status from delivery_status_version
+
 -- The cells' observation and the progress deadline of an environment's operation (#1094,
 -- plan section 4.5; formal/delivery/CellDeadlines.tla).
 --

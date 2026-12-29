@@ -1,6 +1,8 @@
 -- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
+-- replaces function delivery_reason_code_fits from delivery_pending_operations
+
 -- Two failure codes of events.FailureReason for a deploy the delivery outbox refused:
 -- ENVIRONMENT_RECOVERING (the environment recovers from a database restore) and
 -- DELIVERY_OPERATION_CONFLICT (the operation already asked for another release). The build

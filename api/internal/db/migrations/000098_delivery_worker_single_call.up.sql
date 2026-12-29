@@ -1,6 +1,15 @@
 -- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
+-- replaces function delivery_claim_commands from delivery_outbox
+-- replaces function delivery_defer_command from delivery_outbox
+-- replaces function delivery_fail_command from delivery_outbox
+-- replaces function delivery_acknowledge_command from delivery_acknowledgements
+-- replaces function delivery_report_status from delivery_acknowledgements
+-- replaces function delivery_register_environment from delivery_outbox
+-- replaces function delivery_record_revision from delivery_outbox
+-- replaces function delivery_settle_operation from delivery_outbox
+
 -- One delivery call per transaction for the worker role, and a revision lock that an
 -- acknowledgement never waits for (#1094, #1194).
 --
