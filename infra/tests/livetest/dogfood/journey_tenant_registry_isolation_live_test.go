@@ -16,6 +16,10 @@
 //     path tagged with B, and tagging B's repository are each refused with AccessDenied;
 //   - spec 3: A's session deleting B's repository is refused with AccessDenied, and B's
 //     repository is still there;
+//
+// The role grants no ecr:DescribeRepositories, and the API never calls it: the journey names B's
+// repository by the ARN its create returned and reads it back with ListTagsForResource, which
+// the role allows on a repository carrying the session's own tenant tag.
 //   - spec 4: A's authorization token pushing to B's repository is refused by the registry
 //     with 403 DENIED, and so is the ECR layer upload call with A's session; B's repository
 //     holds no image;
@@ -67,6 +71,7 @@ var _ = Describe("Tenant registry isolation", Label("live", "dogfood", "tenant-r
 		projectB  string
 		repoA     string
 		repoB     string
+		arnB      string
 		ecrA      *ecr.Client
 		ecrB      *ecr.Client
 		createdA  bool
@@ -132,9 +137,12 @@ var _ = Describe("Tenant registry isolation", Label("live", "dogfood", "tenant-r
 		_, err := ecrA.CreateRepository(ctx, CreateTenantRepositoryInput(repoA, tenantA, projectA, access.KMSKeyARN))
 		Expect(err).ToNot(HaveOccurred(), "spec 1: A creates %s", repoA)
 		createdA = true
-		_, err = ecrB.CreateRepository(ctx, CreateTenantRepositoryInput(repoB, tenantB, projectB, access.KMSKeyARN))
+		createdRepoB, err := ecrB.CreateRepository(ctx, CreateTenantRepositoryInput(repoB, tenantB, projectB, access.KMSKeyARN))
 		Expect(err).ToNot(HaveOccurred(), "spec 1: B creates %s", repoB)
 		createdB = true
+		Expect(createdRepoB.Repository).ToNot(BeNil(), "spec 1: the create of %s returned no repository", repoB)
+		arnB = aws.ToString(createdRepoB.Repository.RepositoryArn)
+		Expect(arnB).To(HaveSuffix(":repository/"+repoB), "spec 1: the ARN of %s", repoB)
 
 		authA, err := RegistryAuthorization(ctx, ecrA)
 		Expect(err).ToNot(HaveOccurred(), "spec 1: A's registry authorization")
@@ -159,11 +167,8 @@ var _ = Describe("Tenant registry isolation", Label("live", "dogfood", "tenant-r
 		_, err = ecrA.CreateRepository(ctx, CreateTenantRepositoryInput(ownPathTaggedB, tenantB, projectA, access.KMSKeyARN))
 		Expect(IsAccessDenied(err)).To(BeTrue(), "spec 2: A creating %s tagged with B: err = %v, want AccessDenied", ownPathTaggedB, err)
 
-		described, err := ecrB.DescribeRepositories(ctx, &ecr.DescribeRepositoriesInput{RepositoryNames: []string{repoB}})
-		Expect(err).ToNot(HaveOccurred(), "spec 2: B describes %s", repoB)
-		Expect(described.Repositories).To(HaveLen(1))
 		_, err = ecrA.TagResource(ctx, &ecr.TagResourceInput{
-			ResourceArn: described.Repositories[0].RepositoryArn,
+			ResourceArn: aws.String(arnB),
 			Tags:        []ecrtypes.Tag{{Key: aws.String(TenantTagKey), Value: aws.String(tenantA)}},
 		})
 		Expect(IsAccessDenied(err)).To(BeTrue(), "spec 2: A tagging %s: err = %v, want AccessDenied", repoB, err)
@@ -173,9 +178,9 @@ var _ = Describe("Tenant registry isolation", Label("live", "dogfood", "tenant-r
 		Expect(createdB).To(BeTrue(), "spec 3 needs B's repository of spec 1")
 		_, err := ecrA.DeleteRepository(ctx, &ecr.DeleteRepositoryInput{RepositoryName: aws.String(repoB), Force: true})
 		Expect(IsAccessDenied(err)).To(BeTrue(), "spec 3: A deleting %s: err = %v, want AccessDenied", repoB, err)
-		described, err := ecrB.DescribeRepositories(ctx, &ecr.DescribeRepositoriesInput{RepositoryNames: []string{repoB}})
+		owner, err := ecrB.ListTagsForResource(ctx, &ecr.ListTagsForResourceInput{ResourceArn: aws.String(arnB)})
 		Expect(err).ToNot(HaveOccurred(), "spec 3: %s is gone after A's refused delete", repoB)
-		Expect(described.Repositories).To(HaveLen(1))
+		Expect(owner.Tags).To(ContainElement(ecrtypes.Tag{Key: aws.String(TenantTagKey), Value: aws.String(tenantB)}), "spec 3: the owner tags of %s", repoB)
 	})
 
 	It("spec 4: A's build credential cannot push to a repository of B", func() {
