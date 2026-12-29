@@ -115,6 +115,21 @@ func helmfileRunResult(t *testing.T, extraEnv []string, args ...string) (stdout,
 	return string(out), errBuf.String(), err
 }
 
+// helmfileBuildEmbedded runs `helmfile <args> build --embed-values`, the build
+// infra/staging/sync-changed.sh reads, and hands back its failure. A build reads values and
+// pulls no chart, so it needs no `--skip-deps`.
+func helmfileBuildEmbedded(t *testing.T, extraEnv []string, args ...string) (stderr string, err error) {
+	t.Helper()
+	full := append(append([]string{}, args...), "--state-values-set", "ociChartCopies="+ociChartCopies, "build", "--embed-values")
+	cmd := exec.Command("helmfile", full...)
+	cmd.Dir = helmfileRoot(t)
+	cmd.Env = append(os.Environ(), extraEnv...)
+	var errBuf bytes.Buffer
+	cmd.Stderr = &errBuf
+	_, err = cmd.Output()
+	return errBuf.String(), err
+}
+
 // helmfileTemplate renders one release of a LOCAL chart. localChart is the
 // chart's directory relative to the repository root: its dependencies are resolved first
 // through chartrender, because `--skip-deps` also skips `helm dependency build`

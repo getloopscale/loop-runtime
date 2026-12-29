@@ -412,6 +412,7 @@
 2	TestEveryHelmfileLimitsTheReleaseHistory	0.00
 2	TestEveryReleaseNeedsTheReleaseThatCreatesTheNamespaceItWritesTo	0.00
 2	TestEveryReleaseNeedsTheServicesItCalls	0.00
+2	TestEveryStagingHelmfileBuildsWithItsValuesEmbedded	3.70
 2	TestEveryStreamOfTheCloudHostSkipsTheBufferingMiddleware	0.04
 2	TestEveryTraefikReleaseSurvivesASlowHost	1.78
 2	TestGatewayAPICRDsAreTheOfficialRelease	0.00

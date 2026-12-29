@@ -1752,7 +1752,8 @@ releases:
     continueOnError: true
     namespace: loop-runtime-data-plane
     chart: ../helm/data-plane-service
-    installed: {{ has $svc ($.Values | get "dataPlane.services" list) }}
+{{- $installed := has $svc ($.Values | get "dataPlane.services" list) }}
+    installed: {{ $installed }}
     wait: false
 {{- if and (has $svc $onPlatformPostgres) $.Values.profile.awsSecretsManager }}
     # Its Secrets are ExternalSecret objects: the CRDs and the store must exist first,
@@ -1760,8 +1761,15 @@ releases:
     needs:
       - external-secrets/aws-secrets-manager
 {{- end }}
+    # A release the environment leaves out has no values file there. `helmfile build
+    # --embed-values` reads the values of every release, installed or not, and failed on it,
+    # so infra/staging/sync-changed.sh synced every release of this file on every deploy.
     values:
+{{- if $installed }}
       - values/{{ $.Environment.Name }}/{{ $svc }}.yaml.gotmpl
+{{- else }}
+      - {}
+{{- end }}
 {{- if $.Values | get "aws.imagePullSecret" "" }}
       # Staging only: some of these images are private on GHCR. The aws-secrets-manager
       # release writes ghcr-pull into this namespace; the releases only name it.
