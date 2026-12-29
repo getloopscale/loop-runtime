@@ -446,35 +446,35 @@ func (a *Applier) liveRoot(ctx context.Context, namespace string, rec roots.Reco
 // deferredOnSharedRoots drops, from a candidate's objects, every one under a root it shares
 // with the confirmed revision where the candidate has an object the confirmed revision does
 // not have: the restore could not remove that object (#1710). Confirm applies them all.
-func (a *Applier) deferredOnSharedRoots(ctx context.Context, release *loopruntimev1.EnvironmentRelease, names map[string]string, objects []celldelivery.SnapshotObject) ([]celldelivery.SnapshotObject, error) {
+func (a *Applier) deferredOnSharedRoots(ctx context.Context, release *loopruntimev1.EnvironmentRelease, names map[string]string, objects []celldelivery.SnapshotObject) ([]celldelivery.SnapshotObject, []celldelivery.SnapshotObject, error) {
 	env := Environment(release)
 	rec, err := a.Roots.Get(ctx, env)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if rec.Confirmed == 0 || rec.Confirmed == release.Spec.Revision {
-		return objects, nil
+		return objects, nil, nil
 	}
 	shared := sharedRoots(rec)
 	if len(shared) == 0 {
-		return objects, nil
+		return objects, nil, nil
 	}
 	raw, err := a.snapshotCopy(ctx, release.Namespace, env, rec.Confirmed)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	snap, err := parseStoredSnapshot(raw)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	confirmedNames := rec.Snapshots[rec.Confirmed]
 	placement, _, err := a.placement(ctx, env, release.Namespace, snap, confirmedNames)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	confirmed, err := celldelivery.Rewrite(snap, placement)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	held := map[string]bool{}
 	for _, o := range confirmed {
@@ -497,7 +497,20 @@ func (a *Applier) deferredOnSharedRoots(ctx context.Context, release *loopruntim
 			out = append(out, o)
 		}
 	}
-	return out, nil
+	// What runs on a deferred root is the confirmed revision's objects there, under the
+	// candidate's own name of that root: the health of the candidate's component reads them.
+	candidateRoot := map[string]string{}
+	for name, root := range names {
+		candidateRoot[root] = name
+	}
+	var running []celldelivery.SnapshotObject
+	for _, o := range confirmed {
+		if root := confirmedNames[o.Root]; deferred[root] {
+			o.Root = candidateRoot[root]
+			running = append(running, o)
+		}
+	}
+	return out, running, nil
 }
 
 // objectID names an object of a root by the root, its group, kind and name.

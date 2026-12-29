@@ -265,7 +265,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused"},
 		Cause:    "nothing written"},
 	{Name: "a candidate creates an object only it has under a shared root", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\tif objects, err = a.deferredOnSharedRoots(ctx, release, names, objects); err != nil {", To: "\tif false {"}},
+		{File: "effects.go", From: "\tobjects, running, err := a.deferredOnSharedRoots(ctx, release, names, objects)\n\tif err != nil {", To: "\t_, running, err := a.deferredOnSharedRoots(ctx, release, names, objects)\n\trunning = nil\n\tif err != nil {"}},
 		CaughtBy: []string{"TestACandidateDefersASharedRootWhereItHasAnObjectOfItsOwn"},
 		Cause:    "before its confirmation"},
 	{Name: "the copy is not kept at preparation", Edits: []mutationtest.Edit{
@@ -766,8 +766,17 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "\t\tcase apierrors.IsInvalid(err):\n", To: "\t\tcase apierrors.IsInvalid(err) && false:\n"}},
 		CaughtBy: []string{"TestAnObjectTheAPIServerRefusesStallsTheRevision"},
 		Cause:    "PodDisruptionBudget.policy \"web-config\" is invalid"},
+	{Name: "a restore reads its copy as canonical JSON", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tcanonical, err := cellapi.DecodeStoredSnapshot(raw)\n", To: "\tcanonical, err := raw, error(nil)\n"}},
+		CaughtBy: []string{"TestAnAbandonedCandidateIsRestoredFromAGzipCopy"}, Cause: "abandon revision 2 over a gzip copy"},
+	{Name: "the dry run of a shared root declares the autoscaler's replicas", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\t\tif err := a.leaveReplicas(ctx, obj, o.Root, scaled); err != nil {\n\t\t\treturn passEnd{}, err\n\t\t}\n", To: ""}},
+		CaughtBy: []string{"TestADeferredWriteOnAnAutoscaledRootLeavesTheReplicasToTheAutoscaler"}, Cause: "want it confirmed"},
+	{Name: "a deferred root is read from no object", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tfor _, o := range running {\n", To: "\tfor _, o := range running[:0] {\n"}},
+		CaughtBy: []string{"TestACandidateWithADeferredRootIsReadFromTheObjectsThatRun"}, Cause: "want it read from the confirmed revision's Deployment"},
 	{Name: "a candidate's objects keep their base names", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\t\treturn a.stall(ctx, release, ReasonSnapshotInvalid, err)\n\t}\n\tif objects, err = a.deferredOnSharedRoots(", To: "\t\treturn a.stall(ctx, release, ReasonSnapshotInvalid, err)\n\t}\n\tobjects = snap.Objects\n\tif objects, err = a.deferredOnSharedRoots("}},
+		{File: "effects.go", From: "\t\treturn a.stall(ctx, release, ReasonSnapshotInvalid, err)\n\t}\n\tobjects, running, err := a.deferredOnSharedRoots(", To: "\t\treturn a.stall(ctx, release, ReasonSnapshotInvalid, err)\n\t}\n\tobjects = snap.Objects\n\tobjects, running, err := a.deferredOnSharedRoots("}},
 		CaughtBy: []string{"TestAChangedWorkloadIsPreparedBesideTheConfirmedOne"}, Cause: "revision 2 stalled"},
 	{Name: "the routes of a candidate lead to its own instance", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "if served, ok := confirmed[r.Name]; ok && rec.Confirmed != 0 {", To: "if served, ok := confirmed[r.Name]; ok && false {"}},

@@ -596,3 +596,30 @@ func keys(m map[int64][]byte) []int64 {
 }
 
 func ptrTo[T any](v T) *T { return &v }
+
+// A release holds its snapshot in the encoding it travelled in, and a slot keeps those very
+// bytes: the restore of a candidate abandoned over a gzip snapshot reads the confirmed copy
+// in gzip too.
+func TestAnAbandonedCandidateIsRestoredFromAGzipCopy(t *testing.T) {
+	gzipped := func(raw []byte) []byte {
+		t.Helper()
+		out, err := cellapi.EncodeSnapshotGzip(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	f := effectsFor(t, faults{snapshot: func(ns string) []byte { return gzipped(scaledSnapshot(t, ns, 2, false)) }})
+	f.confirmFirst(t)
+	f.deliver(t, 2, gzipped(scaledSnapshot(t, f.release.Namespace, 5, false)))
+	f.pass(t, "the pass of revision 2")
+	if got := f.replicas(t); got != 5 {
+		t.Fatalf("revision 2 runs %d replicas on the shared root, want 5", got)
+	}
+	if err := f.applier.Abandon(context.Background(), read(t, f.key()), 2); err != nil {
+		t.Fatalf("abandon revision 2 over a gzip copy: %v", err)
+	}
+	if got := f.replicas(t); got != 2 {
+		t.Fatalf("after revision 2 is abandoned the confirmed workload runs %d replicas, want revision 1's 2", got)
+	}
+}

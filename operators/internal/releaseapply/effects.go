@@ -247,7 +247,8 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if err != nil {
 		return a.stall(ctx, release, ReasonSnapshotInvalid, err)
 	}
-	if objects, err = a.deferredOnSharedRoots(ctx, release, names, objects); err != nil {
+	objects, running, err := a.deferredOnSharedRoots(ctx, release, names, objects)
+	if err != nil {
 		return reconcile.Result{}, err
 	}
 	// The Deployment each ScaledObject scales, by the instance names the cell applies them
@@ -261,6 +262,15 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		return a.stall(ctx, release, end.stall, end.cause)
 	case end.requeue > 0:
 		return reconcile.Result{RequeueAfter: end.requeue}, nil
+	}
+	// A deferred root runs the confirmed revision's objects, which the candidate's component
+	// is read from, written by nobody here.
+	for _, o := range running {
+		obj, err := a.prepared(release, o, owners)
+		if err != nil {
+			return a.stall(ctx, release, ReasonObjectInvalid, err)
+		}
+		applied[o.Root] = append(applied[o.Root], obj)
 	}
 	// Every object of the revision is applied: its health decides whether it is Ready.
 	long, err := componentsOf(release, snap, owners, applied, objects, placement, rec)
@@ -286,6 +296,23 @@ func (a *Applier) leaveReplicas(ctx context.Context, obj *unstructured.Unstructu
 	}
 	celldelivery.LeaveReplicasToTheAutoscaler(obj, root, scaled, live)
 	return nil
+}
+
+// prepared is a snapshot object as the cell writes it: in the release's namespace, with its
+// identity, and hanging from the owner of its root.
+func (a *Applier) prepared(release *loopruntimev1.EnvironmentRelease, o celldelivery.SnapshotObject, owners map[string]*loopruntimev1.OwnershipRoot) (*unstructured.Unstructured, error) {
+	doc, err := json.Marshal(o.Manifest)
+	if err != nil {
+		return nil, err
+	}
+	obj, err := celldelivery.Prepare(doc, celldelivery.Target{Namespace: release.Namespace, Identity: release.Spec.Identity})
+	if err != nil {
+		return nil, err
+	}
+	if err := celldelivery.OwnedBy(obj, owners[o.Root]); err != nil {
+		return nil, err
+	}
+	return obj, nil
 }
 
 // passEnd is how a write of objects ended short of writing them all: on a stall, with its

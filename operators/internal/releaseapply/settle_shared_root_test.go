@@ -9,13 +9,16 @@ import (
 	"strings"
 	"testing"
 
+	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
+	"github.com/getloopscale/loop-runtime/operators/internal/health"
 	"github.com/getloopscale/loop-runtime/operators/internal/releaseapply"
 )
 
@@ -148,5 +151,89 @@ func TestTheCertificationSeesADeferredObjectAnotherOwnerHolds(t *testing.T) {
 	}
 	if f.pdb(t) {
 		t.Fatal("the dry run wrote the deferred PodDisruptionBudget")
+	}
+}
+
+// A candidate that defers the root it shares with the confirmed revision writes nothing
+// there until it is confirmed, so that root runs the confirmed revision's objects. Its health
+// is read from those objects: a revision that cannot be certified would never be activated,
+// and its deferred objects never written.
+func TestACandidateWithADeferredRootIsReadFromTheObjectsThatRun(t *testing.T) {
+	f := sharedFixture(t, 2, faults{})
+	f.confirmFirst(t)
+	f.deliver(t, 2, scaledSnapshot(t, f.release.Namespace, 3, true))
+	f.pass(t, "the pass of revision 2")
+	if f.pdb(t) {
+		t.Fatal("the candidate wrote the PodDisruptionBudget it defers on the shared root")
+	}
+	st := read(t, f.key()).Status
+	if len(st.Components) == 0 {
+		t.Fatal("the pass of revision 2 recorded no component")
+	}
+	for _, c := range st.Components {
+		if c.Revision != 2 {
+			t.Fatalf("component %s is recorded for revision %d, want 2", c.Name, c.Revision)
+		}
+		if c.Reason == string(health.ReasonWorkloadNotFound) {
+			t.Fatalf("component %s of the candidate is %s (%s), want it read from the confirmed revision's Deployment that runs on the shared root", c.Name, c.Reason, c.Message)
+		}
+	}
+}
+
+// autoscaledShared is scaledSnapshot at a floor of one with a ScaledObject that scales its
+// Deployment, and, when pdb, the PodDisruptionBudget a candidate defers on the shared root.
+func autoscaledShared(t *testing.T, namespace string, pdb bool) []byte {
+	t.Helper()
+	snap, err := celldelivery.ParseSnapshot(scaledSnapshot(t, namespace, 1, pdb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap.Objects = append(snap.Objects, celldelivery.SnapshotObject{Root: "web-workload", Manifest: map[string]any{
+		"apiVersion": "keda.sh/v1alpha1", "kind": "ScaledObject", "metadata": map[string]any{"name": "web-scaledobject", "namespace": namespace},
+		"spec": map[string]any{"scaleTargetRef": map[string]any{"name": "web"}, "minReplicaCount": int64(1), "maxReplicaCount": int64(4),
+			"triggers": []any{map[string]any{"type": "cpu", "metricType": "Utilization", "metadata": map[string]any{"value": "70"}}}},
+	}})
+	b, err := celldelivery.EncodeSnapshot(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := celldelivery.ParseSnapshot(b); err != nil {
+		t.Fatalf("the fixture's snapshot: %v", err)
+	}
+	return b
+}
+
+// The write of a candidate's deferred objects on an autoscaled shared root, and its dry run,
+// leave the Deployment's replicas to its autoscaler: a dry run that declared them would meet
+// the HPA's field and refuse a confirmation the API already activated.
+func TestADeferredWriteOnAnAutoscaledRootLeavesTheReplicasToTheAutoscaler(t *testing.T) {
+	f := effectsFor(t, faults{snapshot: func(ns string) []byte { return autoscaledShared(t, ns, false) }})
+	ctx := context.Background()
+	f.confirmFirst(t)
+	dep := f.deployment(t)
+	// The HPA controller's write of /scale, under the manager the API server records for it.
+	scale := &autoscalingv1.Scale{}
+	if err := admin.SubResource("scale").Get(ctx, dep, scale); err != nil {
+		t.Fatal(err)
+	}
+	scale.Spec.Replicas = 3
+	if err := admin.SubResource("scale").Update(ctx, dep, client.WithSubResourceBody(scale), client.FieldOwner("kube-controller-manager")); err != nil {
+		t.Fatal(err)
+	}
+	f.deliver(t, 2, autoscaledShared(t, f.release.Namespace, true))
+	f.pass(t, "the pass of revision 2")
+	if f.pdb(t) {
+		t.Fatal("the candidate wrote the PodDisruptionBudget it defers on the shared root")
+	}
+	f.recordOutcome(t, loopruntimev1.CandidateSucceeded)
+	_, done, err := f.applier.Settle(ctx, read(t, f.key()))
+	if err != nil || !done {
+		t.Fatalf("settle of the activated candidate on the autoscaled root: done %v, %v; want it confirmed", done, err)
+	}
+	if rec := f.record(t); rec.Confirmed != 2 || rec.Candidate != 0 {
+		t.Fatalf("record confirms %d with candidate %d, want 2 and none", rec.Confirmed, rec.Candidate)
+	}
+	if got := f.replicas(t); got != 3 || !f.pdb(t) {
+		t.Fatalf("after its confirmation revision 2 runs %d replicas with a PodDisruptionBudget %v, want the autoscaler's 3 and one", got, f.pdb(t))
 	}
 }
