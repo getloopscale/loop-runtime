@@ -171,10 +171,24 @@ func TestTheRootsOfAGivenUpCandidateAreRetiredWhileItsRevisionHasEnded(t *testin
 	if rec := f.record(t); rec.Candidate != 0 || rec.Confirmed != 1 {
 		t.Fatalf("record candidate %d confirmed %d, want revision 2 given up", rec.Candidate, rec.Confirmed)
 	}
-	f.applyRead(t)
+	// The reconciler queues the release again only on what its result asks for: a status
+	// write raises no event (ReleaseChanged). Each pass while revision 2's roots remain
+	// asks for the next one, or nothing would retire them.
+	key := types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
+	pass := func(what string) {
+		t.Helper()
+		res, err := f.applier.Apply(context.Background(), f.admitted(t, key))
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if st := f.rootRecord(t, "web-workload-r2").State; st == roots.StateRetained && res.RequeueAfter <= 0 {
+			t.Fatalf("%s leaves revision 2's workload root %s and asks for no next pass (%+v)", what, st, res)
+		}
+	}
+	pass("the pass that stalls the ended revision 2")
 	stalledWith(t, f, releaseapply.ReasonRevisionEnded)
 	for i := 0; i < 4 && f.rootRecord(t, "web-workload-r2").State == roots.StateRetained; i++ {
-		f.applyRead(t)
+		pass("a pass of the ended revision 2")
 	}
 	if st := f.rootRecord(t, "web-workload-r2").State; st == roots.StateRetained {
 		t.Fatalf("the workload root of the given up revision 2 is still %s while the spec names it", st)
