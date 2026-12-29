@@ -398,3 +398,189 @@ func TestProdHostAPIHasNoRouteOrScrapeOfItsOwn(t *testing.T) {
 		t.Errorf("metrics.serviceMonitor.enabled = %v, want false: prod-host has no Prometheus Operator", got)
 	}
 }
+
+// Where prod-host's clients find the authority of platform-postgres's server certificate:
+// the ConfigMap trust-manager writes into their namespaces.
+const (
+	prodHostPostgresCAConfigMap = "platform-postgres-ca"
+	prodHostPostgresCAPath      = "/etc/postgres-ca/ca.crt"
+	prodHostPostgresHost        = "platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local"
+)
+
+// The namespaces of platform-postgres's clients outside its own: the API and the console, and
+// Kratos and Hydra.
+var prodHostPostgresClientNamespaces = []string{"loop-runtime-auth", "loop-runtime-system"}
+
+var postgresURL = regexp.MustCompile(`postgres(?:ql)?://[^\s"]+`)
+
+// Every client of platform-postgres checks the server's certificate and name: a DSN with any
+// other sslmode, or without the authority's file, is refused.
+func TestProdHostPostgresDSNsVerifyTheServer(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "infra", "prod-host", "secrets.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dsns := postgresURL.FindAllString(string(raw), -1)
+	if len(dsns) == 0 {
+		t.Fatal("secrets.json holds no PostgreSQL DSN, so this test judged nothing")
+	}
+	for _, dsn := range dsns {
+		if problem := unverifiedDSN(dsn); problem != "" {
+			t.Errorf("%s: %s", strings.SplitN(dsn, "@", 2)[len(strings.SplitN(dsn, "@", 2))-1], problem)
+		}
+	}
+}
+
+func TestUnverifiedDSNRefusesEveryOtherMode(t *testing.T) {
+	ok := "postgresql://u:p@" + prodHostPostgresHost + ":5432/db?sslmode=verify-full&sslrootcert=" + prodHostPostgresCAPath
+	if got := unverifiedDSN(ok); got != "" {
+		t.Errorf("unverifiedDSN(verify-full) = %q, want none", got)
+	}
+	for _, dsn := range []string{
+		"postgresql://u:p@" + prodHostPostgresHost + ":5432/db?sslmode=require&sslrootcert=" + prodHostPostgresCAPath,
+		"postgresql://u:p@" + prodHostPostgresHost + ":5432/db?sslmode=verify-ca&sslrootcert=" + prodHostPostgresCAPath,
+		"postgresql://u:p@" + prodHostPostgresHost + ":5432/db?sslrootcert=" + prodHostPostgresCAPath,
+		"postgresql://u:p@" + prodHostPostgresHost + ":5432/db?sslmode=verify-full",
+		"postgresql://u:p@" + prodHostPostgresHost + ":5432/db?sslmode=verify-full&sslmode=disable&sslrootcert=" + prodHostPostgresCAPath,
+	} {
+		if unverifiedDSN(dsn) == "" {
+			t.Errorf("unverifiedDSN accepted %s", dsn)
+		}
+	}
+}
+
+// unverifiedDSN says why a DSN does not verify platform-postgres's server, or "" when it does.
+func unverifiedDSN(dsn string) string {
+	_, query, _ := strings.Cut(dsn, "?")
+	var modes, roots []string
+	for _, pair := range strings.Split(query, "&") {
+		key, value, _ := strings.Cut(pair, "=")
+		switch key {
+		case "sslmode":
+			modes = append(modes, value)
+		case "sslrootcert":
+			roots = append(roots, value)
+		}
+	}
+	if !slices.Equal(modes, []string{"verify-full"}) {
+		return "sslmode " + strings.Join(modes, ",") + ", want verify-full alone"
+	}
+	if !slices.Equal(roots, []string{prodHostPostgresCAPath}) {
+		return "sslrootcert " + strings.Join(roots, ",") + ", want " + prodHostPostgresCAPath
+	}
+	if !strings.Contains(dsn, "@"+prodHostPostgresHost+":") {
+		return "not the host the server's certificate names, " + prodHostPostgresHost
+	}
+	return ""
+}
+
+// Each pod that connects to platform-postgres from outside its namespace mounts the
+// authority where its DSN looks for it, in every container: the migrations run in init
+// containers and Jobs.
+func TestProdHostPostgresClientsMountTheServerAuthority(t *testing.T) {
+	for _, release := range []string{"loop-runtime-api", "loop-console", "database-bootstrap", "ory-kratos", "ory-hydra"} {
+		t.Run(release, func(t *testing.T) {
+			out := helmfileRun(t, environmentOutputs(prodHost), "-f", "infra/helmfile/core.helmfile.yaml.gotmpl", "-e", prodHost,
+				"--selector", "name="+release, "template", "--skip-tests")
+			pods := 0
+			for _, kind := range []string{"Deployment", "StatefulSet", "Job"} {
+				for _, workload := range renderedObjectsOfKind(t, out, kind) {
+					name, _ := dig(workload, "metadata", "name").(string)
+					if strings.Contains(name, "maester") {
+						continue // Hydra's client controller: no database
+					}
+					pods++
+					spec := dig(workload, "spec", "template", "spec")
+					volume := ""
+					volumes, _ := dig(spec, "volumes").([]any)
+					for _, v := range volumes {
+						if dig(v, "configMap", "name") == prodHostPostgresCAConfigMap {
+							volume, _ = dig(v, "name").(string)
+						}
+					}
+					if volume == "" {
+						t.Errorf("%s %s mounts no ConfigMap %s", kind, name, prodHostPostgresCAConfigMap)
+						continue
+					}
+					for _, field := range []string{"initContainers", "containers"} {
+						containers, _ := dig(spec, field).([]any)
+						for _, c := range containers {
+							mounted := false
+							mounts, _ := dig(c, "volumeMounts").([]any)
+							for _, m := range mounts {
+								if dig(m, "name") == volume && dig(m, "mountPath") == filepath.Dir(prodHostPostgresCAPath) {
+									mounted = true
+								}
+							}
+							if !mounted {
+								t.Errorf("%s %s: container %v does not mount the authority at %s", kind, name, dig(c, "name"), filepath.Dir(prodHostPostgresCAPath))
+							}
+						}
+					}
+				}
+			}
+			if pods == 0 {
+				t.Errorf("%s renders no workload in prod-host", release)
+			}
+		})
+	}
+}
+
+// cert-manager issues platform-postgres's server certificate from an authority of its own,
+// and trust-manager copies that authority's certificate, and nothing else, into the
+// clients' namespaces. trust-manager reads Secrets only in cert-manager's namespace and
+// writes only there: it never reads the database's.
+func TestProdHostDistributesThePostgresServerAuthority(t *testing.T) {
+	outputs := environmentOutputs(prodHost)
+	postgres := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", prodHost, "platform-postgres", "infra/helm/platform-postgres", outputs...)
+	cluster := renderedObject(t, postgres, "Cluster", "platform-postgres")
+	for _, field := range []string{"serverTLSSecret", "serverCASecret"} {
+		if got := dig(cluster, "spec", "certificates", field); got != "platform-postgres-server-tls" {
+			t.Errorf("Cluster spec.certificates.%s = %v, want platform-postgres-server-tls", field, got)
+		}
+	}
+	server := renderedObject(t, postgres, "Certificate", "platform-postgres-server")
+	if server == nil {
+		t.Fatal("platform-postgres renders no server Certificate")
+	}
+	if dig(server, "spec", "issuerRef", "kind") != "ClusterIssuer" || dig(server, "spec", "issuerRef", "name") != "platform-postgres-ca" {
+		t.Errorf("the server Certificate is issued by %v, want the ClusterIssuer platform-postgres-ca", dig(server, "spec", "issuerRef"))
+	}
+	if names := anyStrings(dig(server, "spec", "dnsNames")); !slices.Contains(names, prodHostPostgresHost) {
+		t.Errorf("the server Certificate names %v, not %s, the host every DSN connects to", names, prodHostPostgresHost)
+	}
+
+	trust := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", prodHost, "platform-postgres-trust", "infra/helm/platform-postgres-trust", outputs...)
+	bundle := renderedObject(t, trust, "Bundle", prodHostPostgresCAConfigMap)
+	if bundle == nil {
+		t.Fatal("platform-postgres-trust renders no Bundle")
+	}
+	if got := dig(bundle, "spec", "target", "configMap", "key"); got != filepath.Base(prodHostPostgresCAPath) {
+		t.Errorf("the Bundle writes key %v, want %s", got, filepath.Base(prodHostPostgresCAPath))
+	}
+	expressions, _ := dig(bundle, "spec", "target", "namespaceSelector", "matchExpressions").([]any)
+	if len(expressions) != 1 || dig(expressions[0], "key") != "kubernetes.io/metadata.name" || dig(expressions[0], "operator") != "In" ||
+		!slices.Equal(sorted(anyStrings(dig(expressions[0], "values"))), prodHostPostgresClientNamespaces) {
+		t.Errorf("the Bundle targets %v, want the namespaces %v by name", expressions, prodHostPostgresClientNamespaces)
+	}
+	sources, _ := dig(bundle, "spec", "sources").([]any)
+	if len(sources) != 1 || dig(sources[0], "secret", "name") == nil || dig(sources[0], "secret", "key") != "ca.crt" {
+		t.Errorf("the Bundle copies %v, want the authority's ca.crt alone", sources)
+	}
+
+	manager := helmfileValues(t, "core.helmfile.yaml.gotmpl", prodHost, "trust-manager", outputs...)
+	if got := dig(manager, "app", "trust", "namespace"); got != "cert-manager" {
+		t.Errorf("trust-manager reads Secrets in %v, want cert-manager", got)
+	}
+	if got := sorted(anyStrings(dig(manager, "app", "targetNamespaces"))); !slices.Equal(got, prodHostPostgresClientNamespaces) {
+		t.Errorf("trust-manager may write in %v, want only %v", got, prodHostPostgresClientNamespaces)
+	}
+	if got := dig(manager, "secretTargets", "enabled"); got == true {
+		t.Error("trust-manager may write Secrets, and it only writes the authority's ConfigMap")
+	}
+
+	trace := helmfileValues(t, "core.helmfile.yaml.gotmpl", prodHost, "looptrace", outputs...)
+	if got := dig(trace, "postgres", "external", "caSecret"); got != "platform-postgres-server-tls" {
+		t.Errorf("looptrace verifies the server with %v, want platform-postgres-server-tls", got)
+	}
+}

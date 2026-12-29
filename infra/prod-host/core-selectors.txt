@@ -4,6 +4,8 @@
 # (TestProdHostSelectsEveryReleaseItNeeds).
 traefik-crds
 cert-manager
+trust-manager
+platform-postgres-trust
 traefik
 loop-runtime-crds
 admission-policies-mgmt

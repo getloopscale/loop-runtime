@@ -48,4 +48,6 @@ postgres:
   external:
     host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local
     port: 5432
-    caSecret: platform-postgres-ca
+    # The server's certificate is cert-manager's (platformPostgres.verifiedClientNamespaces):
+    # its Secret carries the authority.
+    caSecret: platform-postgres-server-tls

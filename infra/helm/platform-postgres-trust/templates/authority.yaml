@@ -1,0 +1,67 @@
+{{- /* SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary */ -}}
+{{- if not .Values.namespaces }}
+{{- fail "platform-postgres-trust: namespaces is empty: name the client namespaces that verify the server" }}
+{{- end }}
+{{- $root := printf "%s-root" .Values.name }}
+# A self-signed issuer exists only to sign the authority below.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $root }}
+  labels:
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  selfSigned: {}
+---
+# The authority of platform-postgres's server certificate. Its key stays in this namespace,
+# cert-manager's, which is also the only one trust-manager reads Secrets in.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ .Values.name }}
+  labels:
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  isCA: true
+  commonName: {{ .Values.name }}
+  secretName: {{ .Values.name }}
+  duration: {{ .Values.duration }}
+  renewBefore: {{ .Values.renewBefore }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    kind: Issuer
+    name: {{ $root }}
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: {{ .Values.name }}
+  labels:
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  ca:
+    secretName: {{ .Values.name }}
+---
+# The authority's certificate alone, copied into each client namespace as a ConfigMap of
+# the same name. trust-manager keeps it in step when the authority is renewed.
+apiVersion: trust.cert-manager.io/v1alpha1
+kind: Bundle
+metadata:
+  name: {{ .Values.name }}
+  labels:
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  sources:
+    - secret:
+        name: {{ .Values.name }}
+        key: ca.crt
+  target:
+    configMap:
+      key: ca.crt
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: {{ .Values.namespaces | toJson }}

@@ -617,3 +617,7 @@
 0	TestPlatformPostgres_ReachesTheBucketWithASessionFromASecret	1.00
 2	TestPlatformPostgres_ARoleAndASessionSecretTogetherAreRefused	1.00
 0	TestProdHostAPIHasNoRouteOrScrapeOfItsOwn	1.00
+1	TestProdHostPostgresDSNsVerifyTheServer	1.00
+1	TestUnverifiedDSNRefusesEveryOtherMode	1.00
+1	TestProdHostPostgresClientsMountTheServerAuthority	1.00
+1	TestProdHostDistributesThePostgresServerAuthority	1.00

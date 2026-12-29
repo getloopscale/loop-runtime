@@ -9,6 +9,13 @@
   ],
   "additionalProperties": false,
   "properties": {
+    "postgresCA": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "configMap": { "type": "string" }
+      }
+    },
     "existingSecret": {
       "type": "string",
       "description": "Name of a pre-existing K8s Secret supplying the cloud-API secret env (Stripe, session, service-auth, themory). When set, the chart references it via envFrom and skips the inline admin Secret. The operator populates it however they choose (ESO, CSI, sops, kubectl) — see SECRETS.md (install-config-contract Slice 1, ADR D1 existingSecret floor)."

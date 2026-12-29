@@ -148,6 +148,13 @@ repositories:
        loop-runtime-api runs with LOOP_RUNTIME_DELIVERY_PLANE=none. An environment that does
        not say has one. */}}
 {{- $deliveryPlane := .Values | get "profile.deliveryPlane" true }}
+{{- /* The namespaces whose clients of platform-postgres verify its server
+       (platformPostgres.verifiedClientNamespaces, prod-host): cert-manager issues the server's
+       certificate from an authority trust-manager copies into them, and their pods mount it
+       at /etc/postgres-ca. */}}
+{{- $postgresVerified := .Values | get "platformPostgres.verifiedClientNamespaces" list }}
+{{- $postgresCA := "platform-postgres-ca" }}
+{{- $postgresCAVolumes := dict "extraVolumes" (list (dict "name" "postgres-ca" "configMap" (dict "name" $postgresCA))) "extraVolumeMounts" (list (dict "name" "postgres-ca" "mountPath" "/etc/postgres-ca" "readOnly" true)) }}
 {{- $giteaURL := printf "http://gitea-http.%s.svc.cluster.local:3000" $giteaNamespace }}
 {{- /* The OTLP gRPC address of the otel-collector release, where the control plane sends its traces. */ -}}
 {{- $otelCollector := "otel-collector-opentelemetry-collector.monitoring.svc.cluster.local:4317" }}
@@ -316,6 +323,38 @@ releases:
   # and never upgrades them, and the Middleware CRD of Traefik v3.8.0 adds the buffering fields
   # the app routes' body cap needs (#678). takeOwnership adopts the CRDs the traefik chart
   # installed on clusters older than this release.
+{{- if $postgresVerified }}
+  # Copies the authority of platform-postgres's server certificate into the namespaces of
+  # the clients that verify it. It reads Secrets in cert-manager's namespace alone and
+  # writes ConfigMaps only in those namespaces.
+  - name: trust-manager
+    namespace: cert-manager
+    chart: jetstack/trust-manager
+    version: v0.26.0{{ dig "chartDigests" "trust-manager" "v0.26.0" "" $.Values }}
+    needs:
+      - cert-manager/cert-manager
+    values:
+      - app:
+          trust:
+            namespace: cert-manager
+          targetNamespaces: {{ $postgresVerified | toJson }}
+        secretTargets:
+          enabled: false
+        # Only our authority is distributed: no public CA package, and no image for it.
+        defaultPackage:
+          enabled: false
+
+  - name: platform-postgres-trust
+    namespace: cert-manager
+    chart: ../helm/platform-postgres-trust
+    needs:
+      - cert-manager/cert-manager
+      - cert-manager/trust-manager
+    values:
+      - name: {{ $postgresCA }}
+        namespaces: {{ $postgresVerified | toJson }}
+
+{{- end }}
   - name: traefik-crds
     namespace: kube-system
     chart: ../helm/traefik-crds
@@ -887,6 +926,11 @@ releases:
 {{- end }}
       # Layered values per env (T2.2). Drill env DSN override → managed PG.
       - values/{{ .Environment.Name }}/ory-kratos.yaml.gotmpl
+{{- if has "loop-runtime-auth" $postgresVerified }}
+      # The authority its DSN verifies platform-postgres with, in the server, the courier and
+      # the migration containers.
+      - deployment: {{ $postgresCAVolumes | toJson }}
+{{- end }}
 
   - name: ory-hydra
     labels:
@@ -903,6 +947,9 @@ releases:
 {{- end }}
       # Layered values per env (T2.2). Drill env DSN override → managed PG.
       - values/{{ .Environment.Name }}/ory-hydra.yaml.gotmpl
+{{- if has "loop-runtime-auth" $postgresVerified }}
+      - deployment: {{ $postgresCAVolumes | toJson }}
+{{- end }}
 
   # Wave 2: LoopRuntime platform
   - name: loop-runtime-api
@@ -1011,6 +1058,10 @@ releases:
       # Layered values per env (T2.2): image channel, pull secret, per-environment
       # config. MUST be LAST in the values list to win merge precedence.
       - values/{{ .Environment.Name }}/loop-runtime-api.yaml.gotmpl
+{{- if has "loop-runtime-system" $postgresVerified }}
+      - postgresCA:
+          configMap: {{ $postgresCA }}
+{{- end }}
     set:
       # Finding 2026-05-12 — wire env-file `replicas.api` to chart
       # `replicaCount`. Before this, the env-file value was orphan config:
@@ -1161,6 +1212,10 @@ releases:
       # Plan 2026-06-04-dev-public-docr-fix-forward T2.1 — env-specific
       # overlay (image channel, pull secret, per-environment URLs).
       - values/{{ .Environment.Name }}/loop-console.yaml.gotmpl
+{{- if has "loop-runtime-system" $postgresVerified }}
+      - postgresCA:
+          configMap: {{ $postgresCA }}
+{{- end }}
       # T3.1 of plan 2026-05-29-dashboard-public-integration-canonicalization.
       # When the environment provides publicAuthUrl (the browser-facing Kratos
       # host), the cloud API redirects the browser back to Kratos through it
@@ -1394,7 +1449,14 @@ releases:
     needs:
       - cnpg-system/cloudnative-pg
       - cnpg-system/plugin-barman-cloud
+{{- if $postgresVerified }}
+      - cert-manager/platform-postgres-trust
+{{- end }}
     values:
+{{- if $postgresVerified }}
+      - serverCertificate:
+          clusterIssuer: {{ $postgresCA }}
+{{- end }}
       - image: {{ .Values | get "platformPostgres.image" "" | quote }}
         instances: {{ .Values | get "platformPostgres.instances" 1 }}
         storage:
@@ -1807,6 +1869,10 @@ releases:
 {{- end }}
     values:
       - rolesSql: {{ readFile "../scripts/production/provision-db-roles.sql" | toJson }}
+{{- if has "loop-runtime-system" $postgresVerified }}
+        postgresCA:
+          configMap: {{ $postgresCA }}
+{{- end }}
         images:
           migrate: "{{ .Values.platformImages.registry }}loopruntime-api:{{ index .Values.platformImages.tags "loopruntime-api" }}"
 {{- with .Values | get "databaseBootstrap.databases" nil }}

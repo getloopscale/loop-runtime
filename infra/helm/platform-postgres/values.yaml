@@ -176,3 +176,10 @@ roleSecrets:
 #    extensions: [vector]
 #    roles:
 #      - { name: loopmem_app, passwordSecret: loopmem-app-postgres-role }
+
+# The ClusterIssuer of the server's certificate. Empty: the operator issues it from an
+# authority of its own, which only this namespace can read (platform-postgres-ca). Set where
+# clients in other namespaces verify the server (platform-postgres-trust distributes the
+# issuer's authority to them).
+serverCertificate:
+  clusterIssuer: ""

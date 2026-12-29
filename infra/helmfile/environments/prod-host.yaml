@@ -85,6 +85,12 @@ platformPostgres:
       passwordSecret: looptrace-postgres-role
       roles:
         - { name: looptrace_worker, passwordSecret: looptrace-worker-postgres-role, inRoles: [looptrace] }
+  # The clients outside loop-runtime-data-plane verify the server (sslmode=verify-full):
+  # cert-manager issues its certificate from the authority platform-postgres-trust keeps,
+  # and trust-manager copies that authority into these namespaces.
+  verifiedClientNamespaces:
+    - loop-runtime-auth
+    - loop-runtime-system
   # The clients outside loop-runtime-data-plane, by release: every pod of one (Kratos's
   # courier and migrations too) carries app.kubernetes.io/instance with its name.
   directClients:

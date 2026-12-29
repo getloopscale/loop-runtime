@@ -1,0 +1,10 @@
+# The ClusterIssuer platform-postgres's serverCertificate.clusterIssuer names, and the
+# ConfigMap (key ca.crt) the Bundle writes in each client namespace.
+name: platform-postgres-ca
+# The namespaces of the clients outside platform-postgres's own. trust-manager writes there
+# and nowhere else (its app.targetNamespaces).
+namespaces: []
+# How long the authority lives, and when cert-manager renews it. A renewal changes the
+# authority: trust-manager copies the new certificate, and the server's is issued again.
+duration: 87600h
+renewBefore: 720h

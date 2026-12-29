@@ -600,3 +600,9 @@ cellGateway:
   lease: ""
   maxBatch: ""
   maxConnectionAge: ""
+
+# The ConfigMap (key ca.crt) with the authority of the PostgreSQL server's certificate,
+# mounted at /etc/postgres-ca for a DSN with sslmode=verify-full and
+# sslrootcert=/etc/postgres-ca/ca.crt. Empty: nothing is mounted.
+postgresCA:
+  configMap: ""

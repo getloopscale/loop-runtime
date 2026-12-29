@@ -9,6 +9,13 @@
   ],
   "additionalProperties": false,
   "properties": {
+    "postgresCA": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "configMap": { "type": "string" }
+      }
+    },
     "global": {
       "type": "object",
       "properties": {

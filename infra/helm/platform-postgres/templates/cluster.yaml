@@ -29,6 +29,14 @@ spec:
   # A change of CPU or memory resizes the running pod, and restarts it only when the
   # node cannot fit the new size. Needs Kubernetes 1.33.
   resourcesUpdateStrategy: inPlace
+  {{- if .Values.serverCertificate.clusterIssuer }}
+  # The server presents the certificate cert-manager issues below, from an authority the
+  # clients in other namespaces trust (serverCertificate.clusterIssuer); the operator still
+  # issues the client and replication certificates.
+  certificates:
+    serverTLSSecret: {{ .Release.Name }}-server-tls
+    serverCASecret: {{ .Release.Name }}-server-tls
+  {{- end }}
   {{- if gt (int .Values.instances) 1 }}
   # Promote a standby before the primary restarts, so an update costs a switchover and
   # not the primary's downtime.
@@ -442,4 +450,40 @@ spec:
   method: plugin
   pluginConfiguration:
     name: barman-cloud.cloudnative-pg.io
+{{- end }}
+{{- with .Values.serverCertificate.clusterIssuer }}
+---
+# The server's certificate, for every name a client reaches the instances by. Its Secret
+# carries the authority (ca.crt) too, which the data-plane services verify with.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $.Release.Name }}-server
+  labels:
+    app.kubernetes.io/name: {{ $.Release.Name }}
+    app.kubernetes.io/part-of: loop-runtime-data-plane
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+spec:
+  secretName: {{ $.Release.Name }}-server-tls
+  # The operator reloads the server's certificate when the Secret changes.
+  secretTemplate:
+    labels:
+      cnpg.io/reload: ""
+  usages:
+    - server auth
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  dnsNames:
+    {{- range $service := list "rw" "r" "ro" }}
+    - {{ printf "%s-%s" $.Release.Name $service }}
+    - {{ printf "%s-%s.%s" $.Release.Name $service $.Release.Namespace }}
+    - {{ printf "%s-%s.%s.svc" $.Release.Name $service $.Release.Namespace }}
+    - {{ printf "%s-%s.%s.svc.cluster.local" $.Release.Name $service $.Release.Namespace }}
+    {{- end }}
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: {{ . }}
 {{- end }}

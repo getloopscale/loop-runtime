@@ -302,3 +302,9 @@ billing:
   # (an install passing them through existingSecret). Set, it is mounted with the same
   # optionality as loop-runtime-stripe-webhook — required exactly when billing.required is.
   apiKeysSecret: ""
+
+# The ConfigMap (key ca.crt) with the authority of the PostgreSQL server's certificate,
+# mounted at /etc/postgres-ca for a DSN with sslmode=verify-full and
+# sslrootcert=/etc/postgres-ca/ca.crt. Empty: nothing is mounted.
+postgresCA:
+  configMap: ""

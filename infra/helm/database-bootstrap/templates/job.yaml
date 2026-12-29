@@ -48,6 +48,11 @@ spec:
         - name: sql
           configMap:
             name: {{ .Release.Name }}-sql
+        {{- with .Values.postgresCA.configMap }}
+        - name: postgres-ca
+          configMap:
+            name: {{ . }}
+        {{- end }}
       initContainers:
         # Databases first, then the roles: migrations 000062 and 000068 grant to
         # loop_runtime_api and loop_runtime_worker only if those roles already exist.
@@ -91,6 +96,11 @@ spec:
             - name: sql
               mountPath: /sql
               readOnly: true
+            {{- with .Values.postgresCA.configMap }}
+            - name: postgres-ca
+              mountPath: /etc/postgres-ca
+              readOnly: true
+            {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
       containers:
@@ -109,5 +119,11 @@ spec:
           command: ["/bin/sh", "-c"]
           args:
             - exec migrate -path /migrations -database "${OWNER_URI}&x-migrations-table=schema_migrations" up
+          {{- with .Values.postgresCA.configMap }}
+          volumeMounts:
+            - name: postgres-ca
+              mountPath: /etc/postgres-ca
+              readOnly: true
+          {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}

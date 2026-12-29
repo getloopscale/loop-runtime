@@ -122,8 +122,18 @@ spec:
             - name: engine-identity
               mountPath: {{ .Values.engineIdentityToken.mountPath }}
               readOnly: true
+            {{- with .Values.postgresCA.configMap }}
+            - name: postgres-ca
+              mountPath: /etc/postgres-ca
+              readOnly: true
+            {{- end }}
       volumes:
         {{- include "loop-runtime-common.tmpVolume" . | nindent 8 }}
+        {{- with .Values.postgresCA.configMap }}
+        - name: postgres-ca
+          configMap:
+            name: {{ . }}
+        {{- end }}
         - name: engine-identity
           projected:
             sources:

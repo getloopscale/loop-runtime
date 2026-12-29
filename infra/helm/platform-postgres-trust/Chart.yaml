@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+apiVersion: v2
+name: platform-postgres-trust
+description: |
+  The authority of platform-postgres's server certificate: a cert-manager CA and its
+  ClusterIssuer in cert-manager's namespace, and a trust-manager Bundle that copies the
+  authority's certificate into the namespaces of the clients that verify the server.
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
