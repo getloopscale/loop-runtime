@@ -101,7 +101,8 @@ func sharedFixture(t *testing.T, replicas int64, fault faults) *effectsFixture {
 // pass runs one pass of the effects on a fresh read of the release.
 func (f *effectsFixture) pass(t *testing.T, what string) {
 	t.Helper()
-	if _, err := f.applier.Apply(context.Background(), read(t, f.key())); err != nil {
+	// Under the intent the reconciler records before the effects, which certify against it.
+	if _, err := f.applier.Apply(context.Background(), intended(t, f.key())); err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}
 }
