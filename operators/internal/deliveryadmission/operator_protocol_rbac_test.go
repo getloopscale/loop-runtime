@@ -210,6 +210,22 @@ func TestOperatorCreatesAndDeletesOnlyNamespacesMarkedForCleanup(t *testing.T) {
 	c.awaitRefusal(t, "the cleanup namespaces policy", func() error {
 		return c.operator.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cleanup-probe"}}, client.DryRunAll)
 	}, cleanupNamespacesPolicy, "only namespaces marked for cleanup")
+	// The two other cleanup policies this test asserts have bindings of their own, which the
+	// API server loads on its own time: each is awaited like the first, or the writes it
+	// refuses are admitted while its binding loads (#1895).
+	probe := marked("cleanup-policies-probe", nil)
+	expectAllowed(t, "the operator creates a namespace marked for cleanup to probe its policies", c.operator.Create(ctx, probe))
+	c.awaitRefusal(t, "the cleanup namespaces take no objects policy", func() error {
+		return c.admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: probe.Name, Name: "probe"}}, client.DryRunAll)
+	}, cleanupTakesNoObjectsPolicy, "created again for cleanup only")
+	c.awaitRefusal(t, "the cleanup namespaces stay closed policy", func() error {
+		unmarked := &corev1.Namespace{}
+		if err := c.admin.Get(ctx, client.ObjectKeyFromObject(probe), unmarked); err != nil {
+			return err
+		}
+		delete(unmarked.Labels, barrier.CleanupLabel)
+		return c.admin.Update(ctx, unmarked, client.DryRunAll)
+	}, cleanupStaysClosedPolicy, "set only when the cell operator creates")
 	expectRefusedBy(t, "the operator creates a delivery namespace", c.operator.Create(ctx, marked("cleanup-delivery", map[string]string{deliveryLabel: "true"})),
 		cleanupNamespacesPolicy, deliveryNamespacesPolicy)
 	expectPolicy(t, "the operator creates a namespace of an environment", c.operator.Create(ctx, marked("cleanup-environment", map[string]string{barrier.EnvironmentLabel: "shop-production"})),
