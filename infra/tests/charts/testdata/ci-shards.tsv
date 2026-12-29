@@ -622,3 +622,4 @@
 1	TestProdHostPostgresClientsMountTheServerAuthority	1.00
 1	TestProdHostDistributesThePostgresServerAuthority	1.00
 1	TestProdHostAuthServersMountTheServerAuthority	1.00
+1	TestProdHostBootstrapCreatesNoDatabase	1.00

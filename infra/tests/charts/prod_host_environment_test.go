@@ -642,3 +642,59 @@ func TestProdHostDistributesThePostgresServerAuthority(t *testing.T) {
 		t.Errorf("looptrace verifies the server with %v, want platform-postgres-server-tls", got)
 	}
 }
+
+// On prod-host the CNPG operator creates every database, from the Database objects of
+// platform-postgres, and the owner loop_runtime has no CREATEDB: database-bootstrap must try
+// to create none, not the chart's default list.
+func TestProdHostBootstrapCreatesNoDatabase(t *testing.T) {
+	out := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", prodHost, "database-bootstrap", "infra/helm/database-bootstrap", environmentOutputs(prodHost)...)
+	jobs := renderedObjectsOfKind(t, out, "Job")
+	if len(jobs) == 0 {
+		t.Fatal("database-bootstrap renders no Job in prod-host")
+	}
+	found := false
+	for _, job := range jobs {
+		containers, _ := dig(job, "spec", "template", "spec", "initContainers").([]any)
+		for _, c := range containers {
+			env, _ := dig(c, "env").([]any)
+			for _, e := range env {
+				if dig(e, "name") != "DATABASES" {
+					continue
+				}
+				found = true
+				if got := dig(e, "value"); got != "" {
+					t.Errorf("container %v creates the databases %q, and the CNPG Cluster creates them all on prod-host", dig(c, "name"), got)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Error("no init container of database-bootstrap reads DATABASES, so this test judged nothing")
+	}
+
+	// Every database a DSN of secrets.json names is created by the CNPG operator, from a
+	// Database object of platform-postgres.
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "infra", "prod-host", "secrets.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	postgres := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", prodHost, "platform-postgres", "infra/helm/platform-postgres", environmentOutputs(prodHost)...)
+	created := map[string]bool{}
+	for _, database := range renderedObjectsOfKind(t, postgres, "Database") {
+		if dig(database, "spec", "ensure") == "present" && dig(database, "spec", "cluster", "name") == "platform-postgres" {
+			name, _ := dig(database, "spec", "name").(string)
+			created[name] = true
+		}
+	}
+	dsns := postgresURL.FindAllString(string(raw), -1)
+	if len(dsns) == 0 {
+		t.Fatal("secrets.json holds no PostgreSQL DSN, so this test judged nothing")
+	}
+	for _, dsn := range dsns {
+		path, _, _ := strings.Cut(dsn[strings.LastIndex(dsn, "@")+1:], "?")
+		_, name, _ := strings.Cut(path, "/")
+		if !created[name] {
+			t.Errorf("a DSN of secrets.json connects to the database %q, and platform-postgres creates no Database object for it", name)
+		}
+	}
+}

@@ -1875,8 +1875,10 @@ releases:
 {{- end }}
         images:
           migrate: "{{ .Values.platformImages.registry }}loopruntime-api:{{ index .Values.platformImages.tags "loopruntime-api" }}"
-{{- with .Values | get "databaseBootstrap.databases" nil }}
-        databases: {{ . | toJson }}
+{{- /* hasKey, not with: an empty list is an override too (prod-host, whose CNPG Cluster
+       creates every database), and with would drop it for the chart's default. */}}
+{{- if hasKey (.Values | get "databaseBootstrap" dict) "databases" }}
+        databases: {{ .Values.databaseBootstrap.databases | toJson }}
 {{- end }}
 {{- end }}
 {{- if .Values.profile.awsLoadBalancerController }}
