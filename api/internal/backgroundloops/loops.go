@@ -119,12 +119,11 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 		{"build-reaper", newBuildReaper(cfg, d, reconcile, logger).Start},
 		{"release-reaper", newReleaseReaper(cfg, d, logger).Start},
 		{"release-convergence", newConvergenceLoop(cfg, d, logger).Start},
-		{"idempotency-cleaner", policy.NewIdempotencyCleaner(&store.PostgresIdempotencyStore{DB: d.WorkerPool}, logger, time.Hour).Start},
-		{"event-pruner", sse.NewEventPruner(d.EventStore, logger, 24*time.Hour, time.Hour).Start},
+		idempotencyCleaner(d, logger),
+		eventPruner(d, logger),
 		{"cell-metrics", placement.NewCellMetricsCollector(d.CellStore, logger, 60*time.Second).Start},
 		{"build-gc", builds.NewBuildGC(&store.PostgresBuildGCStore{DB: d.WorkerPool}, logger, time.Hour, 30*24*time.Hour, 10).Start},
-		// ADR-0047 audit_log retention (1 year); prunes nightly at 02:00.
-		{"audit-log-pruner", audit.NewAuditLogPruner(&store.PostgresAuditLogPruneStore{Pool: d.WorkerPool.Pool}, audit.AuditLogPrunerOpts{Logger: logger}).Start},
+		auditLogPruner(d, logger),
 		{"domain-provisioner", provisioner.Start},
 		{"domain-health-checker", newDomainHealthChecker(cfg, d, logger).Start},
 	}
@@ -187,6 +186,26 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 			environments.NewReadinessPoller(d.ReadinessSource, d.EnvTargetStore, cfg.DataPlanePollerInterval, logger).Start})
 	}
 	return loops
+}
+
+// BuildHousekeeping returns the loops an install without a delivery plane runs
+// (LOOP_RUNTIME_DELIVERY_PLANE=none, #1912): none needs a cell, and each keeps a table every
+// install writes bounded. Build runs the same three.
+func BuildHousekeeping(d Deps, logger *slog.Logger) []Loop {
+	return []Loop{idempotencyCleaner(d, logger), eventPruner(d, logger), auditLogPruner(d, logger)}
+}
+
+func idempotencyCleaner(d Deps, logger *slog.Logger) Loop {
+	return Loop{"idempotency-cleaner", policy.NewIdempotencyCleaner(&store.PostgresIdempotencyStore{DB: d.WorkerPool}, logger, time.Hour).Start}
+}
+
+func eventPruner(d Deps, logger *slog.Logger) Loop {
+	return Loop{"event-pruner", sse.NewEventPruner(d.EventStore, logger, 24*time.Hour, time.Hour).Start}
+}
+
+// auditLogPruner keeps the ADR-0047 audit_log retention (1 year); it prunes nightly at 02:00.
+func auditLogPruner(d Deps, logger *slog.Logger) Loop {
+	return Loop{"audit-log-pruner", audit.NewAuditLogPruner(&store.PostgresAuditLogPruneStore{Pool: d.WorkerPool.Pool}, audit.AuditLogPrunerOpts{Logger: logger}).Start}
 }
 
 func newReconcileLoop(cfg config.Config, d Deps, logger *slog.Logger) *builds.BuildReconcileLoop {

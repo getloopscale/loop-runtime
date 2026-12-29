@@ -18,6 +18,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/billing/standing"
 	"github.com/getloopscale/loop-runtime/api/internal/bootstrap"
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
+	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/environments/environmentshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/logs/logshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/placement/placementhttp"
@@ -188,9 +189,13 @@ type Config struct {
 	IntegrationsGitHubHandler *integrationshttp.IntegrationsGitHubHandler
 	PreviewHandler            *previewhttp.PreviewHandler // Sprint 5 / T2.3 — preview environments
 	IsProduction              bool
-	AuditWriter               mwaudit.AuditWriter
-	AuditHandler              *audithttp.AuditHandler
-	TenantDeletionStore       tenantshttp.TenantDeletionStore
+	// DeliveryPlane is LOOP_RUNTIME_DELIVERY_PLANE. Without one (none, #1912) every route that
+	// needs a cell answers 409 NO_DELIVERY_PLANE (no_delivery_plane.go), and the health routes
+	// report the mode. The zero value is an install with cells.
+	DeliveryPlane       config.DeliveryPlane
+	AuditWriter         mwaudit.AuditWriter
+	AuditHandler        *audithttp.AuditHandler
+	TenantDeletionStore tenantshttp.TenantDeletionStore
 	// BillingHandler — T1.6 of deep-review-remediation-plan (closes
 	// find_billing_route_not_wired HIGH). Wires GET /api/v1/billing and
 	// POST /api/v1/billing/portal. Nil-safe: when nil, the routes are

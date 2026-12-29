@@ -54,6 +54,10 @@ import (
 // the deep health, and the readiness probe stays out of it (#1016, #1402).
 func setupHealthServices(cfg config.Config, workflows *WorkflowDeps) []healthhttp.ServiceHealthChecker {
 	var healthServices []healthhttp.ServiceHealthChecker
+	if !cfg.HasDeliveryPlane() {
+		// No Argo CD and no Gitea run where there is no delivery plane (#1912).
+		return nil
+	}
 	if workflows != nil {
 		if token, ok := workflows.ArgoCDToken.(healthhttp.ServiceHealthChecker); ok {
 			healthServices = append(healthServices, token)
@@ -157,6 +161,7 @@ func baseServerConfig(w serverWiring) server.Config {
 		ShutdownCtx:        w.shutdownCtx,
 		ShutdownCancel:     w.shutdownCancel,
 		IsProduction:       cfg.IsProduction(),
+		DeliveryPlane:      cfg.DeliveryPlane,
 		CORSAllowedOrigin:  cfg.CORSAllowedOrigin,
 		Secrets:            server.SecretsConfig{K8sSync: w.k8sDeps.SecretK8sSync},
 		Guards: server.RouteGuards{
@@ -482,12 +487,17 @@ func wirePlacement(sc *server.Config, w serverWiring) {
 	if w.crossTenant == nil {
 		return
 	}
+	sc.BootstrapStore = &store.PostgresBootstrapStore{DB: w.crossTenant}
+	if !w.cfg.HasDeliveryPlane() {
+		// No cell to place on: tenants are recorded unplaced, under the same lock (#1912).
+		sc.CellPlacement = placement.NewUnplacedEngine(placement.NewAdvisoryLockSerializer(w.crossTenant.Pool))
+		return
+	}
 	capacity := w.capacity
 	if capacity == nil {
 		capacity = newCellCapacity(w.shutdownCtx, w.cfg, w.crossTenant, w.logger)
 	}
 	sc.CellPlacement = capacity.WithRouter(w.cellRouter)
-	sc.BootstrapStore = &store.PostgresBootstrapStore{DB: w.crossTenant}
 	if checker, ok := w.cellRouter.(healthhttp.CellDiscoveryChecker); ok {
 		sc.CellDiscovery = checker
 	}

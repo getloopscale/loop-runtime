@@ -176,8 +176,17 @@ var protectedRouteFamilies = []protectedRouteFamily{
 // the GitHub webhook): they authenticate with X-Service-Auth only, and the
 // user-auth middleware here would demand identity headers operator calls do
 // not carry (Achado #25, CHG-2026-04-29-DOGFOOD iter 13).
+//
+// An install without a delivery plane mounts every route of deliveryRouteFamilies on a
+// 409 NO_DELIVERY_PLANE answer instead (no_delivery_plane.go).
 func registerProtectedRoutes(r chi.Router, cfg Config, ch routeChains) {
+	if !cfg.DeliveryPlane.Delivers() {
+		registerNoDeliveryPlaneRoutes(r, cfg, ch)
+	}
 	for _, register := range protectedRouteFamilies {
+		if !cfg.DeliveryPlane.Delivers() && isDeliveryRouteFamily(register) {
+			continue
+		}
 		register(r, cfg, ch)
 	}
 }

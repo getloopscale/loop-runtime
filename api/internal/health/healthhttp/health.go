@@ -53,7 +53,13 @@ type HealthHandler struct {
 	db       DBHealthChecker
 	services []ServiceHealthChecker
 	cells    CellDiscoveryChecker
+	// deliveryPlane is LOOP_RUNTIME_DELIVERY_PLANE as every health route reports it; empty
+	// leaves it out (a focused test that names no mode).
+	deliveryPlane string
 }
+
+// deliveryPlaneNone is the install with no build cluster and no cell (#1912).
+const deliveryPlaneNone = "none"
 
 // NewHealthHandler creates a new HealthHandler.
 // The db parameter can be nil for basic health checks (GET /health).
@@ -68,12 +74,28 @@ func (h *HealthHandler) WithCellDiscovery(checker CellDiscoveryChecker) *HealthH
 	return h
 }
 
+// WithDeliveryPlane makes every health route name the delivery plane ("cells" or "none"), so
+// an install without one reads as a mode and not as a failure. Without a delivery plane the
+// deep check does not count cells: there is none to discover.
+func (h *HealthHandler) WithDeliveryPlane(mode string) *HealthHandler {
+	h.deliveryPlane = mode
+	return h
+}
+
+// withDeliveryPlane adds the delivery plane to a health answer.
+func (h *HealthHandler) withDeliveryPlane(body map[string]string) map[string]string {
+	if h.deliveryPlane != "" {
+		body["delivery_plane"] = h.deliveryPlane
+	}
+	return body
+}
+
 // Health responds with a simple 200 OK.
 // GET /api/v1/health — lightweight liveness probe.
 func (h *HealthHandler) Health(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	_ = json.NewEncoder(w).Encode(h.withDeliveryPlane(map[string]string{"status": "ok"}))
 }
 
 // Ready answers the readiness probe, GET /api/v1/health/ready: 200 while the pod can serve,
@@ -86,11 +108,11 @@ func (h *HealthHandler) Ready(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if h.db == nil || h.db.Ping() != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_ = json.NewEncoder(w).Encode(map[string]string{"database": "disconnected", "status": "unready"})
+		_ = json.NewEncoder(w).Encode(h.withDeliveryPlane(map[string]string{"database": "disconnected", "status": "unready"}))
 		return
 	}
 	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]string{"database": "connected", "status": "ok"})
+	_ = json.NewEncoder(w).Encode(h.withDeliveryPlane(map[string]string{"database": "connected", "status": "ok"}))
 }
 
 // DeepHealth checks all dependencies and responds accordingly.
@@ -132,7 +154,7 @@ func (h *HealthHandler) DeepHealth(w http.ResponseWriter, r *http.Request) {
 
 	// MEET-053 A-04: Cell discovery check.
 	// DynamicRouter with 0 cells = platform cannot serve any deploy operation.
-	if h.cells != nil {
+	if h.cells != nil && h.deliveryPlane != deliveryPlaneNone {
 		count := h.cells.DiscoveredCellCount()
 		if h.cells.IsDynamic() {
 			if count == 0 {
@@ -155,7 +177,7 @@ func (h *HealthHandler) DeepHealth(w http.ResponseWriter, r *http.Request) {
 		span.SetAttributes(attribute.String("loop-runtime.health.status", "healthy"))
 		w.WriteHeader(http.StatusOK)
 	}
-	_ = json.NewEncoder(w).Encode(result)
+	_ = json.NewEncoder(w).Encode(h.withDeliveryPlane(result))
 }
 
 // HTTPServiceChecker checks an HTTP service by calling a health endpoint.

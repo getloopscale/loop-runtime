@@ -51,6 +51,9 @@ data:
 {{- with .Values.config.customDomainTLS }}
   LOOP_RUNTIME_CUSTOM_DOMAIN_TLS: {{ . | quote }}
 {{- end }}
+{{- with .Values.config.deliveryPlane }}
+  LOOP_RUNTIME_DELIVERY_PLANE: {{ . | quote }}
+{{- end }}
   LOOP_RUNTIME_PROMETHEUS_ADDRESS: {{ .Values.config.loopRuntimePrometheusAddress | quote }}
   LOOP_RUNTIME_DATA_PLANE_POLLER_ENABLED: {{ .Values.dataPlanePoller.enabled | quote }}
   LOOP_RUNTIME_DATA_PLANE_POLLER_PROMETHEUS_URL: {{ .Values.dataPlanePoller.prometheusUrl | quote }}

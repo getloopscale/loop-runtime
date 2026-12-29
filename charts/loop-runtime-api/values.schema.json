@@ -329,6 +329,10 @@
           "type": "string",
           "enum": ["", "cell", "edge"]
         },
+        "deliveryPlane": {
+          "type": "string",
+          "enum": ["", "cells", "none"]
+        },
         "loopRuntimePrometheusAddress": {
           "type": "string"
         },

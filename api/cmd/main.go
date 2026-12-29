@@ -160,7 +160,9 @@ func main() {
 			logger.Error("failed to setup stores", "error", err)
 			os.Exit(1)
 		}
-		k8sDeps.SecretK8sSync = setupSecretK8sSync(cfg, stores.CellStore, logger)
+		if cfg.HasDeliveryPlane() {
+			k8sDeps.SecretK8sSync = setupSecretK8sSync(cfg, stores.CellStore, logger)
+		}
 		// The background loops do NOT use the request pool. That pool is
 		// deliberately unable to see another tenant (AssertRequestPoolIsolated
 		// refuses to boot if it can), and sweeping across tenants is exactly
@@ -193,26 +195,34 @@ func main() {
 		envEnsurer = newEnvironmentEnsurer(cfg, k8sDeps, envCreator, logger)
 		projectCap := newProjectCapEnforcement(dbDeps.PlanLimiter, bgAdapter)
 		wireProjectCap(dbDeps.PostgresProjects, projectCap)
-		workflows, err = setupWorkflows(cfg, httpTransport, logger)
-		if err != nil {
-			logger.Error("failed to setup workflows", "error", err)
-			os.Exit(1)
-		}
-		// One measure of the cells for placement and for the admission of every
-		// deploy and scale (#1027).
-		cellCapacity = newCellCapacity(shutdownCtx, cfg, bgAdapter, logger)
-		orchDeps = setupOrchestrator(dbAdapter, stores, workflows, cfg, httpTransport, logger, projectCap, envEnsurer,
-			deployEnvironmentSecrets(k8sDeps, logger), promotionAppExposer(k8sDeps), promotionSecretResyncer(stores, k8sDeps, logger), projectDeleteEnvironments(k8sDeps),
-			newRepositoryStore(bgAdapter), setupTenantRepositories(shutdownCtx, cfg, logger))
-		buildQuota := newPushBuildQuota(planStanding(dbDeps), dbDeps.PlanLimiter, store.NewPostgresPlanUsageStore(dbAdapter.Pool).BuildsThisMonth, cfg.BillingUpgradeURL)
-		if orchDeps != nil && orchDeps.ReleaseScaler != nil && cellCapacity != nil {
-			orchDeps.ReleaseScaler.Capacity = cellCapacity
-		}
-		var ghErr error
-		ghDeps, ghErr = setupGitHub(dbAdapter, bgAdapter, stores, orchDeps.Orchestrator, k8sDeps, cfg, buildQuota, shutdownCtx, logger)
-		if ghErr != nil {
-			logger.Error("configuration validation failed", "error", ghErr)
-			os.Exit(1)
+		// An install without a delivery plane (#1912) has no Argo, no Gitea and no cell: it
+		// builds no workflow client, orchestrator or GitHub integration, and its delivery routes
+		// answer 409 NO_DELIVERY_PLANE.
+		if cfg.HasDeliveryPlane() {
+			workflows, err = setupWorkflows(cfg, httpTransport, logger)
+			if err != nil {
+				logger.Error("failed to setup workflows", "error", err)
+				os.Exit(1)
+			}
+			// One measure of the cells for placement and for the admission of every
+			// deploy and scale (#1027).
+			cellCapacity = newCellCapacity(shutdownCtx, cfg, bgAdapter, logger)
+			orchDeps = setupOrchestrator(dbAdapter, stores, workflows, cfg, httpTransport, logger, projectCap, envEnsurer,
+				deployEnvironmentSecrets(k8sDeps, logger), promotionAppExposer(k8sDeps), promotionSecretResyncer(stores, k8sDeps, logger), projectDeleteEnvironments(k8sDeps),
+				newRepositoryStore(bgAdapter), setupTenantRepositories(shutdownCtx, cfg, logger))
+			buildQuota := newPushBuildQuota(planStanding(dbDeps), dbDeps.PlanLimiter, store.NewPostgresPlanUsageStore(dbAdapter.Pool).BuildsThisMonth, cfg.BillingUpgradeURL)
+			if orchDeps != nil && orchDeps.ReleaseScaler != nil && cellCapacity != nil {
+				orchDeps.ReleaseScaler.Capacity = cellCapacity
+			}
+			var ghErr error
+			ghDeps, ghErr = setupGitHub(dbAdapter, bgAdapter, stores, orchDeps.Orchestrator, k8sDeps, cfg, buildQuota, shutdownCtx, logger)
+			if ghErr != nil {
+				logger.Error("configuration validation failed", "error", ghErr)
+				os.Exit(1)
+			}
+		} else {
+			logger.Info("delivery plane: none, no build cluster and no cell; delivery routes answer 409 NO_DELIVERY_PLANE",
+				"env", config.DeliveryPlaneEnv)
 		}
 	}
 	if envCreator == nil {
@@ -225,7 +235,7 @@ func main() {
 	// build progresses. Non-fatal if the build cluster is unreachable
 	// (e.g., local dev without all clusters up); the watcher logs and
 	// disables itself. Cancelled with shutdownCtx on graceful stop.
-	if stores != nil {
+	if stores != nil && cfg.HasDeliveryPlane() {
 		startArgoStepWatcher(shutdownCtx, cfg, stores.PgEventStore, logger)
 	}
 
@@ -239,7 +249,12 @@ func main() {
 	var cellStore *store.PostgresCellStore
 	var domainHandler *domainshttp.DomainHandler
 
-	if dbAdapter != nil && stores != nil && workflows != nil {
+	if dbAdapter != nil && bgStores != nil && !bootsCellRouter(cfg) {
+		startLoopsElection(shutdownCtx, &bgWg, cfg, bgAdapter, logger, func(loopsCtx context.Context) {
+			startHousekeepingLoops(loopsCtx, &bgWg, bgAdapter, bgStores, logger)
+		})
+	}
+	if dbAdapter != nil && stores != nil && workflows != nil && bootsCellRouter(cfg) {
 		cellRouter = setupCellRouter(cfg, shutdownCtx, &bgWg, logger)
 		cellStore = &store.PostgresCellStore{DB: dbAdapter}
 
@@ -431,6 +446,10 @@ func leaseHolder() string {
 func validateProductionEnv(cfg config.Config, logger *slog.Logger) error {
 	if !cfg.IsProduction() {
 		return nil
+	}
+	if !cfg.HasDeliveryPlane() {
+		// No Argo calls back and no Gitea holds GitOps where there is no delivery plane.
+		return server.ValidateProductionEnv(logger, map[string]string{"DATABASE_URL": os.Getenv("DATABASE_URL")})
 	}
 	return server.ValidateProductionEnv(logger, map[string]string{
 		"DATABASE_URL":                      os.Getenv("DATABASE_URL"),

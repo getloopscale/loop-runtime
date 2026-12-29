@@ -141,6 +141,7 @@
 0	TestTenantAppRecordingRulesPassPromtool	0.62
 0	TestTenantPodsCannotPreemptAnyPlatformPodOnACell	34.51
 0	TestTenantPostgresBoundsEveryCustomerSession	0.37
+0	TestTheAPIChartPassesTheDeliveryPlaneOnlyWhenSet	0.10
 0	TestTheAPIChartServesNoCellGatewayByDefault	0.04
 0	TestTheAPIKnowsWhereCustomDomainTLSEnds	0.44
 0	TestTheAPIMetricsAreScrapedFromEveryReplica	0.31
@@ -213,6 +214,7 @@
 1	TestNoGitHubAppSecretRendersNoGitHubExternalSecret	0.03
 1	TestNoPublicRouteCarriesAnAdminPathToTheAPI	1.13
 1	TestNodePoolChartRefusesUnboundedOrRefusedCapacity	0.36
+1	TestOnlyProdHostRunsTheAPIWithoutADeliveryPlane	2.41
 1	TestOpenBaoAuditTrail	0.62
 1	TestOperatorCharts_GrantNoClusterWideSecretOrConfigMapAccess	0.11
 1	TestOperatorMetricsServicesAreScraped	0.14

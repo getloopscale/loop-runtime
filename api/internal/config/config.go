@@ -508,6 +508,11 @@ type Config struct {
 	//
 	// Env: LOOP_RUNTIME_KEDA_ENABLED
 	KEDAEnabled bool
+
+	// DeliveryPlane is whether the install builds and delivers apps (delivery_plane.go).
+	//
+	// Env: LOOP_RUNTIME_DELIVERY_PLANE
+	DeliveryPlane DeliveryPlane
 }
 
 // Load reads all configuration from environment variables with sensible defaults.
@@ -758,6 +763,7 @@ func Load() Config {
 	if cfg.GitHubWebhookWorkers < 1 || cfg.GitHubWebhookWorkers > maxGitHubWebhookWorkers {
 		l.errs = append(l.errs, fmt.Errorf("GITHUB_WEBHOOK_WORKERS=%d: between 1 and %d workers process GitHub webhook deliveries", cfg.GitHubWebhookWorkers, maxGitHubWebhookWorkers))
 	}
+	cfg.DeliveryPlane = l.deliveryPlane()
 	cfg.loadErrors = l.errs
 	cfg.loaded = true
 	return cfg
@@ -968,7 +974,8 @@ func (c Config) validateEnvBlocklistMode() error {
 }
 
 func (c Config) validateRegistryURLs() error {
-	if c.RegistryURL == "" && c.Env != "development" {
+	// An install without a delivery plane builds nothing, so it has no tenant registry.
+	if c.RegistryURL == "" && c.Env != "development" && c.HasDeliveryPlane() {
 		return fmt.Errorf("REGISTRY_URL is required in %s: the registry builds push tenant images to, host[:port][/prefix]", c.Env)
 	}
 	if strings.ContainsAny(c.RegistryURL, "\"\\\r\n") {
@@ -1032,6 +1039,10 @@ func (c Config) validateTimeouts() error {
 // whoever presents this secret, and the development value is published in the
 // repository.
 func (c Config) validateArgoCallbackSecret() error {
+	// No Argo runs where there is no delivery plane, and the callback route is not served.
+	if !c.HasDeliveryPlane() {
+		return nil
+	}
 	if c.Env == "development" {
 		if c.ArgoCallbackSecret == devDefaultArgoCallbackSecret {
 			slog.Warn("using the development Argo callback secret, which is only acceptable for local development")
@@ -1082,17 +1093,28 @@ func (c Config) validateProductionCredentials() error {
 	if !c.IsProduction() {
 		return nil
 	}
-	if err := c.validateObjectStoreCredentials(); err != nil {
-		return err
+	if c.HasDeliveryPlane() {
+		if err := c.validateObjectStoreCredentials(); err != nil {
+			return err
+		}
+		if err := c.refuseDevelopmentObjectStoreKey(); err != nil {
+			return err
+		}
 	}
+	if c.BootstrapSecret == devDefaultBootstrapSecret {
+		return fmt.Errorf("LOOP_RUNTIME_BOOTSTRAP_SECRET using default dev value in production — override via LOOP_RUNTIME_BOOTSTRAP_SECRET env var")
+	}
+	return nil
+}
+
+// refuseDevelopmentObjectStoreKey refuses the published development MinIO key in production.
+// An install without a delivery plane stores no source and never signs with it.
+func (c Config) refuseDevelopmentObjectStoreKey() error {
 	if c.MinIOAccessKey == devDefaultMinIOAccessKey {
 		return fmt.Errorf("MINIO_ACCESS_KEY using default dev credentials in production — override via MINIO_ACCESS_KEY env var")
 	}
 	if c.MinIOSecretKey == devDefaultMinIOSecretKey {
 		return fmt.Errorf("MINIO_SECRET_KEY using default dev credentials in production — override via MINIO_SECRET_KEY env var")
-	}
-	if c.BootstrapSecret == devDefaultBootstrapSecret {
-		return fmt.Errorf("LOOP_RUNTIME_BOOTSTRAP_SECRET using default dev value in production — override via LOOP_RUNTIME_BOOTSTRAP_SECRET env var")
 	}
 	return nil
 }

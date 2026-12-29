@@ -104,7 +104,8 @@ func NewRouter(cfg Config) *chi.Mux {
 	})
 
 	// Public routes (no auth required)
-	health := healthhttp.NewHealthHandler(cfg.DB, cfg.HealthServices...)
+	health := healthhttp.NewHealthHandler(cfg.DB, cfg.HealthServices...).
+		WithDeliveryPlane(cfg.DeliveryPlane.String())
 	if cfg.CellDiscovery != nil {
 		health.WithCellDiscovery(cfg.CellDiscovery)
 	}

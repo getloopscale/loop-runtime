@@ -54,10 +54,8 @@ func setupCellRouter(
 			"error", loadErr)
 		os.Exit(1)
 	}
-	if len(cells) == 0 {
-		logger.Error("cell router: 0 ClusterCredentials discovered — fatal, no fallback by design",
-			"hint", "create at least one ClusterCredential CR with status.connected=true in loop-runtime-system",
-			"hint_docs", "create at least one ClusterCredential CR with status.connected=true")
+	if err := cellBootRefusal(len(cells)); err != nil {
+		logger.Error("cell router: fatal, no fallback by design", "error", err)
 		os.Exit(1)
 	}
 	bgWg.Add(1)
@@ -67,6 +65,37 @@ func setupCellRouter(
 	}()
 	logger.Info("cell router: DynamicRouter active", "cells_discovered", len(cells))
 	return dynRouter
+}
+
+// bootsCellRouter reports whether the API looks for cells at boot: every install but one
+// started with LOOP_RUNTIME_DELIVERY_PLANE=none (#1912), which has no cell to look for.
+func bootsCellRouter(cfg config.Config) bool {
+	return cfg.HasDeliveryPlane()
+}
+
+// cellBootRefusal refuses to boot an install with cells that discovered none: there is
+// nowhere to place a tenant or deliver a release.
+func cellBootRefusal(discovered int) error {
+	if discovered > 0 {
+		return nil
+	}
+	return fmt.Errorf("0 ClusterCredentials discovered: create at least one ClusterCredential CR with "+
+		"status.connected=true in loop-runtime-system, or start an install that has no build cluster "+
+		"and no cell with %s=none", config.DeliveryPlaneEnv)
+}
+
+// startHousekeepingLoops runs, under the background loops lease, the loops an install
+// without a delivery plane keeps (backgroundloops.BuildHousekeeping).
+func startHousekeepingLoops(ctx context.Context, bgWg *sync.WaitGroup, bgAdapter *db.PgxAdapter, stores *StoreDeps, logger *slog.Logger) {
+	loops := backgroundloops.BuildHousekeeping(backgroundloops.Deps{WorkerPool: bgAdapter, EventStore: stores.PgEventStore}, logger)
+	bgWg.Add(len(loops))
+	for _, loop := range loops {
+		go func() {
+			defer bgWg.Done()
+			loop.Start(ctx)
+		}()
+	}
+	logger.Info("background loops: housekeeping only, the install has no delivery plane", "loops", len(loops))
 }
 
 // customDomainValidator refuses custom domains under the console's domain and under the

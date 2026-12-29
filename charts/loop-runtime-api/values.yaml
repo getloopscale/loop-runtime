@@ -129,6 +129,10 @@ config:
   # it. The helmfile sets it for every environment from customDomainEdge.enabled. Empty:
   # the variable is not set and the API refuses to start (#991).
   customDomainTLS: ""
+  # LOOP_RUNTIME_DELIVERY_PLANE. Empty, the default, is an install with cells: the API needs a
+  # connected cell to boot. "none" is an install with no build cluster and no cell (prod-host,
+  # #1912), whose delivery routes answer 409 NO_DELIVERY_PLANE.
+  deliveryPlane: ""
   loopRuntimePrometheusAddress: ""
   lokiUrl: "http://loki.monitoring:3100"
   loopRuntimeGrafanaBaseUrl: ""
