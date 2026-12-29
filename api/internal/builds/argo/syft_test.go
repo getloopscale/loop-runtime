@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	forge "github.com/getloopscale/argo-workflows-go"
+
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // Sprint 6 / T1.1 — SBOM scan template tests.
@@ -208,24 +210,49 @@ func TestSyftScanTemplate_NoCosignKeyMount(t *testing.T) {
 // Workflow integration — DAG includes sbom-{app} task
 // =============================================================================
 
-func TestWorkflowBuilder_IncludesSBOMStep(t *testing.T) {
-	builder := NewWorkflowBuilder(testInfraParams())
-	wf, err := builder.Build(testSpec())
+// Without an attestation the build makes no SBOM: the SBOM reconciler scans each release
+// image after the build completed (internal/builds/sbom), so the build waits for its
+// signature only.
+func TestABuildWithoutAttestationMakesNoSBOM(t *testing.T) {
+	wf, err := NewWorkflowBuilder(testInfraParams()).Build(testSpec())
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
+	dag := findDAG(t, wf, "build-pipeline")
+	if findTaskOpt(dag, "sbom-api") != nil {
+		t.Error("a build without attestation has an sbom-api task")
+	}
+	for _, tmpl := range wf.Templates {
+		if s, ok := tmpl.(*forge.Script); ok && s.Name == naming.SBOMStepName("api") {
+			t.Error("a build without attestation has an SBOM template")
+		}
+	}
+}
 
+// With an attestation the build makes the SBOM it attests: ADR D1 makes an attestation
+// failure fail the build, so the attestation cannot wait for a scan after it.
+func TestABuildWithAttestationMakesTheSBOMItAttests(t *testing.T) {
+	wf, err := NewWorkflowBuilder(attestParams()).Build(testSpec())
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
 	dag := findDAG(t, wf, "build-pipeline")
 	if findTaskOpt(dag, "sbom-api") == nil {
-		t.Errorf("DAG must include sbom-api task")
+		t.Error("a build with attestation has no sbom-api task")
 	}
+}
+
+func attestParams() InfraParams {
+	params := testInfraParams()
+	params.CosignAttestEnabled = true
+	return params
 }
 
 // The SBOM scans the image by the digest BuildKit wrote, which the signature does not change,
 // so it runs beside the signature instead of after it: the build's critical path loses the
 // signing step and one wait of the controller.
 func TestWorkflowBuilder_SBOMRunsBesideTheSignature(t *testing.T) {
-	builder := NewWorkflowBuilder(testInfraParams())
+	builder := NewWorkflowBuilder(attestParams())
 	wf, _ := builder.Build(testSpec())
 	dag := findDAG(t, wf, "build-pipeline")
 	task := findTask(t, dag, "sbom-api")
@@ -237,7 +264,7 @@ func TestWorkflowBuilder_SBOMRunsBesideTheSignature(t *testing.T) {
 
 // SBOM failure must not block the deploy.
 func TestWorkflowBuilder_SBOMTaskContinueOnFailed(t *testing.T) {
-	builder := NewWorkflowBuilder(testInfraParams())
+	builder := NewWorkflowBuilder(attestParams())
 	wf, _ := builder.Build(testSpec())
 	dag := findDAG(t, wf, "build-pipeline")
 	task := findTask(t, dag, "sbom-api")

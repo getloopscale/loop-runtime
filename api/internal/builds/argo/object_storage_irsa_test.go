@@ -71,12 +71,28 @@ func TestWorkflowBuilder_SecretObjectStoreKeepsTheMinIOSecret(t *testing.T) {
 	}
 }
 
-// renderers render what the build cluster receives: the whole workflow of a
-// server app, with its SBOM step.
+// renderers render what the build cluster receives that writes an SBOM: the workflow of
+// an attested server app, with its SBOM step, and the scan the SBOM reconciler starts.
 func renderers() map[string]func(*testing.T, InfraParams) string {
 	return map[string]func(*testing.T, InfraParams) string{
-		"server app": func(t *testing.T, params InfraParams) string {
+		"attested server app": func(t *testing.T, params InfraParams) string {
+			params.CosignAttestEnabled = true
 			return workflowJSON(t, params, testSpec())
+		},
+		"SBOM scan": func(t *testing.T, params InfraParams) string {
+			wf, err := NewWorkflowBuilder(params).sbomScanWorkflow(testSBOMScan(0))
+			if err != nil {
+				t.Fatalf("sbomScanWorkflow: %v", err)
+			}
+			dict, err := wf.ToDict()
+			if err != nil {
+				t.Fatalf("ToDict: %v", err)
+			}
+			out, err := json.Marshal(dict)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			return string(out)
 		},
 	}
 }

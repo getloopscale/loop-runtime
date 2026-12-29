@@ -113,9 +113,10 @@ func TestABuildWhoseImageStepFailsIsAFailedWorkflow(t *testing.T) {
 	}
 }
 
-// The SBOM is best effort: its own failure leaves the build Succeeded.
+// The SBOM step of an attested build is best effort: its own failure leaves the build
+// Succeeded, with the attestation omitted after it.
 func TestABuildWhoseSBOMStepFailsStillSucceeds(t *testing.T) {
-	wf, err := NewWorkflowBuilder(testInfraParams()).Build(testSpec())
+	wf, err := NewWorkflowBuilder(attestParams()).Build(testSpec())
 	if err != nil {
 		t.Fatal(err)
 	}

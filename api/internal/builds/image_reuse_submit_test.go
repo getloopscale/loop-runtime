@@ -148,9 +148,11 @@ func assertImageStepsAbsent(t *testing.T, dag *forge.DAG, app string) {
 	}
 }
 
+// assertImageStepsPresent checks the steps that make an app's image. Without attestation the
+// build makes no SBOM: the SBOM reconciler scans the image after the build completed.
 func assertImageStepsPresent(t *testing.T, dag *forge.DAG, app string) {
 	t.Helper()
-	for _, name := range []string{naming.BuildImageStepName(app), naming.SignStepName(app), naming.SBOMStepName(app)} {
+	for _, name := range []string{naming.BuildImageStepName(app), naming.SignStepName(app)} {
 		if !dagHasTask(dag, name) {
 			t.Errorf("task %q missing for app %q, which has no image yet", name, app)
 		}

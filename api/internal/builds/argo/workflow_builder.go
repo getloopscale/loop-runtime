@@ -305,8 +305,8 @@ func languageTemplates(groups []languageGroup, totalApps int) []forge.Templatabl
 }
 
 // appDeliveryTemplates emits one app's delivery templates: the BuildKit build,
-// the cosign signature, the SBOM (non-fatal at the DAG level, see
-// appDeliveryTasks) and the SLSA attestation when enabled. Every app is
+// the cosign signature and, when attestation is enabled, the SBOM and the SLSA
+// attestation (see appDeliveryTasks). Every app is
 // delivered as a container image.
 func (b *WorkflowBuilder) appDeliveryTemplates(spec deploycontracts.WorkflowSpec, appPlan deploycontracts.AppBuildPlan) ([]forge.Templatable, error) {
 	buildkit, err := b.buildkitTemplateFromPlan(spec, appPlan)
@@ -325,13 +325,14 @@ func (b *WorkflowBuilder) appDeliveryTemplates(spec deploycontracts.WorkflowSpec
 			InsecureSkipSCT:  b.infraParams.CosignInsecureSkipSCT, // T1.2 CR-1 fix
 			SignerImage:      b.infraParams.CosignImage,
 		}),
-		syftScanTemplate(spec.TenantID, spec.ProjectID, spec.CommitSHA, spec.BuildID,
-			appPlan.AppName, appPlan.ImageTag, b.infraParams.RegistryInsecure, b.infraParams.SyftImage,
-			b.infraParams.objectStore()),
 	}
-	// T2.1 of plan 2026-05-27-tenant-build-pipeline-gaps-closure.
+	// Without an attestation the build makes no SBOM: the SBOM reconciler scans each release
+	// image after the build completed (internal/builds/sbom). The attestation needs the SBOM
+	// inside the build, and ADR D1 makes its failure fail the build.
 	if b.infraParams.CosignAttestEnabled {
-		templates = append(templates, cosignAttestTemplate(CosignAttestParams{
+		templates = append(templates, syftScanTemplate(spec.TenantID, spec.ProjectID, spec.CommitSHA, spec.BuildID,
+			appPlan.AppName, appPlan.ImageTag, b.infraParams.RegistryInsecure, b.infraParams.SyftImage,
+			b.infraParams.objectStore()), cosignAttestTemplate(CosignAttestParams{
 			AppName:          appPlan.AppName,
 			ImageTag:         appPlan.ImageTag,
 			SBOMLocalPath:    fmt.Sprintf("%s/sbom-%s.cdx.json", sbomLocalDir, appPlan.AppName),
@@ -510,34 +511,33 @@ func languageTasks(spec deploycontracts.WorkflowSpec, g languageGroup) []*forge.
 }
 
 // appDeliveryTasks wires one app's delivery tasks after its language group's
-// steps: build-image, sign-image, the SBOM and the attestation when enabled.
+// steps: build-image, sign-image and, when attestation is enabled, the SBOM and the
+// attestation.
 func (b *WorkflowBuilder) appDeliveryTasks(spec deploycontracts.WorkflowSpec, groups []languageGroup, appPlan deploycontracts.AppBuildPlan) []*forge.Task {
 	suffix := suffixForStrategy(groups, ResolveStrategyForApp(appSpecFromPlan(appPlan)).Name())
 
 	buildTaskName := naming.BuildImageStepName(appPlan.AppName)
 	signTaskName := naming.SignStepName(appPlan.AppName)
-	sbomTaskName := naming.SBOMStepName(appPlan.AppName)
-	// Sprint 6 / T1.1: the SBOM is best-effort observability, not a hard gate
-	// (continueOn.failed). It scans the digest BuildKit wrote, which the
-	// signature does not change, so it runs beside the signature: after it, it
-	// added the signing step and a wait of the controller to every build.
-	// The attestation still waits for both.
-	sbomTask := inlineTask(sbomTaskName, sbomTaskName, []string{buildTaskName})
-	sbomTask.ContinueOn = &model.ContinueOn{Failed: true}
 	tasks := []*forge.Task{
 		inlineTask(buildTaskName, buildTaskName, []string{dockerfileStepTemplate + suffix}),
 		inlineTask(signTaskName, signTaskName, []string{buildTaskName}),
-		sbomTask,
 	}
-
+	if !b.infraParams.CosignAttestEnabled {
+		// The SBOM reconciler makes the SBOM after the build completed.
+		return tasks
+	}
+	// The SBOM the attestation carries is best effort on its own (continueOn.failed): a
+	// release whose SBOM step failed stays pending, and the reconciler scans it. It scans the
+	// digest BuildKit wrote, which the signature does not change, so it runs beside the
+	// signature.
+	sbomTaskName := naming.SBOMStepName(appPlan.AppName)
+	sbomTask := inlineTask(sbomTaskName, sbomTaskName, []string{buildTaskName})
+	sbomTask.ContinueOn = &model.ContinueOn{Failed: true}
 	// v1.1 EC-NEW-5: attest depends on BOTH sign and sbom — SLSA L3 needs the
 	// attestation linked to a signature already in Rekor. No continueOn: per
 	// ADR D1 an attestation failure FAILS the build.
-	if b.infraParams.CosignAttestEnabled {
-		attestTaskName := naming.AttestStepName(appPlan.AppName)
-		tasks = append(tasks, inlineTask(attestTaskName, attestTaskName, []string{signTaskName, sbomTaskName}))
-	}
-	return tasks
+	attestTaskName := naming.AttestStepName(appPlan.AppName)
+	return append(tasks, sbomTask, inlineTask(attestTaskName, attestTaskName, []string{signTaskName, sbomTaskName}))
 }
 
 // buildOnExitDAG constructs the finalize DAG (always runs, even on failure).
