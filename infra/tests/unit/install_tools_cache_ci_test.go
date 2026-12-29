@@ -55,10 +55,11 @@ func TestEveryJobThatInstallsToolsRestoresTheSharedDownloads(t *testing.T) {
 	}
 }
 
-// One job saves the kept downloads: ci.yml's tool-downloads, on a push to develop or main,
-// after it filled them with fetch-downloads.sh. A pull request reads its base branch's entry,
-// so the cache holds one entry per pin hash and branch (#1883).
-func TestOnlyAPushOfCIFillsAndSavesTheToolDownloads(t *testing.T) {
+// Two jobs save the kept downloads, after they filled them with fetch-downloads.sh: ci.yml's
+// tool-downloads on a push to develop or main, and cache-warm.yml's on main's ref, where a
+// merge group reads it. A pull request reads its base branch's entry, so the cache holds one
+// entry per pin hash and branch (#1883).
+func TestOnlyCIsPushAndTheWarmerSaveTheToolDownloads(t *testing.T) {
 	var saves []string
 	workflows, err := filepath.Glob(filepath.Join(repoRoot(), ".github", "workflows", "*.yml"))
 	if err != nil {
@@ -75,13 +76,13 @@ func TestOnlyAPushOfCIFillsAndSavesTheToolDownloads(t *testing.T) {
 				}
 				where := workflow + " job " + name
 				saves = append(saves, where)
-				if where != "ci.yml job tool-downloads" {
-					t.Errorf("%s, step %q, saves %s: only ci.yml's tool-downloads job does", where, step.Name, toolDownloads)
+				if where != "ci.yml job tool-downloads" && where != "cache-warm.yml job tool-downloads" {
+					t.Errorf("%s, step %q, saves %s: only the tool-downloads jobs of ci.yml and cache-warm.yml do", where, step.Name, toolDownloads)
 				}
 				if step.With["key"] != toolDownloadsKey {
 					t.Errorf("%s, step %q, saves under %v, want the shared %s", where, step.Name, step.With["key"], toolDownloadsKey)
 				}
-				if !strings.Contains(step.If, "github.event_name == 'push'") {
+				if workflow == "ci.yml" && !strings.Contains(step.If, "github.event_name == 'push'") {
 					t.Errorf("%s, step %q, saves on if %q, not only on a push", where, step.Name, step.If)
 				}
 				if !fetched {
@@ -90,8 +91,8 @@ func TestOnlyAPushOfCIFillsAndSavesTheToolDownloads(t *testing.T) {
 			}
 		}
 	}
-	if len(saves) != 1 {
-		t.Errorf("%s is saved by %d jobs (%v), want ci.yml's tool-downloads alone", toolDownloads, len(saves), saves)
+	if len(saves) != 2 {
+		t.Errorf("%s is saved by %d jobs (%v), want the tool-downloads jobs of ci.yml and cache-warm.yml", toolDownloads, len(saves), saves)
 	}
 }
 

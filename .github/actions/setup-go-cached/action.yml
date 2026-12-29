@@ -32,6 +32,9 @@ inputs:
   scope:
     description: Cache scope (build, race, ops, public or infra).
     default: build
+  lookup-only:
+    description: "'true' to only check that the exact key exists, without downloading it (cache-warm.yml)."
+    default: "false"
 
 outputs:
   key:
@@ -76,5 +79,6 @@ runs:
           ~/go/pkg/mod
           ~/.cache/go-build
         key: ${{ steps.key.outputs.key }}
+        lookup-only: ${{ inputs.lookup-only }}
         restore-keys: |
           go-${{ runner.os }}-${{ inputs.scope }}-
