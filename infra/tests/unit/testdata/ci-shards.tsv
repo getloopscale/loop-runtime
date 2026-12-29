@@ -405,6 +405,9 @@
 1	TestValidateWaitsForTheDeletionsOfAnEarlierRoundBeforeTheJourneys	2.43
 1	TestVeleroDrainLooksAgainBeforeItCallsTheClusterDrained	3.09
 1	TestWorkflowStepsDoNotCallTheGitHubCLI	0.01
+1	TestADevBuildOfTheAPIOrTheCellOperatorBuildsBoth	1.00
+1	TestADevRoundRefusesAJourneyWithNoMeasuredCeiling	2.00
+1	TestADevRoundSwapsTheAPIAndTheCellOperatorTogether	2.00
 2	TestAChangeThatCanReachEveryJourneyPicksEveryGroup	1.00
 2	TestAChartPushIsRetriedBeforeTheRunFails	0.00
 2	TestACustomDomainIsSentToTheCellTheLookupNames	0.00

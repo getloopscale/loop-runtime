@@ -5,7 +5,7 @@
   dev_images.py --go-cached
 
 With components (`api`, `cell-operator`, or a full image name such as `loopruntime-api`), it
-builds those. Without, it builds every image whose directories (release-artifacts.yml's FILTERS)
+builds those, and the API with the cell operator whenever either is named. Without, it builds every image whose directories (release-artifacts.yml's FILTERS)
 changed between the merge base with origin/develop and HEAD. It prints `images=<matrix>` for
 $GITHUB_OUTPUT, the same entries release-artifacts.yml builds (image, dockerfile, context), and
 fails when the selection is empty or names an image the release does not build.
@@ -40,9 +40,16 @@ def release_lists(text):
     return json.loads(found.group(1)), parse_filters(block.group(2))
 
 
+# The API renders the snapshot the cell operator applies, and dev-loop.sh swaps the two together.
+TOGETHER = ("loopruntime-api", "loopruntime-cell-operator")
+
+
 def by_component(images, components):
     names = {i["image"]: i for i in images}
     chosen = []
+    wanted = [c if c in names else f"loopruntime-{c}" for c in components]
+    if any(w in TOGETHER for w in wanted):
+        components = list(TOGETHER) + [c for c, w in zip(components, wanted) if w not in TOGETHER]
     for component in components:
         image = component if component in names else f"loopruntime-{component}"
         if image not in names:

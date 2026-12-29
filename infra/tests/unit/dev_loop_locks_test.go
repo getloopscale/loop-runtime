@@ -61,6 +61,7 @@ func (h *devLoopHost) round(component string, lockWait int) (*exec.Cmd, *bytes.B
 		"DEV_LOOP_LOCK_WAIT_SECONDS="+fmt.Sprint(lockWait),
 		"DEV_LOOP_REBUILD_WINDOW_UTC="+window,
 		"DEV_LOOP_KENV=/nonexistent",
+		"DEV_LOOP_JOURNEY_SECONDS=60",
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var out bytes.Buffer
