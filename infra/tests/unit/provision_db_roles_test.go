@@ -168,3 +168,35 @@ func TestProvisionDBRolesRefusesARoleThatBypassesRowSecurity(t *testing.T) {
 		})
 	}
 }
+
+// prod-host's CloudNativePG cluster gives the database's owner CREATEROLE and not CREATEDB,
+// and Postgres lets only a role with CREATEDB name the attribute in ALTER ROLE, even to turn
+// it off. The SQL stopped there and database-bootstrap never reached the migrations.
+func TestProvisionDBRolesRunsAsAnOwnerWithoutCreatedb(t *testing.T) {
+	pg := startRolesPostgres(t)
+	pg.mustPsql("postgres", "postgres", "-c", "CREATE ROLE cnpg_owner LOGIN NOSUPERUSER NOCREATEDB CREATEROLE")
+	pg.mustPsql("postgres", "postgres", "-c", "ALTER DATABASE app OWNER TO cnpg_owner")
+
+	for run := 1; run <= 2; run++ {
+		if out, err := pg.provision("cnpg_owner"); err != nil {
+			t.Fatalf("run %d: the roles SQL must run as an owner with CREATEROLE and without CREATEDB: %v\n%s", run, err, out)
+		}
+	}
+	if got := strings.TrimSpace(pg.mustPsql("postgres", "app", "-c", rolesPosture)); got != rolesExpectedPosture {
+		t.Fatalf("role posture after provisioning:\n%s\nwant:\n%s", got, rolesExpectedPosture)
+	}
+}
+
+// A role created earlier with CREATEDB, by hand or by a fixture, still loses it: the SQL
+// takes it away when it is there. The superuser runs it, as on staging.
+func TestProvisionDBRolesTakesCreatedbFromARoleThatHasIt(t *testing.T) {
+	pg := startRolesPostgres(t)
+	pg.mustPsql("postgres", "postgres", "-c", "CREATE ROLE loop_console LOGIN CREATEDB")
+
+	if out, err := pg.provision("postgres"); err != nil {
+		t.Fatalf("the roles SQL must pass: %v\n%s", err, out)
+	}
+	if got := strings.TrimSpace(pg.mustPsql("postgres", "app", "-c", rolesPosture)); got != rolesExpectedPosture {
+		t.Fatalf("role posture after provisioning:\n%s\nwant:\n%s", got, rolesExpectedPosture)
+	}
+}
