@@ -78,6 +78,11 @@ tlsOptions:
 # host's files; nothing issues certificates for the public hosts here.
 tlsStore:
   default:
+    # Under sniStrict the defaultCertificate answers no SNI: Traefik serves only a store
+    # certificate whose names match. origin-tls is listed here too, so it answers app. and
+    # auth. on every route, and any other name is still refused.
+    certificates:
+      - secretName: origin-tls
     defaultCertificate:
       secretName: origin-tls
 extraObjects:

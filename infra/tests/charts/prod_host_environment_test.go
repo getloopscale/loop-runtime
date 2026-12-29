@@ -698,3 +698,25 @@ func TestProdHostBootstrapCreatesNoDatabase(t *testing.T) {
 		}
 	}
 }
+
+// With sniStrict, Traefik answers a handshake only with a certificate of its store that
+// matches the SNI; the TLSStore's defaultCertificate is never one of them, so a route
+// without spec.tls closed every connection with "unrecognized name" on host 2. origin-tls is
+// therefore also a certificate of the default store, which serves app. and auth. on every
+// route while sniStrict still refuses any other name.
+func TestProdHostServesTheOriginCertificateUnderStrictSNI(t *testing.T) {
+	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", prodHost, "traefik", environmentOutputs(prodHost)...)
+	if got := dig(values, "tlsOptions", "default", "sniStrict"); got != true {
+		t.Errorf("tlsOptions.default.sniStrict = %v, want true", got)
+	}
+	served := false
+	certificates, _ := dig(values, "tlsStore", "default", "certificates").([]any)
+	for _, c := range certificates {
+		if dig(c, "secretName") == "origin-tls" {
+			served = true
+		}
+	}
+	if !served {
+		t.Errorf("tlsStore.default.certificates = %v: origin-tls is not in the store, and under sniStrict the defaultCertificate alone answers no SNI", certificates)
+	}
+}
