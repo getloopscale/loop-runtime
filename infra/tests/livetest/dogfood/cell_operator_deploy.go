@@ -1115,3 +1115,15 @@ func TenantDeliveryEnvironmentOf(ctx context.Context, kubectl Kubectl, core, ten
 	}
 	return ParseTenantDeliveryEnvironment(out, project, environment)
 }
+
+// ReportCleanupFailures writes each failure of a journey's clean up to w, one line each, and
+// returns them joined. Ginkgo prints an AfterAll failure that follows a failed step only with
+// -vv, so the lines are what the validate group's output keeps of it.
+func ReportCleanupFailures(w io.Writer, journey string, failures []error) error {
+	for _, err := range failures {
+		if err != nil {
+			fmt.Fprintf(w, "%s clean up: %v\n", journey, err)
+		}
+	}
+	return errors.Join(failures...)
+}

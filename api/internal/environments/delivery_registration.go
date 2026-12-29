@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
@@ -43,7 +42,7 @@ type EnvironmentEntryWriter interface {
 	AddEnvironment(ctx context.Context, tenantID, project, envName string) error
 	AddDeliveredEnvironment(ctx context.Context, tenantID, project, envName string, delivery apiv1.EnvironmentDelivery) error
 	HasProjectEnvironment(ctx context.Context, tenantID, project, envName string) (bool, error)
-	AuthorizeDeliveryHosts(ctx context.Context, tenantID, project, envName string, hosts []string) (bool, error)
+	AuthorizeDeliveryRoutes(ctx context.Context, tenantID, project, envName string, hosts, secrets []string) (bool, error)
 }
 
 // ActiveDomainLister lists the custom domains of an app the renderer routes: those active or
@@ -71,6 +70,9 @@ type DeliveryRegistration struct {
 	Domains ActiveDomainLister
 	// BaseDomain is the domain the renderer gives app hostnames under (config.Config.BaseDomain).
 	BaseDomain string
+	// CustomDomainTLSAtEdge is the renderer's (config.Config.CustomDomainTLSAtEdge): where
+	// loop-edge terminates a custom domain's TLS, the cell issues no certificate for it.
+	CustomDomainTLSAtEdge bool
 	// LeanResources is the renderer's (config.Config.LeanResources): the container limits
 	// it writes must fit inside the environment's bounds.
 	LeanResources bool
@@ -141,72 +143,76 @@ func (d *DeliveryRegistration) CreateEnvironment(ctx context.Context, tenantID, 
 	return ports.CreatedEnvironment{UID: registered.UID, CellID: registered.CellID}, nil
 }
 
-// AuthorizeAppHosts adds the hosts the renderer routes each app at to the delivery record of
-// the environment, before a release of those apps is built: a cell that delivers by operator
-// admits routes and certificates only for the hosts of the environment's registration. A
-// routed app gives its platform hostname and each custom domain the renderer gives it a route
-// for (the domain's root in the release), each host once. A worker has no route and adds
-// none. An environment without a delivery record is left as it is, and its custom domains are
-// not read.
-func (d *DeliveryRegistration) AuthorizeAppHosts(ctx context.Context, tenantID, project, envName string, apps []ports.DeployedApp) error {
+// AuthorizeAppRoutes adds what the apps' routes name to the delivery record of the
+// environment, before a release of those apps is built: the host the renderer routes each
+// app at, each custom domain it gives the app a route for, and the Secrets their
+// certificates are written to (manifests.AuthorizationOf, from the same input the renderer
+// reads). A cell that delivers by operator admits routes and certificates only for the hosts
+// and Secrets of the environment's registration, and the names come from the environment's
+// own project, apps and domains. A worker has no route and adds none. An environment without
+// a delivery record is left as it is, and its custom domains are not read.
+func (d *DeliveryRegistration) AuthorizeAppRoutes(ctx context.Context, tenantID, project, envName string, apps []ports.DeployedApp) error {
 	if d.BaseDomain == "" {
 		return fmt.Errorf("environment %s/%s: no base domain to name the apps' hosts under", project, envName)
 	}
-	var hosts, routed []string
+	input := manifests.RenderInput{TenantID: tenantID, ProjectID: project, Environment: envName,
+		BaseDomain: d.BaseDomain, CustomDomainTLSAtEdge: d.CustomDomainTLSAtEdge}
 	for _, app := range apps {
-		if host, ok := manifests.AppHost(tenantID, project, app.Name, app.Type, envName, d.BaseDomain); ok {
-			hosts = appendHost(hosts, host)
-			routed = append(routed, app.Name)
-		}
+		input.Apps = append(input.Apps, manifests.AppManifestInput{Name: app.Name, Type: app.Type})
 	}
-	if len(hosts) == 0 {
+	auth, err := manifests.AuthorizationOf(input)
+	if err != nil {
+		return fmt.Errorf("environment %s/%s: %w", project, envName, err)
+	}
+	if len(auth.Hosts) == 0 && len(auth.Secrets) == 0 {
 		return nil
 	}
-	delivered, err := d.Entries.AuthorizeDeliveryHosts(ctx, tenantID, project, envName, hosts)
+	delivered, err := d.Entries.AuthorizeDeliveryRoutes(ctx, tenantID, project, envName, auth.Hosts, auth.Secrets)
 	if err != nil {
-		return fmt.Errorf("environment %s/%s: authorize the apps' hosts: %w", project, envName, err)
+		return fmt.Errorf("environment %s/%s: authorize the apps' routes: %w", project, envName, err)
 	}
 	if !delivered {
 		return nil
 	}
-	domains, err := d.domainHosts(ctx, tenantID, project, envName, routed)
+	withDomains, found, err := d.withCustomDomains(ctx, input)
 	if err != nil {
 		return fmt.Errorf("environment %s/%s: %w", project, envName, err)
 	}
-	if len(domains) == 0 {
+	if !found {
 		return nil
 	}
-	if _, err := d.Entries.AuthorizeDeliveryHosts(ctx, tenantID, project, envName, domains); err != nil {
+	if auth, err = manifests.AuthorizationOf(withDomains); err != nil {
+		return fmt.Errorf("environment %s/%s: %w", project, envName, err)
+	}
+	if _, err := d.Entries.AuthorizeDeliveryRoutes(ctx, tenantID, project, envName, auth.Hosts, auth.Secrets); err != nil {
 		return fmt.Errorf("environment %s/%s: authorize the apps' custom domains: %w", project, envName, err)
 	}
 	return nil
 }
 
-// domainHosts are the custom domains the renderer gives a route to each of the routed apps,
-// each once.
-func (d *DeliveryRegistration) domainHosts(ctx context.Context, tenantID, project, envName string, routed []string) ([]string, error) {
+// withCustomDomains is input with each app's custom domains as the renderer receives them
+// (deploycontracts.BuildManifestApps), and whether any app has one. AuthorizationOf leaves
+// out the domains of an app it gives no route.
+func (d *DeliveryRegistration) withCustomDomains(ctx context.Context, input manifests.RenderInput) (manifests.RenderInput, bool, error) {
 	if d.Domains == nil {
-		return nil, errors.New("no domain store to read the apps' custom domains from")
+		return input, false, errors.New("no domain store to read the apps' custom domains from")
 	}
-	var hosts []string
-	for _, app := range routed {
-		domains, err := d.Domains.ListActiveByApp(ctx, tenantID, project, app, envName)
+	found := false
+	input.Apps = append([]manifests.AppManifestInput(nil), input.Apps...)
+	for i := range input.Apps {
+		app := &input.Apps[i]
+		domains, err := d.Domains.ListActiveByApp(ctx, input.TenantID, input.ProjectID, app.Name, input.Environment)
 		if err != nil {
-			return nil, fmt.Errorf("read the custom domains of app %s: %w", app, err)
+			return input, false, fmt.Errorf("read the custom domains of app %s: %w", app.Name, err)
 		}
 		for _, domain := range domains {
-			hosts = appendHost(hosts, domain.Domain)
+			app.CustomDomains = append(app.CustomDomains, manifests.CustomDomainInput{
+				Domain: domain.Domain, ID: domain.ID, CFManaged: domain.IsCFManaged(),
+			})
+			found = true
 		}
 	}
-	return hosts, nil
-}
-
-// appendHost is hosts with host at the end, unless hosts holds it.
-func appendHost(hosts []string, host string) []string {
-	if slices.Contains(hosts, host) {
-		return hosts
-	}
-	return append(hosts, host)
+	return input, found, nil
 }
 
 // limits are the bounds the cell holds the environment's workloads to, from the plan's caps

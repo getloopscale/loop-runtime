@@ -30,7 +30,7 @@ loki:
 # Staging only: the emulator's EKS layer sets AWS_CA_BUNDLE, and Loki 3.3's S3 client
 # (aws-sdk-go v1) cannot apply a CA bundle to its hedged HTTP transport and exits
 # (LoadCustomCABundleError). Setting it empty here keeps the layer from injecting it; the
-# emulator CA still reaches Loki through SSL_CERT_FILE, which Go's TLS reads.
+# emulator CA still reaches Loki through SSL_CERT_DIR, which Go's TLS reads.
 singleBinary:
   extraEnv:
     - name: AWS_CA_BUNDLE

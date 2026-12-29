@@ -192,10 +192,25 @@ jobs:
             script: formal/delivery/check.sh
             minutes: 5
             job-minutes: 8
+          # apply-design took 17 minutes on pull request run 52427859257 and ran past its
+          # 22 minute step in merge group run 52432889340, so it is four groups now
+          # (group_of in check.sh): its handoff checks, its alternation checks, its other
+          # progress checks with the mutants, and the rest. The limits are the ones measured
+          # before the split into four, an upper bound for each group until they are measured
+          # again: each is the time of its checks times 1.6, the merge group's ratio to a pull
+          # request run, plus four minutes for the job's setup and the slowest runner.
           - group: apply-design
             script: formal/delivery/check.sh
-            minutes: 22
-            job-minutes: 25
+            minutes: 14
+            job-minutes: 17
+          - group: apply-design-handoff
+            script: formal/delivery/check.sh
+            minutes: 13
+            job-minutes: 16
+          - group: apply-design-alternate
+            script: formal/delivery/check.sh
+            minutes: 13
+            job-minutes: 16
           # The progress checks and the mutants of ApplyDesign, apart from its safety
           # checks: together they ran past the group's 22 minutes once the core ended
           # operations on its own (run 51964291192: 21m39s for 99 of 101 checks).

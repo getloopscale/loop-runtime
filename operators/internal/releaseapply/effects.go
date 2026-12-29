@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -19,7 +21,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
@@ -105,6 +109,9 @@ type Applier struct {
 	// Operator is the subject the hold of each namespace of an environment binds: the
 	// identity the operator writes as.
 	Operator rbacv1.Subject
+	// Events reports on a release the attempts that hold it. Its status cannot say so: the
+	// status write is itself fenced until those attempts end.
+	Events events.EventRecorder
 }
 
 // Environment is the name of a release's environment in the barrier's record.
@@ -166,7 +173,7 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	w := a.writer(env)
 	// The attempts a pass before this one left open (its answer lost, or its resolution) end
 	// on what a read of their object shows, before anything is decided on the record.
-	open, err := w.ResolvePending(ctx)
+	open, err := a.openAttempts(ctx, release, env, w)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
@@ -530,6 +537,55 @@ func stalledByEffects(release *loopruntimev1.EnvironmentRelease) bool {
 }
 
 // stall records that the revision cannot go on, and why, and starts nothing else.
+// ReasonAttemptPending is the reason of the Event that names the barrier attempts a release
+// waits on.
+const ReasonAttemptPending = "AttemptPending"
+
+// eventNoteLimit is the most an Event's note holds (events.k8s.io/v1): a longer one is refused,
+// and the wait would go unreported exactly when many attempts hold the release.
+const eventNoteLimit = 1024
+
+// openAttempts ends the attempts of env that have evidence of their end and returns the others,
+// which it reports on release: every pass that waits says what it waits for, since a wait no
+// one sees is a release that stops for good without a word (#1246).
+func (a *Applier) openAttempts(ctx context.Context, release *loopruntimev1.EnvironmentRelease, env string, w *barrier.Writer) ([]barrier.OpenAttempt, error) {
+	open, err := w.ResolvePending(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(open) > 0 {
+		a.reportPending(ctx, release, env, open)
+	}
+	return open, nil
+}
+
+// reportPending logs and reports on release the attempts of its environment that have no
+// evidence of their end, with what each lacks. The log names them all; the Event names as many
+// as its note holds, and how many there are.
+func (a *Applier) reportPending(ctx context.Context, release *loopruntimev1.EnvironmentRelease, env string, open []barrier.OpenAttempt) {
+	waits := make([]string, 0, len(open))
+	for _, o := range open {
+		waits = append(waits, fmt.Sprintf("%s (%s %s/%s %s/%s: %s)", o.ID, o.Verb, o.Group, o.Resource, o.Namespace, o.Name, o.Missing))
+	}
+	log.FromContext(ctx).Info("waiting for barrier attempts to end", "environment", env, "attempts", waits)
+	a.Events.Eventf(release, nil, corev1.EventTypeWarning, ReasonAttemptPending, "Apply", "%s", pendingNote(env, waits))
+}
+
+// pendingNote says which attempts of env a release waits on, within eventNoteLimit: the
+// attempts that fit, then how many more there are.
+func pendingNote(env string, waits []string) string {
+	const room = 32 // "and <n> more" after the last attempt that fits
+	note := fmt.Sprintf("%d barrier attempt(s) of environment %s have no evidence of their end; nothing is written until they end: ",
+		len(waits), env)
+	for i, w := range waits {
+		if len(note)+len(w)+len("; ")+room > eventNoteLimit {
+			return note + fmt.Sprintf("and %d more", len(waits)-i)
+		}
+		note += w + "; "
+	}
+	return strings.TrimSuffix(note, "; ")
+}
+
 func (a *Applier) stall(ctx context.Context, release *loopruntimev1.EnvironmentRelease, reason string, cause error) (reconcile.Result, error) {
 	st := *release.Status.DeepCopy()
 	changed := setCondition(&st, release.Generation, loopruntimev1.TypeStalled, metav1.ConditionTrue, reason, cause.Error())
@@ -644,7 +700,7 @@ func (a *Applier) fence(ctx context.Context, env string) error {
 func (a *Applier) endAttempts(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (*barrier.Writer, error) {
 	env := Environment(release)
 	w := a.writer(env)
-	open, err := w.ResolvePending(ctx)
+	open, err := a.openAttempts(ctx, release, env, w)
 	if err != nil {
 		return nil, err
 	}

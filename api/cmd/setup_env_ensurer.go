@@ -73,6 +73,7 @@ func newEnvironmentCreator(cfg config.Config, k8sDeps *K8sDeps, cells environmen
 	creator := &environments.DeliveryRegistration{
 		Entries: k8sDeps.TenantCRMgr, Tenants: k8sDeps.TenantCRMgr, Cells: cells,
 		BaseDomain: cfg.BaseDomain, LeanResources: cfg.LeanResources,
+		CustomDomainTLSAtEdge: cfg.CustomDomainTLSAtEdge(),
 	}
 	if request != nil && plans != nil {
 		creator.Registrar = &store.PostgresDeliveryOutbox{DB: request}

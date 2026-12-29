@@ -51,17 +51,37 @@ func routeHostsOf(t *testing.T, s releaseSnapshot) []string {
 	return hosts
 }
 
+// secretsOf are the Secrets the release's certificates and routes name.
+func secretsOf(s releaseSnapshot) []string {
+	var secrets []string
+	for _, o := range s.Objects {
+		spec, _ := o.Manifest["spec"].(map[string]any)
+		var name string
+		switch o.Manifest["kind"] {
+		case "Certificate":
+			name, _ = spec["secretName"].(string)
+		case "IngressRoute":
+			tls, _ := spec["tls"].(map[string]any)
+			name, _ = tls["secretName"].(string)
+		}
+		if name != "" && !slices.Contains(secrets, name) {
+			secrets = append(secrets, name)
+		}
+	}
+	return secrets
+}
+
 // The revision a deploy records and the registration its hosts go into are read from the same
 // custom domains: the release carries one domain root per domain, with the domain's route and
 // certificate under it, and the registration lists every host a route of the release
-// matches, so the cell admits them all. An app without a domain has no domain root.
+// matches and every Secret its certificates and routes name, so the cell admits them all. An app without a domain has no domain root.
 func TestTheRegistrationAdmitsEveryRouteOfTheRelease(t *testing.T) {
 	const tenant, project, env, base = "tn-a", "shop", "production", "apps.example"
 	domains := &fakeDomains{byApp: map[string][]string{"web": {"shop.example.com"}}}
 	entries := &fakeEntries{}
 	d := &DeliveryRegistration{Entries: entries, Domains: domains, BaseDomain: base}
 	deployed := []ports.DeployedApp{{Name: "web", Type: manifests.ServiceTypeServer}, {Name: "api", Type: manifests.ServiceTypeServer}}
-	if err := d.AuthorizeAppHosts(context.Background(), tenant, project, env, deployed); err != nil {
+	if err := d.AuthorizeAppRoutes(context.Background(), tenant, project, env, deployed); err != nil {
 		t.Fatal(err)
 	}
 
@@ -106,6 +126,14 @@ func TestTheRegistrationAdmitsEveryRouteOfTheRelease(t *testing.T) {
 		t.Errorf("the domain root %s holds %v, want the domain's Certificate and IngressRoute", domainRoots[0], kinds)
 	}
 
+	if !slices.Contains(secretsOf(s), "tls-cd-shop-example-com") {
+		t.Fatalf("the release names the Secrets %v, without the custom domain's certificate", secretsOf(s))
+	}
+	for _, secret := range secretsOf(s) {
+		if !slices.Contains(entries.secrets, secret) {
+			t.Errorf("the release names the Secret %s, which the registration %v does not admit", secret, entries.secrets)
+		}
+	}
 	hosts := routeHostsOf(t, s)
 	if !slices.Contains(hosts, "shop.example.com") {
 		t.Fatalf("the release routes %v, without the custom domain", hosts)

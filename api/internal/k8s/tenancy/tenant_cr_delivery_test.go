@@ -87,7 +87,7 @@ func TestTenantCRManager_TenantPlacementReadsTheCellAndThePlan(t *testing.T) {
 	}
 }
 
-func TestTenantCRManager_AuthorizeDeliveryHostsAddsToTheRecordOnly(t *testing.T) {
+func TestTenantCRManager_AuthorizeDeliveryRoutesAddsToTheRecordOnly(t *testing.T) {
 	ctx := context.Background()
 	mgr := newTenantMgr(t)
 	const tenantID = "tn-hosts"
@@ -99,6 +99,7 @@ func TestTenantCRManager_AuthorizeDeliveryHostsAddsToTheRecordOnly(t *testing.T)
 		CellID:         "cell-1",
 		PlacementEpoch: 1,
 		Hosts:          []string{"b.apps.example"},
+		References:     apiv1.AuthorizedReferences{Secrets: []string{"tls-shop-b"}},
 	}
 	if err := mgr.AddDeliveredEnvironment(ctx, tenantID, "shop", "production", record); err != nil {
 		t.Fatal(err)
@@ -107,16 +108,16 @@ func TestTenantCRManager_AuthorizeDeliveryHostsAddsToTheRecordOnly(t *testing.T)
 		t.Fatal(err)
 	}
 
-	delivered, err := mgr.AuthorizeDeliveryHosts(ctx, tenantID, "shop", "production", []string{"a.apps.example", "b.apps.example"})
+	delivered, err := mgr.AuthorizeDeliveryRoutes(ctx, tenantID, "shop", "production", []string{"a.apps.example", "b.apps.example"}, []string{"tls-shop-a", "tls-shop-b"})
 	if err != nil || !delivered {
-		t.Fatalf("AuthorizeDeliveryHosts = (%v, %v), want (true, nil)", delivered, err)
+		t.Fatalf("AuthorizeDeliveryRoutes = (%v, %v), want (true, nil)", delivered, err)
 	}
-	delivered, err = mgr.AuthorizeDeliveryHosts(ctx, tenantID, "shop", "staging", []string{"a.apps.example"})
+	delivered, err = mgr.AuthorizeDeliveryRoutes(ctx, tenantID, "shop", "staging", []string{"a.apps.example"}, []string{"tls-shop-a"})
 	if err != nil || delivered {
-		t.Fatalf("AuthorizeDeliveryHosts of a GitOps entry = (%v, %v), want (false, nil)", delivered, err)
+		t.Fatalf("AuthorizeDeliveryRoutes of a GitOps entry = (%v, %v), want (false, nil)", delivered, err)
 	}
-	if _, err := mgr.AuthorizeDeliveryHosts(ctx, tenantID, "shop", "qa", []string{"a.apps.example"}); !errors.Is(err, ports.ErrEnvironmentNotFound) {
-		t.Errorf("AuthorizeDeliveryHosts of a missing entry = %v, want ports.ErrEnvironmentNotFound", err)
+	if _, err := mgr.AuthorizeDeliveryRoutes(ctx, tenantID, "shop", "qa", []string{"a.apps.example"}, nil); !errors.Is(err, ports.ErrEnvironmentNotFound) {
+		t.Errorf("AuthorizeDeliveryRoutes of a missing entry = %v, want ports.ErrEnvironmentNotFound", err)
 	}
 
 	var tenant apiv1.Tenant
@@ -129,10 +130,40 @@ func TestTenantCRManager_AuthorizeDeliveryHostsAddsToTheRecordOnly(t *testing.T)
 			if !slices.Equal(e.Delivery.Hosts, []string{"a.apps.example", "b.apps.example"}) {
 				t.Errorf("production hosts = %v, want both, sorted", e.Delivery.Hosts)
 			}
+			if !slices.Equal(e.Delivery.References.Secrets, []string{"tls-shop-a", "tls-shop-b"}) {
+				t.Errorf("production secrets = %v, want both, sorted", e.Delivery.References.Secrets)
+			}
 		case "staging":
 			if e.Delivery != nil {
 				t.Errorf("the GitOps entry gained a delivery record: %+v", e.Delivery)
 			}
 		}
+	}
+}
+
+// A deploy whose hosts are all authorized can still bring a Secret the record lacks: the
+// record is written for the Secret alone (#1884, where every host was there and no Secret).
+func TestTenantCRManager_AuthorizeDeliveryRoutesWritesANewSecretAlone(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTenantMgr(t)
+	const tenantID = "tn-secret"
+	if err := mgr.EnsureTenant(ctx, tenantID, ports.TenantCRSpec{Plan: "pro"}); err != nil {
+		t.Fatalf("EnsureTenant: %v", err)
+	}
+	if err := mgr.AddDeliveredEnvironment(ctx, tenantID, "shop", "production", apiv1.EnvironmentDelivery{
+		Identity: apiv1.EnvironmentIdentity{TenantID: tenantID, ProjectID: "shop", EnvironmentUID: "0c000000-0000-4000-8000-0000000000d3"},
+		CellID:   "cell-1", PlacementEpoch: 1, Hosts: []string{"a.apps.example"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.AuthorizeDeliveryRoutes(ctx, tenantID, "shop", "production", []string{"a.apps.example"}, []string{"tls-shop-a"}); err != nil {
+		t.Fatal(err)
+	}
+	var tenant apiv1.Tenant
+	if err := mgr.Client.Get(ctx, tenantKey(tenantID), &tenant); err != nil {
+		t.Fatal(err)
+	}
+	if got := tenant.Spec.Environments[0].Delivery.References.Secrets; !slices.Equal(got, []string{"tls-shop-a"}) {
+		t.Errorf("secrets = %v, want [tls-shop-a]", got)
 	}
 }

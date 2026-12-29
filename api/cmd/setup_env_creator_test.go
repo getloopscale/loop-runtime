@@ -25,9 +25,13 @@ func TestTheEnvironmentCreatorRegistersOnlyWithADatabase(t *testing.T) {
 	if without == nil || without.Registrar != nil || without.Plans != nil || without.Domains != nil {
 		t.Fatalf("without a database the creator is %+v, want none of them", without)
 	}
-	cfg := config.Config{BaseDomain: "apps.example", LeanResources: true}
-	if c := newEnvironmentCreator(cfg, deps, nil, nil, nil); c.BaseDomain != "apps.example" || !c.LeanResources {
-		t.Errorf("the creator has base domain %q and lean resources %v, want the renderer's", c.BaseDomain, c.LeanResources)
+	cfg := config.Config{BaseDomain: "apps.example", LeanResources: true, CustomDomainTLS: "edge"}
+	if c := newEnvironmentCreator(cfg, deps, nil, nil, nil); c.BaseDomain != "apps.example" || !c.LeanResources || !c.CustomDomainTLSAtEdge {
+		t.Errorf("the creator has base domain %q, lean resources %v and custom domain TLS at the edge %v, want the renderer's",
+			c.BaseDomain, c.LeanResources, c.CustomDomainTLSAtEdge)
+	}
+	if c := newEnvironmentCreator(config.Config{CustomDomainTLS: "cell"}, deps, nil, nil, nil); c.CustomDomainTLSAtEdge {
+		t.Error("the creator puts a custom domain's TLS at the edge where the cell's Traefik ends it")
 	}
 	if newEnvironmentCreator(config.Config{}, nil, nil, nil, nil) != nil {
 		t.Error("a creator was built without a Tenant CR manager")

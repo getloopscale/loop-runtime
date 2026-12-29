@@ -12,6 +12,14 @@ import (
 // The negative controls: each mutant breaks one guard of the production code and names the
 // tests that must fail with it, and what they must say (see package mutationtest).
 var mutants = []mutationtest.Mutant{
+	{Name: "the note of a wait grows past what an Event takes", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "+room > eventNoteLimit {", To: "+room > 1<<20 {"}},
+		CaughtBy: []string{"TestTheNoteOfAWaitFitsAnEvent"},
+		Cause:    "past the 1024 an Event takes"},
+	{Name: "a pass that waits for attempts says nothing", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif len(open) > 0 {\n\t\ta.reportPending(ctx, release, env, open)\n\t}\n", To: ""}},
+		CaughtBy: []string{"TestAnUnansweredRootCreateIsNotSentAgain"},
+		Cause:    "reported nothing on the release"},
 	{Name: "a candidate is proven through the routes of the confirmed instance", Edits: []mutationtest.Edit{
 		{File: "componenthealth.go", From: "\tif p.Serving[c.Root.Name] != p.Roots[c.Root.Name] {\n", To: "\tif false {\n"}},
 		CaughtBy: []string{"TestARouteThatLeadsToTheConfirmedInstanceProvesNothingOfTheCandidate"},
@@ -181,7 +189,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestABindingThatIsNotTheOperatorsHoldStopsTheEnvironment"},
 		Cause:    "want ErrNotHeld"},
 	{Name: "a status write goes on over an attempt a lost answer left", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\topen, err := w.ResolvePending(ctx)\n\tif err != nil {\n\t\treturn nil, err\n\t}", To: "\topen, err := []barrier.OpenAttempt(nil), error(nil)\n\tif err != nil {\n\t\treturn nil, err\n\t}"}},
+		{File: "effects.go", From: "\topen, err := a.openAttempts(ctx, release, env, w)\n\tif err != nil {\n\t\treturn nil, err\n\t}", To: "\topen, err := []barrier.OpenAttempt(nil), error(nil)\n\t_ = a.openAttempts\n\tif err != nil {\n\t\treturn nil, err\n\t}"}},
 		CaughtBy: []string{"TestAStatusWriteAfterALostAnswerEndsItFirst"},
 		Cause:    "want the lost one ended first"},
 	{Name: "the hand back writes to a release that replaced the one read", Edits: []mutationtest.Edit{
@@ -546,7 +554,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestRootStoredWithoutItsUIDIsAdopted"},
 		Cause:    "want the stored root's"},
 	{Name: "the effects never end what an earlier pass left open", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\topen, err := w.ResolvePending(ctx)\n\tif err != nil {\n\t\treturn reconcile.Result{}, err", To: "\topen, err := []barrier.OpenAttempt(nil), error(nil)\n\t_ = w.ResolvePending\n\tif err != nil {\n\t\treturn reconcile.Result{}, err"}},
+		{File: "effects.go", From: "\topen, err := a.openAttempts(ctx, release, env, w)\n\tif err != nil {\n\t\treturn reconcile.Result{}, err", To: "\topen, err := []barrier.OpenAttempt(nil), error(nil)\n\t_ = a.openAttempts\n\tif err != nil {\n\t\treturn reconcile.Result{}, err"}},
 		CaughtBy: []string{"TestRootStoredWithoutItsUIDIsAdopted"},
 		Cause:    "attempts left open"},
 	{Name: "a root's UID that never reached the record is ignored", Edits: []mutationtest.Edit{

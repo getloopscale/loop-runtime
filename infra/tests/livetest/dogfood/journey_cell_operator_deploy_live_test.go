@@ -45,7 +45,6 @@ package dogfood
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -208,7 +207,7 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 		if cancel != nil {
 			cancel()
 		}
-		Expect(errors.Join(failures...)).ToNot(HaveOccurred(), "clean up")
+		Expect(ReportCleanupFailures(os.Stderr, "cell-operator-deploy", failures)).ToNot(HaveOccurred(), "clean up")
 	})
 
 	It("step 1: creates a project whose production environment the API registers for delivery on the operator's cell", func() {

@@ -413,8 +413,9 @@ func decodeProtobuf(body []byte) (sent, error) {
 	return s, nil
 }
 
-// outcomeOf reads an answer as the barrier does (barrier.FromAnswer): 2xx and every 4xx but
-// 408 are definite.
+// outcomeOf reads an answer by its code: 2xx and every 4xx but 408 are definite. The barrier
+// also ends an attempt on the admission chain's 500 (barrier.FromAnswer), which only the whole
+// status tells from another 500: the code alone leaves it indeterminate here.
 func outcomeOf(code int) Outcome {
 	switch {
 	case code >= 200 && code < 300:

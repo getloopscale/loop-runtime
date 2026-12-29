@@ -6,8 +6,11 @@ package barrier
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -17,7 +20,8 @@ type EvidenceKind string
 
 const (
 	// EvidenceAnswer: the operator received the attempt's own answer, and the answer is
-	// definite (2xx stored it, a 4xx other than 408 refused it).
+	// definite (2xx stored it, a 4xx other than 408 refused it, or the admission chain
+	// refused it before storage: admissionRefusal).
 	EvidenceAnswer EvidenceKind = "answer"
 	// EvidenceStoredUID: a read from the API server found the object with the UID the webhook
 	// recorded for this CREATE. Only the object this attempt stored carries that UID.
@@ -36,6 +40,9 @@ type Evidence struct {
 	Kind    EvidenceKind
 	// Code is the HTTP status of an answer or of an audit event.
 	Code int
+	// Admission is set when that answer is the admission chain's refusal (admissionRefusal):
+	// a 500 that is definite, unlike any other.
+	Admission bool
 	// UID and ResourceVersion are what a read found; Gone is set when it found no object.
 	UID             types.UID
 	ResourceVersion string
@@ -45,6 +52,9 @@ type Evidence struct {
 func (e Evidence) String() string {
 	switch e.Kind {
 	case EvidenceAnswer, EvidenceAudit:
+		if e.Admission {
+			return fmt.Sprintf("%s of %s: HTTP %d, refused by the admission chain", e.Kind, e.Attempt, e.Code)
+		}
 		return fmt.Sprintf("%s of %s: HTTP %d", e.Kind, e.Attempt, e.Code)
 	case EvidenceStoredUID:
 		return fmt.Sprintf("%s of %s: UID %s", e.Kind, e.Attempt, e.UID)
@@ -58,9 +68,45 @@ func (e Evidence) String() string {
 
 // definite reports whether an HTTP status says the request will never be stored later: 2xx
 // stored it, a 4xx other than 408 refused it. A 408, a 5xx (504 among them, which the API
-// server returns while the handler may still run) and no answer at all say nothing.
+// server returns while the handler may still run) and no answer at all say nothing, except
+// the one 500 admissionRefusal recognizes.
 func definite(code int) bool {
 	return (code >= 200 && code < 300) || (code >= 400 && code < 500 && code != 408)
+}
+
+// webhookCallFailed starts the one cause of the status the API server answers when its
+// admission chain cannot call a webhook whose failure policy is Fail: the dispatcher returns
+// apierrors.NewInternalError of a webhookutil.ErrCallingWebhook, whose message this is
+// (k8s.io/apiserver pkg/admission/plugin/webhook/validating/dispatcher.go and mutating's).
+const webhookCallFailed = `failed calling webhook "`
+
+// internalErrorPrefix starts the message of apierrors.NewInternalError, before its cause.
+const internalErrorPrefix = "Internal error occurred: "
+
+// admissionRefusal reports whether a status is that answer. The admission chain runs before
+// storage, in the handler that answers: mutating webhooks before the object reaches the
+// registry, validating ones in the registry's create and update validation, before the write
+// to etcd. A request whose chain failed is never stored, so the answer is definite (#1246).
+// Every other 5xx says nothing: a 504 comes while the handler may still run, and a 500 from
+// storage may follow a write etcd still applies. Only the exact shape NewInternalError gives
+// counts, never the code alone or a message: the code, the reason, one cause with no type
+// that is the dispatcher's, and the message built from it. client-go turns a 500 whose body is
+// not a Status into one with a typed cause (UnexpectedServerResponse) and another message, so
+// a proxy's text that reads like the dispatcher's is no such answer. This holds for the
+// resources kube-apiserver serves itself, built-in and custom ones, the only ones the barrier
+// fences: an aggregated API server answers on its own.
+func admissionRefusal(code int, reason metav1.StatusReason, message string, causes []metav1.StatusCause) bool {
+	return code == http.StatusInternalServerError && reason == metav1.StatusReasonInternalError &&
+		len(causes) == 1 && causes[0].Type == "" && strings.HasPrefix(causes[0].Message, webhookCallFailed) &&
+		message == internalErrorPrefix+causes[0].Message
+}
+
+// causesOf returns the causes of a status.
+func causesOf(s metav1.Status) []metav1.StatusCause {
+	if s.Details == nil {
+		return nil
+	}
+	return s.Details.Causes
 }
 
 // about checks that e is evidence of the end of a.
@@ -70,7 +116,7 @@ func (e Evidence) about(a Attempt) error {
 	}
 	switch e.Kind {
 	case EvidenceAnswer, EvidenceAudit:
-		if !definite(e.Code) {
+		if !definite(e.Code) && !(e.Admission && e.Code == http.StatusInternalServerError) {
 			return fmt.Errorf("%w: HTTP %d is not a definite answer", ErrEvidenceMismatch, e.Code)
 		}
 	case EvidenceStoredUID:
@@ -95,17 +141,20 @@ func (e Evidence) about(a Attempt) error {
 // broke) carries no answer.
 func FromAnswer(attempt string, err error) (Evidence, bool) {
 	code := 200
+	admission := false
 	if err != nil {
 		var status apierrors.APIStatus
 		if !errors.As(err, &status) {
 			return Evidence{}, false
 		}
-		code = int(status.Status().Code)
+		s := status.Status()
+		code = int(s.Code)
+		admission = admissionRefusal(code, s.Reason, s.Message, causesOf(s))
 	}
-	if !definite(code) {
+	if !definite(code) && !admission {
 		return Evidence{}, false
 	}
-	return Evidence{Attempt: attempt, Kind: EvidenceAnswer, Code: code}, true
+	return Evidence{Attempt: attempt, Kind: EvidenceAnswer, Code: code, Admission: admission}, true
 }
 
 // FromRead is the evidence a read of the attempt's object gives, if any; live is nil when the
@@ -187,14 +236,15 @@ func FromAudit(a Attempt, events []AuditEvent) (Evidence, bool, error) {
 		}
 		end = &ev
 	}
-	if end == nil || end.Stage == StagePanic || !definite(end.Code) {
+	admission := end != nil && admissionRefusal(end.Code, end.Reason, end.Message, end.Causes)
+	if end == nil || end.Stage == StagePanic || (!definite(end.Code) && !admission) {
 		return Evidence{}, false, nil
 	}
 	if (end.Code < 300 || a.Controller) && end.Annotations[annotation] != a.ID {
 		// A request the barrier did not admit as this attempt says nothing about it.
 		return Evidence{}, false, nil
 	}
-	return Evidence{Attempt: a.ID, Kind: EvidenceAudit, Code: end.Code}, true, nil
+	return Evidence{Attempt: a.ID, Kind: EvidenceAudit, Code: end.Code, Admission: admission}, true, nil
 }
 
 // ErrContradictoryEvidence is returned when the audit log holds an event for an attempt's

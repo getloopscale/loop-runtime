@@ -36,7 +36,7 @@ func (e *registrationEntries) HasProjectEnvironment(context.Context, string, str
 	return false, nil
 }
 
-func (e *registrationEntries) AuthorizeDeliveryHosts(context.Context, string, string, string, []string) (bool, error) {
+func (e *registrationEntries) AuthorizeDeliveryRoutes(context.Context, string, string, string, []string, []string) (bool, error) {
 	return false, errors.New("this test authorizes no hosts")
 }
 

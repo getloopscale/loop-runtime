@@ -106,6 +106,29 @@ func TestTheSlowestDeliveryChecksRunInDifferentGroups(t *testing.T) {
 	}
 }
 
+// The slowest checks of ApplyDesign, measured on pull request run 52427859257 (ubuntu-latest):
+// handoff-safety 200s, scale-alternate-safety 114s and recovery-safety 59s, of 1009s for the
+// whole of the one apply-design group. The merge group runs slower (325s, 189s and 95s), and
+// on run 52432889340 that group ran past its 22 minute step (#1246): each of the three leads a
+// group of its own.
+func TestTheSlowestApplyDesignChecksRunInDifferentGroups(t *testing.T) {
+	groupOf := deliveryChecks(t)
+	byGroup := map[string][]string{}
+	for _, config := range []string{"apply-design-handoff-safety", "apply-design-scale-alternate-safety", "apply-design-recovery-safety"} {
+		group, ok := groupOf[config]
+		if !ok {
+			t.Fatalf("check %s is not in the quick profile", config)
+		}
+		byGroup[group] = append(byGroup[group], config)
+	}
+	for group, configs := range byGroup {
+		if len(configs) > 1 {
+			sort.Strings(configs)
+			t.Errorf("group %s holds %s", group, strings.Join(configs, " and "))
+		}
+	}
+}
+
 func TestTheGateRefusesARunWithoutTheProofOfAnyDeliveryGroup(t *testing.T) {
 	matrix := deliveryMatrixGroups(t)
 	if len(matrix) < 2 {

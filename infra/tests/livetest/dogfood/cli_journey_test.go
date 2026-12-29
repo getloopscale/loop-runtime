@@ -4,12 +4,15 @@
 package dogfood
 
 import (
+	"context"
 	"encoding/base64"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Hermetic tests of what the CLI journey is built from. The journey itself
@@ -26,7 +29,7 @@ func TestDockerArgsPassTheTokenByNameOnly(t *testing.T) {
 	const token = "eyJ-secret-token-value"
 	runner := CLIRunner{Dir: "/tmp/cli", Image: CLINodeImage, APIURL: "https://cloud.example/engine", CloudURL: "https://cloud.example", Token: token}
 
-	args := runner.DockerArgs(true, CLIBinary(), "whoami", "--json")
+	args := runner.DockerArgs("loopscale-cli-test", true, CLIBinary(), "whoami", "--json")
 
 	joined := strings.Join(args, " ")
 	if strings.Contains(joined, token) {
@@ -41,6 +44,7 @@ func TestDockerArgsPassTheTokenByNameOnly(t *testing.T) {
 		{"--network", "host"},
 		{"-e", "LOOPSCALE_URL=https://cloud.example/engine"},
 		{"-e", "LOOPSCALE_CLOUD_URL=https://cloud.example"},
+		{"--name", "loopscale-cli-test"},
 	} {
 		if !containsPair(args, want[0], want[1]) {
 			t.Errorf("missing %s %s in %v", want[0], want[1], args)
@@ -50,7 +54,7 @@ func TestDockerArgsPassTheTokenByNameOnly(t *testing.T) {
 	if strings.Join(tail, " ") != CLINodeImage+" /work/node_modules/.bin/loopscale whoami --json" {
 		t.Errorf("the command after the image is %v", tail)
 	}
-	if !containsPair(runner.DockerArgs(false, "npm", "install"), "-w", "/work") {
+	if !containsPair(runner.DockerArgs("loopscale-cli-test", false, "npm", "install"), "-w", "/work") {
 		t.Errorf("a command outside the project does not run from /work")
 	}
 }
@@ -162,5 +166,93 @@ func TestCLIResultReportNamesAnEmptyStream(t *testing.T) {
 	report := CLIResult{ExitCode: 3}.Report()
 	if !strings.Contains(report, "stdout: (empty)") || !strings.Contains(report, "stderr: (empty)") {
 		t.Errorf("report %q does not say both streams were empty", report)
+	}
+}
+
+// fakeDocker writes a docker that logs every call to calls and, for "run",
+// sleeps until it is killed. rm prints rmMessage and exits with rmExit.
+func fakeDocker(t *testing.T, rmExit int, rmMessage string) (bin, calls string) {
+	t.Helper()
+	dir := t.TempDir()
+	calls = filepath.Join(dir, "calls")
+	bin = filepath.Join(dir, "docker")
+	script := "#!/bin/sh\necho \"$*\" >> " + calls + "\n" +
+		"case \"$1\" in\n" +
+		"run) exec sleep 30 ;;\n" +
+		"rm) echo '" + rmMessage + "' >&2; exit " + strconv.Itoa(rmExit) + " ;;\n" +
+		"esac\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin, calls
+}
+
+func runUntilTimeout(t *testing.T, bin string) error {
+	t.Helper()
+	runner := CLIRunner{Dir: t.TempDir(), Image: CLINodeImage, Docker: bin}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_, err := runner.Run(ctx, false, "npm", "install")
+	return err
+}
+
+// A killed docker client leaves its container running (a timed out step
+// kept deploying on staging), so Run removes the container it named.
+func TestRunRemovesItsContainerWhenTheContextEnds(t *testing.T) {
+	bin, calls := fakeDocker(t, 0, "")
+
+	if err := runUntilTimeout(t, bin); err == nil {
+		t.Fatal("Run returned no error for a command the context stopped")
+	}
+
+	raw, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("docker calls = %q, want a run and then a rm", lines)
+	}
+	run := strings.Fields(lines[0])
+	name := ""
+	for i := 0; i+1 < len(run); i++ {
+		if run[i] == "--name" {
+			name = run[i+1]
+		}
+	}
+	if !strings.HasPrefix(name, "loopscale-cli-") {
+		t.Fatalf("docker run names no container of its own: %q", lines[0])
+	}
+	if !strings.Contains(lines[0], "--rm") {
+		t.Errorf("docker run does not remove the container when it exits: %q", lines[0])
+	}
+	if lines[1] != "rm -f "+name {
+		t.Errorf("second docker call = %q, want rm -f %s", lines[1], name)
+	}
+}
+
+func TestRunFailsWhenItCannotRemoveItsContainer(t *testing.T) {
+	bin, _ := fakeDocker(t, 1, "Error response from daemon: cannot remove")
+
+	err := runUntilTimeout(t, bin)
+	if err == nil || !strings.Contains(err.Error(), "remove the container") || !strings.Contains(err.Error(), "cannot remove") {
+		t.Fatalf("Run error = %v, want one that says the container was not removed and why", err)
+	}
+}
+
+// --rm removes a container whose command ended on its own between the
+// timeout and the removal; that is not a failure to clean up.
+func TestRunAcceptsAContainerThatIsAlreadyGone(t *testing.T) {
+	bin, _ := fakeDocker(t, 1, "Error response from daemon: No such container: loopscale-cli-x")
+
+	err := runUntilTimeout(t, bin)
+	if err == nil || strings.Contains(err.Error(), "remove the container") {
+		t.Fatalf("Run error = %v, want the stopped command and no removal failure", err)
+	}
+}
+
+func TestEachRunNamesADifferentContainer(t *testing.T) {
+	if a, b := cliContainerName(), cliContainerName(); a == b {
+		t.Fatalf("two runs share the container name %q", a)
 	}
 }
