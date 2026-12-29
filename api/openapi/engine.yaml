@@ -1036,6 +1036,9 @@ paths:
       tags:
       - builds
       summary: Get build SBOM
+      description: >-
+        Lists each app of the build with sbom_status: pending while the SBOM is made after the
+        build completed, ready with its download_path, or failed with sbom_failure.
       responses:
         '200':
           description: get build sbom
@@ -1062,7 +1065,9 @@ paths:
         '200':
           description: the SBOM file
         '404':
-          description: the build has no SBOM for this app
+          description: the build has no such app, or its SBOM failed (the body says why)
+        '409':
+          description: the SBOM of the app is still being made after the build completed
         '502':
           description: the SBOM is recorded and the object store did not return it
   /api/v1/builds/stats:

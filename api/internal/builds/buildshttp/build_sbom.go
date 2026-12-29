@@ -21,7 +21,11 @@ import (
 
 // AppSBOMSummary is one entry in the /builds/:id/sbom response array.
 type AppSBOMSummary struct {
-	AppName        string `json:"app_name"`
+	AppName string `json:"app_name"`
+	// Status is ready, pending while the SBOM is made after the build completed, or failed.
+	Status string `json:"sbom_status"`
+	// Failure says why a failed SBOM is not there.
+	Failure        string `json:"sbom_failure,omitempty"`
 	SBOMFormat     string `json:"sbom_format,omitempty"`
 	ComponentCount int    `json:"component_count,omitempty"`
 	GeneratedAt    string `json:"generated_at,omitempty"`
@@ -47,6 +51,9 @@ type AppSBOMInfo struct {
 	SBOMComponentCount int
 	SBOMGeneratedAt    string
 	Signed             bool
+	// Status is the row's sbom_status (ready, pending or failed), Failure its reason.
+	Status  string
+	Failure string
 }
 
 // AppSBOMStore is the contract for reading per-app SBOM metadata.
@@ -95,9 +102,9 @@ func NewBuildSBOMHandler(
 // Tenant isolation: the tenant ID is read from middleware (request claims).
 // Cross-tenant queries return 404 (no existence leak per ADR-0014).
 //
-// Empty result (no SBOMs yet generated) returns 404 — not an empty array,
-// because /sbom on a build that has none is operationally indistinguishable
-// from a not-found build (consistent with /attestation behavior).
+// Each app of the build is listed with the status of its SBOM, and a ready one with its
+// download path. A build with no release app row returns 404, not an empty array, as
+// /attestation does.
 func (h *BuildSBOMHandler) Get(w http.ResponseWriter, r *http.Request) {
 	buildID := chi.URLParam(r, "id")
 	if buildID == "" {
@@ -127,18 +134,16 @@ func (h *BuildSBOMHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Filter out apps without an SBOM (legacy releases, signing only).
 	var apps []AppSBOMSummary
 	for _, in := range infos {
+		summary := AppSBOMSummary{AppName: in.AppName, Status: in.Status, Failure: in.Failure}
 		if in.SBOMS3Key == "" {
+			apps = append(apps, summary)
 			continue
 		}
-		summary := AppSBOMSummary{
-			AppName:        in.AppName,
-			SBOMFormat:     in.SBOMFormat,
-			ComponentCount: in.SBOMComponentCount,
-			GeneratedAt:    in.SBOMGeneratedAt,
-		}
+		summary.SBOMFormat = in.SBOMFormat
+		summary.ComponentCount = in.SBOMComponentCount
+		summary.GeneratedAt = in.SBOMGeneratedAt
 		if h.canServeFiles() {
 			summary.DownloadPath = "/api/v1/builds/" + url.PathEscape(buildID) + "/sbom/" + url.PathEscape(in.AppName) + "/download"
 		}
@@ -146,7 +151,7 @@ func (h *BuildSBOMHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(apps) == 0 {
-		http.Error(w, `{"error":"no SBOM available for this build"}`, http.StatusNotFound)
+		http.Error(w, `{"error":"this build has no release app"}`, http.StatusNotFound)
 		return
 	}
 
@@ -188,16 +193,27 @@ func (h *BuildSBOMHandler) Download(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"internal error"}`, http.StatusInternalServerError)
 		return
 	}
-	key := ""
-	for _, in := range infos {
-		if in.AppName == appName {
-			key = in.SBOMS3Key
+	var app *AppSBOMInfo
+	for i := range infos {
+		if infos[i].AppName == appName {
+			app = &infos[i]
 		}
 	}
-	if key == "" || !h.canServeFiles() {
+	switch {
+	case app == nil:
+		http.Error(w, `{"error":"this build has no such app"}`, http.StatusNotFound)
+		return
+	case app.SBOMS3Key == "" && app.Status == sbomPending:
+		writeSBOMRefusal(w, http.StatusConflict, "the SBOM of this app is still being made; try again in a minute", app)
+		return
+	case app.SBOMS3Key == "":
+		writeSBOMRefusal(w, http.StatusNotFound, "this app has no SBOM: "+app.Failure, app)
+		return
+	case !h.canServeFiles():
 		http.Error(w, `{"error":"no SBOM available for this app"}`, http.StatusNotFound)
 		return
 	}
+	key := app.SBOMS3Key
 
 	body, err := h.objects.Open(r.Context(), h.bucketName, key)
 	if err != nil {
@@ -214,4 +230,14 @@ func (h *BuildSBOMHandler) Download(w http.ResponseWriter, r *http.Request) {
 	if _, err := io.Copy(w, body); err != nil {
 		h.logger.Warn("sbom download interrupted", "build_id", buildID, "app", appName, "error", err)
 	}
+}
+
+const sbomPending = "pending"
+
+// writeSBOMRefusal answers a download of an SBOM that is not there with the reason and the
+// app's SBOM status.
+func writeSBOMRefusal(w http.ResponseWriter, code int, reason string, app *AppSBOMInfo) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": reason, "sbom_status": app.Status})
 }
