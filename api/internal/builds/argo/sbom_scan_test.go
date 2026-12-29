@@ -206,3 +206,24 @@ func TestTheSBOMScanScriptTellsAMissingImageFromAFailedScan(t *testing.T) {
 		})
 	}
 }
+
+// A scan whose Secret was never written (the Secret's create failed, and so did the delete of
+// the Workflow after it) would wait for its volume forever: it reads as stranded, for the
+// reconciler to delete and submit again.
+func TestAScanWithoutItsSecretIsStranded(t *testing.T) {
+	s, client := fakeScanCluster(t)
+	scan := testSBOMScan(0)
+	ctx := context.Background()
+	if err := s.SubmitSBOMScan(ctx, scan); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := s.SBOMScanResult(ctx, scan.Name()); err != nil || r.State != SBOMScanRunning {
+		t.Fatalf("a scan with its Secret reads %+v, %v; want running", r, err)
+	}
+	if err := client.Resource(secretGVRForTest).Namespace("argo").Delete(ctx, scan.registrySecretName(), metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := s.SBOMScanResult(ctx, scan.Name()); err != nil || r.State != SBOMScanStranded {
+		t.Errorf("a scan without its Secret reads %+v, %v; want stranded", r, err)
+	}
+}

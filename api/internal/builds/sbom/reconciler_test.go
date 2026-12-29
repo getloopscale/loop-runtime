@@ -358,3 +358,19 @@ func TestAPassReportsHowLongTheOldestPendingSBOMHasWaited(t *testing.T) {
 		t.Errorf("with nothing pending the oldest = %v s, want 0", got)
 	}
 }
+
+// A stranded scan is deleted without counting an attempt, and the next pass submits it again.
+func TestAStrandedScanIsSubmittedAgainWithoutCountingAnAttempt(t *testing.T) {
+	img := pendingImage(0)
+	h := newHarness(t, img)
+	name := scanOf(img).Name()
+	h.scans.scans[name] = argo.SBOMScanResult{State: argo.SBOMScanStranded}
+	h.pass(t)
+	if _, ok := h.scans.scans[name]; ok {
+		t.Fatalf("the stranded scan is still there: %v", h.calls)
+	}
+	h.pass(t)
+	if len(h.scans.submitted) != 1 || h.scans.submitted[0].Attempt != 0 || h.images.pending[digest].Attempts != 0 {
+		t.Errorf("after a stranded scan: submitted %+v, attempts %d; want attempt 0 again", h.scans.submitted, h.images.pending[digest].Attempts)
+	}
+}

@@ -184,6 +184,9 @@ func (r *Reconciler) settle(ctx context.Context, img store.SBOMImage) (string, i
 		return key, img.Attempts, r.submit(ctx, scan)
 	case argo.SBOMScanRunning:
 		return key, img.Attempts, nil
+	case argo.SBOMScanStranded:
+		// Not the scan's failure: no attempt is counted, and the next pass submits it again.
+		return key, img.Attempts, r.Scans.DeleteSBOMScan(ctx, scan.Name())
 	case argo.SBOMScanSucceeded:
 		if _, err := r.Store.MarkReady(ctx, img, store.SBOM{S3Key: result.S3Key, Format: result.Format, ComponentCount: result.ComponentCount}); err != nil {
 			return key, img.Attempts, err

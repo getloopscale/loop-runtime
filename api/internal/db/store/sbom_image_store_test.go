@@ -225,6 +225,28 @@ func TestSBOMImageStoreFindsAReadySBOMOfTheSameImage(t *testing.T) {
 	}
 }
 
+// The other order: a release that reused the image is pending while an earlier release of it
+// is made ready afterwards. The pending row gets that SBOM too.
+func TestSBOMImageStoreFindsAReadySBOMWrittenAfterThePendingRow(t *testing.T) {
+	ctx, tx := sbomTx(t)
+	ids := seedSBOMRows(t, ctx, tx, "sbom-later", []sbomRow{
+		{"tn-sbom-later", "proj-sbom-later", "api", sbomDigestA, "pending", 0},
+		{"tn-sbom-later", "proj-sbom-later", "api", sbomDigestA, "ready", 0},
+	})
+	s := NewSBOMImageStore(&db.PgxTxAdapter{Tx: tx})
+	img := SBOMImage{TenantID: "tn-sbom-later", ProjectRef: "proj-sbom-later", AppName: "api", Digest: sbomDigestA}
+	sbom, ok, err := s.ReadySBOM(ctx, img)
+	if err != nil || !ok || sbom.S3Key != "sbom/"+ids[1]+".cdx.json" {
+		t.Fatalf("ReadySBOM = %+v, %v, %v; want the later row's", sbom, ok, err)
+	}
+	if n, err := s.MarkReady(ctx, img, sbom); err != nil || n != 1 {
+		t.Fatalf("MarkReady = %d, %v; want the pending row", n, err)
+	}
+	if got := sbomStatuses(t, ctx, tx, ids); got[0] != "ready/0/sbom/"+ids[1]+".cdx.json" {
+		t.Errorf("the pending row became %s", got[0])
+	}
+}
+
 // An attempt is counted once: the image moves from the attempt seen to the next, and a
 // second count of the same attempt moves nothing.
 func TestSBOMImageStoreCountsAnAttemptOnce(t *testing.T) {

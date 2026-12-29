@@ -71,7 +71,9 @@ func (s SBOMScan) S3Key() string {
 	return fmt.Sprintf("sbom/%s/%s/%s/%s.cdx.json", s.TenantID, s.ProjectRef, s.AppName, strings.TrimPrefix(s.Digest, "sha256:"))
 }
 
-func (s SBOMScan) registrySecretName() string { return s.Name() + "-registry" }
+func (s SBOMScan) registrySecretName() string { return sbomScanSecretName(s.Name()) }
+
+func sbomScanSecretName(scan string) string { return scan + "-registry" }
 
 // sbomScanWorkflow is the Workflow of one scan.
 func (b *WorkflowBuilder) sbomScanWorkflow(s SBOMScan) (*forge.Workflow, error) {
@@ -173,6 +175,10 @@ const (
 	SBOMScanImageGone
 	// SBOMScanFailed: the scan failed for another reason, which may not happen again.
 	SBOMScanFailed
+	// SBOMScanStranded: the scan runs without its registry Secret, so its pod waits for a
+	// volume that never comes. SubmitSBOMScan deletes the Workflow when the Secret's create
+	// fails; this is a scan whose delete failed too.
+	SBOMScanStranded
 )
 
 // SBOMScanResult is a scan's state and, once it succeeded, what it wrote.
@@ -241,7 +247,18 @@ func (s *WorkflowSubmitter) SBOMScanResult(ctx context.Context, name string) (SB
 	if err != nil {
 		return SBOMScanResult{}, fmt.Errorf("argo: get SBOM scan %s: %w", name, err)
 	}
-	return sbomScanResultOf(wf.Object)
+	result, err := sbomScanResultOf(wf.Object)
+	if err != nil || result.State != SBOMScanRunning {
+		return result, err
+	}
+	_, err = s.client.Resource(secretGVR).Namespace(sbomScanNamespace).Get(ctx, sbomScanSecretName(name), metav1.GetOptions{})
+	if k8serrors.IsNotFound(err) {
+		return SBOMScanResult{State: SBOMScanStranded}, nil
+	}
+	if err != nil {
+		return SBOMScanResult{}, fmt.Errorf("argo: get the registry secret of SBOM scan %s: %w", name, err)
+	}
+	return result, nil
 }
 
 // sbomScanResultOf reads a scan Workflow's state from its status.
