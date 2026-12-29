@@ -22,6 +22,26 @@ manifest=$root/$name-$side.gate
 [ "$extra" != - ] || extra=""
 [ -d "$src" ] || { echo "gate-dispatch.sh: $src is missing; heavy-gate.sh start syncs it first" >&2; exit 2; }
 
+# The private modules the tree's go.sum files name (github.com/getloopscale, but loop-runtime's
+# own, which the tree holds), copied from this host's module cache into the tree as a module
+# proxy, which gate-job.sh reads: an EC2 runner has no GitHub credential and needs none. It goes
+# under node_modules/, which .gitignore keeps out of the commit heavy-run makes of the tree, and
+# gate-job.sh moves it out of the tree before any test runs. A module missing here stops the
+# dispatch, naming it.
+gomod=${HEAVY_GATE_GOMODCACHE:-$root/cache/gomod}
+while read -r mod ver; do
+  from=$gomod/cache/download/$mod/@v
+  to=$src/node_modules/.gate-goproxy/$mod/@v
+  mkdir -p "$to"
+  if [ "${ver%/go.mod}" != "$ver" ]; then files="${ver%/go.mod}.mod"; else files="$ver.mod $ver.zip $ver.info"; fi
+  for f in $files; do
+    [ -f "$from/$f" ] || { echo "gate-dispatch.sh: $mod@${ver%/go.mod} is not in $gomod ($from/$f); a job on an EC2 runner could not load it" >&2; exit 3; }
+    cp "$from/$f" "$to/$f"
+  done
+  echo "${ver%/go.mod}" >> "$to/list"
+  sort -u -o "$to/list" "$to/list"
+done < <(find "$src" -name go.sum -not -path '*/node_modules/*' -exec awk '$1 ~ /^github\.com\/getloopscale\// && $1 !~ /^github\.com\/getloopscale\/loop-runtime(\/|$)/ { print $1, $2 }' {} + | sort -u)
+
 # A cache entry lives two days: by then the base it was for is long behind.
 [ ! -d "$root/gate-cache" ] || find "$root/gate-cache" -mindepth 1 -maxdepth 1 -mmin +2880 -exec rm -rf {} +
 

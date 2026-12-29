@@ -14,7 +14,8 @@
 # read the repository work. The parts are the shards of infra, one per shard number in
 # infra/tests/{unit,charts}/testdata/ci-shards.tsv (infra-unit-0 ...), then pkg and api. All of
 # them queue at once and run side by side, in the free local slots and on the EC2 runners.
-# With infra, <name>-docker-infra-docker runs the head's Docker tests with HEAVY_RUN_DOCKER=1.
+# On the head, with HEAVY_RUN_DOCKER=1: infra's Docker tests (infra-docker) and, with api, ci.yml's
+# tenant-isolation job against PostgreSQL and Gitea (api-db).
 #
 # The base cache: a part that ran clean is kept on the ops host under the tree's SHA, develop's
 # tip, the job image and gate-job.sh, and a base part found there is not run again. Every agent
@@ -84,8 +85,11 @@ start)
   mapfile -t base_parts < <(parts "$repo" "$base" "$suites")
   side head "$head" "$repo" "$(cache "$head")" 0 - "${head_parts[@]}"
   side base "$base" "$repo" "$(cache "$base")" 1 - "${base_parts[@]}"
-  case " $suites " in *" infra "*) side docker "$head" "$repo" - 0 HEAVY_RUN_DOCKER=1 infra-docker ;; esac
-  echo "heavy-gate.sh: started $name: head $head, ${#head_parts[@]} parts; base $base, ${#base_parts[@]} parts$(case " $suites " in *" infra "*) echo "; the head's Docker tests" ;; esac)" ;;
+  docker_parts=()
+  case " $suites " in *" infra "*) docker_parts+=(infra-docker) ;; esac
+  case " $suites " in *" api "*) docker_parts+=(api-db) ;; esac
+  [ ${#docker_parts[@]} = 0 ] || side docker "$head" "$repo" - 0 HEAVY_RUN_DOCKER=1 "${docker_parts[@]}"
+  echo "heavy-gate.sh: started $name: head $head, ${#head_parts[@]} parts; base $base, ${#base_parts[@]} parts; Docker job: ${docker_parts[*]:-none}" ;;
 result)
   dirs=()
   for s in $(sides); do

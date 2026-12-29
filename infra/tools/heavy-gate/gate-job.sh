@@ -15,6 +15,8 @@
 #   infra-docker  only the tests that call dockertest.Require, for a job with a Docker daemon
 #                 (HEAVY_RUN_DOCKER=1 on an EC2 runner)
 #   pkg, api      go test ./... of pkg and api
+#   api-db        ci.yml's tenant-isolation job against PostgreSQL and Gitea, for a job with a
+#                 Docker daemon (see api_db)
 #
 # CI is set, as in CI: a test that skips outside CI fails here instead.
 #
@@ -27,7 +29,35 @@ set -uo pipefail
 root=${GATE_ROOT:-/work}
 cd "$root" || exit 2
 export CI=true GOWORK=off
-blind_lines='could not locate repo root|not a git repository|is no commit of|dubious ownership|executable file not found|needs [a-z0-9-]+ on PATH|Cannot connect to the Docker daemon|panic: test timed out|^GATE-BLIND: '
+# A package that does not build ([build failed]) or whose modules do not load ([setup failed]) ran
+# none of its tests, on either side; a test that finds no Docker daemon did not run either.
+blind_lines='could not locate repo root|not a git repository|is no commit of|dubious ownership|executable file not found|needs [a-z0-9-]+ on PATH|Cannot connect to the Docker daemon|docker does not answer|panic: test timed out|\[build failed\]|\[setup failed\]|could not read Username|^GATE-BLIND: '
+
+# The private modules gate-dispatch.sh brought from the ops host, as a module proxy: a runner
+# without the GitHub credential reads them there, and the public ones from the public proxy.
+# It is moved out of the tree first, so that no test that walks the tree reads it.
+gate_tmp=$(mktemp -d)
+if [ -d "$root/node_modules/.gate-goproxy" ]; then
+  mv "$root/node_modules/.gate-goproxy" "$gate_tmp/goproxy"
+  [ -n "$(ls -A "$root/node_modules")" ] || rmdir "$root/node_modules"
+  export GOPROXY="file://$gate_tmp/goproxy,https://proxy.golang.org" GOPRIVATE='' GONOPROXY='' GONOSUMDB=github.com/getloopscale
+fi
+
+# CI's Go workspace (.github/actions/private-go-workspace): go.work with the private contracts
+# module checked out beside the tree, at the version api/go.mod requires. GOWORK=off resolves
+# modules otherwise (cmd/loop-runtime-ops does not declare pgx, api/go.sum lacks lines go.work
+# supplies), so the jobs use the same workspace, built outside the tree.
+if [ -f "$root/go.work" ]; then
+  contracts=github.com/getloopscale/contracts
+  version=$(awk -v m="$contracts" '$1 == m { print $2; exit } $1 == "require" && $2 == m { print $3; exit }' "$root/api/go.mod")
+  dir=$(cd "$root/api" && GOWORK=off go mod download -json "$contracts@$version" | sed -n 's/^[[:space:]]*"Dir": "\(.*\)",$/\1/p')
+  [ -n "$dir" ] && [ -d "$dir" ] || { echo "GATE-BLIND: cannot download $contracts@$version for CI's Go workspace"; exit 4; }
+  cp -r "$dir" "$gate_tmp/loop-runtime-contracts"
+  chmod -R u+w "$gate_tmp/loop-runtime-contracts"
+  sed -E "s#\.\./loop-runtime-contracts#$gate_tmp/loop-runtime-contracts#; s#^([[:space:]]*)\./#\1$root/#" "$root/go.work" > "$gate_tmp/go.work"
+  [ ! -f "$root/go.work.sum" ] || cp "$root/go.work.sum" "$gate_tmp/go.work.sum"
+  export GOWORK=$gate_tmp/go.work
+fi
 
 git rev-parse --show-toplevel > /dev/null 2>&1 || { echo "GATE-BLIND: $root has no .git; start the job with HEAVY_RUN_GIT=1"; exit 4; }
 
@@ -60,6 +90,7 @@ infra() {
 
 infra_docker() {
   local pkg docker r=0
+  docker info > /dev/null 2>&1 || { echo "GATE-BLIND: no Docker daemon answers in this job; it needs HEAVY_RUN_DOCKER=1"; return 2; }
   cd infra/tests || return 2
   for pkg in unit charts; do
     docker=$(docker_tests "$pkg") || return 2
@@ -70,12 +101,81 @@ infra_docker() {
   return $r
 }
 
+# api-db: ci.yml's tenant-isolation job. PostgreSQL and Gitea at the images ci.yml pins, the
+# roles and the migration chain, schema.gen.sql against the database the chain built, the
+# posture in the catalogue, then the integration tests, the database tests of the api packages
+# and the GitOps pusher, with the settings that turn a missing service into a failure instead of
+# a skip. It needs a Docker daemon (HEAVY_RUN_DOCKER=1). A service that does not start, or a tool
+# that does not install, is a blind spot; a step that fails is a failure.
+# shellcheck disable=SC2329 # roles, migrations and posture are called through step
+api_db() {
+  local wf=.github/workflows/ci.yml pg_image gitea_image pg gitea token r=0
+  docker info > /dev/null 2>&1 || { echo "GATE-BLIND: no Docker daemon answers in this job; it needs HEAVY_RUN_DOCKER=1"; return 2; }
+  pg_image=$(grep -m 1 -oE 'mirror\.gcr\.io/library/postgres:[^ ]+@sha256:[0-9a-f]{64}' "$wf")
+  gitea_image=$(grep -m 1 -oE 'docker\.gitea\.com/gitea:[^ ]+@sha256:[0-9a-f]{64}' "$wf")
+  [ -n "$pg_image" ] && [ -n "$gitea_image" ] || { echo "GATE-BLIND: $wf pins no PostgreSQL or Gitea image the gate knows"; return 2; }
+  pg=gate-postgres-$$ gitea=gate-gitea-$$
+  # shellcheck disable=SC2064 # the names are fixed now
+  trap "docker rm -f $pg $gitea > /dev/null 2>&1" RETURN
+  docker run -d --name "$pg" -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=loop_runtime_test -p 5432:5432 "$pg_image" > /dev/null ||
+    { echo "GATE-BLIND: PostgreSQL did not start"; return 2; }
+  docker run -d --name "$gitea" -e GITEA__security__INSTALL_LOCK=true -e GITEA__database__DB_TYPE=sqlite3 \
+    -e GITEA__server__ROOT_URL=http://localhost:3000/ -e GITEA__server__HTTP_PORT=3000 -p 3000:3000 "$gitea_image" > /dev/null ||
+    { echo "GATE-BLIND: Gitea did not start"; return 2; }
+  for _ in $(seq 60); do docker exec "$pg" pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 2; done
+  docker exec "$pg" pg_isready -q -U postgres -h 127.0.0.1 || { echo "GATE-BLIND: PostgreSQL is not ready after 120 s"; return 2; }
+  for _ in $(seq 60); do docker exec "$gitea" curl -fsS http://localhost:3000/api/healthz > /dev/null 2>&1 && break; sleep 2; done
+  docker exec "$gitea" curl -fsS http://localhost:3000/api/healthz > /dev/null || { echo "GATE-BLIND: Gitea is not ready after 120 s"; return 2; }
+  GOBIN=$gate_tmp/migrate go install -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.19.1 ||
+    { echo "GATE-BLIND: golang-migrate v4.19.1 did not install"; return 2; }
+  (cd cmd/loop-runtime-ops && go build -o "$gate_tmp/loop-runtime-ops" .) || { echo "--- FAIL: step build cmd/loop-runtime-ops"; return 1; }
+
+  psql() { docker exec -i -e PGPASSWORD=postgres "$pg" psql -U postgres -h 127.0.0.1 -d loop_runtime_test -v ON_ERROR_STOP=1 "$@"; }
+  step() { local name=$1; shift; echo "=== step $name"; "$@" || { echo "--- FAIL: step $name"; r=1; }; }
+  roles() { psql -q < api/internal/db/testdata/test-roles.sql && psql -q -c "ALTER DATABASE loop_runtime_test OWNER TO loop_runtime"; }
+  migrations() { "$gate_tmp/migrate/migrate" -path api/internal/db/migrations -database "postgres://loop_runtime:loop_runtime@localhost:5432/loop_runtime_test?sslmode=disable" up; }
+  posture() {
+    local rls forced open
+    read -r rls forced open <<< "$(psql -tAF' ' -c "SELECT
+      (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r' AND c.relrowsecurity),
+      (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r' AND c.relforcerowsecurity),
+      (SELECT count(*) FROM pg_policy p WHERE pg_get_expr(p.polqual, p.polrelid) LIKE '%IS NULL%' OR pg_get_expr(p.polqual, p.polrelid) LIKE '%''''::text%');")"
+    echo "rls_enabled=$rls forced=$forced fail_open_policies=$open"
+    [ "$open" -eq 0 ] && [ "$rls" -ge 30 ] && [ "$forced" -ge 30 ]
+  }
+  local owner='postgres://loop_runtime:loop_runtime@localhost:5432/loop_runtime_test?sslmode=disable'
+  local api='postgres://loop_runtime_api:loop-runtime-api@localhost:5432/loop_runtime_test?sslmode=disable'
+  local worker='postgres://loop_runtime_worker:loop-runtime-worker@localhost:5432/loop_runtime_test?sslmode=disable'
+  local super='postgres://postgres:postgres@localhost:5432/loop_runtime_test?sslmode=disable'
+  step "roles" roles
+  step "migrations" migrations
+  step "schema.gen.sql matches the migrations" "$gate_tmp/loop-runtime-ops" quality render-schema-gen-sql --verify-container "$pg" --verify-database loop_runtime_test
+  step "posture in the catalogue" posture
+  step "integration" env -C api DATABASE_URL="$owner" LOOP_RUNTIME_API_DATABASE_URL="$api" LOOP_RUNTIME_WORKER_DATABASE_URL="$worker" \
+    LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL="$super" LOOP_RUNTIME_RLS_AUDIT_REQUIRE=1 LOOP_RUNTIME_MIGRATE_BIN="$gate_tmp/migrate/migrate" \
+    go test ./tests/integration/ -count=1 -v
+  step "database tests of the api packages" env -C api LOOP_RUNTIME_TEST_SERVICES=postgres DATABASE_URL="$owner" LOOP_RUNTIME_API_DATABASE_URL="$api" \
+    LOOP_RUNTIME_WORKER_DATABASE_URL="$worker" LOOP_RUNTIME_E2E_DATABASE_URL="$worker" LOOP_RUNTIME_E2E_WORKER_DATABASE_URL="$worker" \
+    LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL="$super" go test -count=1 -p 1 -v ./internal/db/... ./internal/lock/...
+  docker exec -u git "$gitea" gitea admin user create --admin --username loop-runtime-ci \
+    --password "$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" --email ci@loop-runtime.test --must-change-password=false > /dev/null ||
+    { echo "GATE-BLIND: the Gitea admin was not created"; return 2; }
+  token=$(docker exec -u git "$gitea" gitea admin user generate-access-token --username loop-runtime-ci --token-name ci --scopes all --raw) ||
+    { echo "GATE-BLIND: the Gitea token was not created"; return 2; }
+  docker exec "$gitea" curl -fsS -X POST -H "Authorization: token $token" -H 'Content-Type: application/json' \
+    -d '{"username":"loop-runtime"}' http://localhost:3000/api/v1/orgs > /dev/null || { echo "GATE-BLIND: the Gitea organization was not created"; return 2; }
+  step "GitOps pusher against Gitea" env -C api LOOP_RUNTIME_TEST_SERVICES=gitea GITEA_TEST_URL=http://localhost:3000 GITEA_TEST_TOKEN="$token" \
+    go test -count=1 -v ./internal/gitops/
+  return $r
+}
+
 rc=0
 rm -f "$root/gate.done"
 for s in ${GATE_SUITES:-infra pkg api}; do
   case $s in
     infra) (infra) > "$root/$s.log" 2>&1 ;;
     infra-docker) (infra_docker) > "$root/$s.log" 2>&1 ;;
+    api-db) (api_db) > "$root/$s.log" 2>&1 ;;
     infra-unit-[0-9]* | infra-charts-[0-9]*)
       part=${s#infra-}
       (infra "${part%-*}" "${part##*-}") > "$root/$s.log" 2>&1 ;;
@@ -86,7 +186,7 @@ for s in ${GATE_SUITES:-infra pkg api}; do
   echo "$s rc=$?"
   grep -E '^(--- FAIL|FAIL\s)' "$root/$s.log" | sed 's/ (.*//; s/\t[0-9.]*s$//' | sort -u > "$root/$s.fails"
   if grep -E "$blind_lines" "$root/$s.log" > "$root/$s.blind"; then
-    echo "GATE-BLIND: $s has $(wc -l < "$root/$s.blind") lines of tests that cannot read the repository, find a tool, reach Docker or finish in time (see $s.blind)"
+    echo "GATE-BLIND: $s has $(wc -l < "$root/$s.blind") lines of tests that cannot read the repository, find a tool, reach Docker or finish in time (see $s.blind), the first: $(head -n 1 "$root/$s.blind")"
     rc=4
   fi
 done

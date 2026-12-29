@@ -5,8 +5,8 @@
 # gate-verdict.sh <head-dir> <base-dir> [<docker-dir>]: the verdict of a heavy-run gate, from the
 # directories gate-job.sh wrote. It prints the failures only the head has and those only the
 # base has, then VERDICT GREEN (exit 0) or VERDICT RED (exit 1). GREEN needs every side to have
-# run to the end, no GATE-BLIND line on the head or the Docker job, no failure the base lacks
-# and, when the head ran infra, a Docker job with no failure. A test that could not run is never
+# run to the end, no GATE-BLIND line on either side or in the Docker job, no failure the base lacks
+# and, for infra and api on the head, a Docker job that ran their Docker suites with no failure. A test that could not run is never
 # green.
 set -uo pipefail
 [ $# -ge 2 ] && [ $# -le 3 ] || { echo "usage: gate-verdict.sh <head-dir> <base-dir> [<docker-dir>]" >&2; exit 2; }
@@ -21,6 +21,7 @@ for f in "$head"/*.fails; do
   [ -e "$f" ] || { red "$head has no suite"; break; }
   s=$(basename "$f" .fails)
   [ -s "$head/$s.blind" ] && red "$s on the head has GATE-BLIND lines ($head/$s.blind)"
+  [ -s "$base/$s.blind" ] && red "$s on the base has GATE-BLIND lines ($base/$s.blind): a failure both sides share there proves nothing"
   if [ ! -f "$base/$s.fails" ]; then
     red "the base ran no $s"
     continue
@@ -31,12 +32,17 @@ for f in "$head"/*.fails; do
   echo "base-only $s:"
   comm -23 "$base/$s.fails" "$f"
 done
-if [ -n "$docker" ]; then
-  [ -f "$docker/infra-docker.fails" ] || red "the Docker job ran no infra-docker"
-  [ -s "$docker/infra-docker.blind" ] && red "the Docker job has GATE-BLIND lines"
-  [ -s "$docker/infra-docker.fails" ] && { cat "$docker/infra-docker.fails"; red "the Docker tests fail"; }
-elif [ -f "$head/infra.fails" ]; then
-  red "the head ran infra and no Docker job ran its Docker tests"
-fi
+# The suites of the head whose tests need a Docker daemon, and the Docker job's suite for each:
+# infra's Docker tests, and api's tests against PostgreSQL and Gitea, which skip without them.
+for pair in infra:infra-docker api:api-db; do
+  s=${pair%%:*} d=${pair#*:}
+  [ -f "$head/$s.fails" ] || continue
+  if [ -z "$docker" ] || [ ! -f "$docker/$d.fails" ]; then
+    red "the head ran $s and no Docker job ran $d"
+    continue
+  fi
+  [ -s "$docker/$d.blind" ] && red "the Docker job's $d has GATE-BLIND lines ($docker/$d.blind)"
+  [ -s "$docker/$d.fails" ] && { cat "$docker/$d.fails"; red "the Docker job's $d fails"; }
+done
 echo "VERDICT $verdict"
 [ $verdict = GREEN ]

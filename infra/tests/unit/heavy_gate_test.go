@@ -4,7 +4,10 @@
 package unit
 
 import (
+	"archive/zip"
+	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -187,7 +190,7 @@ func TestTheGateIsRedOnAFailureOnlyTheHeadHas(t *testing.T) {
 			t.Fatalf("gate-job.sh exited %d on a side with no blind spot:\n%s", code, out)
 		}
 	}
-	if out, code := docker.job("infra-docker", "FIXTURE_DAEMON=1"); code != 0 {
+	if out, code := docker.job("infra-docker", "FIXTURE_DAEMON=1", gateDaemon(t)); code != 0 {
 		t.Fatalf("the Docker job exited %d:\n%s", code, out)
 	}
 
@@ -208,7 +211,7 @@ func TestTheGateRunsTheDockerTestsInTheirOwnJob(t *testing.T) {
 		t.Fatalf("the infra suite ran the Docker test where there is no daemon (exit %d):\n%s", code, out)
 	}
 	noDaemon := newGateTree(t, gateUnitPasses).commit()
-	if out, code := noDaemon.job("infra-docker"); code != 0 {
+	if out, code := noDaemon.job("infra-docker", gateDaemon(t)); code != 0 {
 		t.Fatalf("the Docker job exited %d:\n%s", code, out)
 	}
 
@@ -287,7 +290,7 @@ func TestTheGateComparesTheShardsOfASideAsOneSuite(t *testing.T) {
 			}
 		}
 	}
-	if out, code := docker.job("infra-docker", "FIXTURE_DAEMON=1"); code != 0 {
+	if out, code := docker.job("infra-docker", "FIXTURE_DAEMON=1", gateDaemon(t)); code != 0 {
 		t.Fatalf("the Docker job exited %d:\n%s", code, out)
 	}
 	ended := gateJobOut(t, true)
@@ -372,5 +375,234 @@ func TestTheGateKeepsOnlyACleanBasePart(t *testing.T) {
 		if got := err == nil; got != c.want {
 			t.Errorf("%s is kept: %v, want %v (%s)", c.why, got, c.want, c.path)
 		}
+	}
+}
+
+// A package that does not build proves nothing, though the base fails the same way: its tests
+// never ran on either side.
+func TestTheGateStopsWhenAPackageDoesNotBuild(t *testing.T) {
+	g := newGateTree(t, gateUnitPasses)
+	g.write("infra/tests/unit/broken_test.go", "package unit\n\nfunc TestBroken(t *testing.T) { undefined() }\n")
+	out, code := g.commit().job("infra")
+	assertBlind(t, out, code, "the unit package does not build")
+}
+
+// A module the job cannot download (a private one, on a runner without the credential) leaves
+// every package that needs it as [setup failed].
+func TestTheGateStopsWhenAModuleCannotBeDownloaded(t *testing.T) {
+	g := newGateTree(t, gateUnitPasses)
+	g.write("infra/tests/go.mod", "module github.com/getloopscale/loop-runtime/infra/tests\n\ngo 1.26\n\nrequire github.com/getloopscale/gate-fixture v1.0.0\n")
+	g.write("infra/tests/unit/needs_module_test.go", "package unit\n\nimport _ \"github.com/getloopscale/gate-fixture\"\n")
+	out, code := g.commit().job("infra", "GOPROXY=off", "GOFLAGS=-mod=mod")
+	assertBlind(t, out, code, "a module cannot be downloaded")
+}
+
+// A Docker test that finds no daemon did not run: the Docker job stops before it, and a declared
+// test that reaches dockertest.Require without a daemon anywhere else is a blind spot too.
+func TestTheGateStopsWhereNoDockerDaemonAnswers(t *testing.T) {
+	g := newGateTree(t, gateUnitPasses).commit()
+	out, code := g.job("infra-docker", "PATH="+gateFakeDocker(t, 1)+":"+os.Getenv("PATH"))
+	assertBlind(t, out, code, "the Docker job has no daemon")
+	out, code = g.job("api-db", "PATH="+gateFakeDocker(t, 1)+":"+os.Getenv("PATH"))
+	assertBlind(t, out, code, "the database suite has no daemon")
+	if !strings.Contains(out, "no Docker daemon answers") {
+		t.Errorf("the database suite's GATE-BLIND line does not say the daemon is missing:\n%s", out)
+	}
+
+	run := newGateTree(t, gateUnitWith(`	t.Fatalf("docker does not answer, and CI must run this test: exit status 1")`)).commit()
+	out, code = run.job("infra")
+	assertBlind(t, out, code, "a test says docker does not answer")
+}
+
+// gateFakeDocker puts a docker on PATH that exits with code.
+func gateFakeDocker(t *testing.T, code int) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(fmt.Sprintf("#!/bin/sh\nexit %d\n", code)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// The base fails the same way only proves the base is blind too: the verdict is RED.
+func TestTheGateIsRedWhenTheBaseIsBlind(t *testing.T) {
+	clean := newGateTree(t, gateUnitPasses).commit()
+	blind := newGateTree(t, gateUnitWith(`	t.Fatal("exec: \"helm\": executable file not found in $PATH")`)).commit()
+	docker := newGateTree(t, gateUnitPasses).commit()
+	if out, code := clean.job("infra"); code != 0 {
+		t.Fatalf("gate-job.sh exited %d:\n%s", code, out)
+	}
+	blind.job("infra")
+	if out, code := docker.job("infra-docker", "FIXTURE_DAEMON=1", gateDaemon(t)); code != 0 {
+		t.Fatalf("the Docker job exited %d:\n%s", code, out)
+	}
+	if out, code := verdict(t, clean.dir, blind.dir, docker.dir); code != 1 || !strings.Contains(out, "base") {
+		t.Errorf("gate-verdict.sh exited %d on a blind base, want 1 naming the base:\n%s", code, out)
+	}
+}
+
+// gateDaemon is the PATH of a Docker job whose daemon answers.
+func gateDaemon(t *testing.T) string {
+	t.Helper()
+	return "PATH=" + gateFakeDocker(t, 0) + ":" + os.Getenv("PATH")
+}
+
+const gateFixtureModule = "github.com/getloopscale/gate-fixture"
+
+// gateModuleProxy writes gate-fixture v1.0.0 in the layout of a module cache's download
+// directory, which is also a module proxy's, under dir.
+func gateModuleProxy(t *testing.T, dir string) {
+	t.Helper()
+	gateModuleProxyOf(t, dir, gateFixtureModule)
+}
+
+// gateModuleProxyOf writes module at v1.0.0, with one package of the module's base name.
+func gateModuleProxyOf(t *testing.T, dir, module string) {
+	t.Helper()
+	gateFixtureModule := module
+	at := filepath.Join(dir, "cache", "download", gateFixtureModule, "@v")
+	if err := os.MkdirAll(at, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mod := "module " + gateFixtureModule + "\n\ngo 1.26\n"
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	for name, body := range map[string]string{"go.mod": mod, "fixture.go": "package " + strings.ReplaceAll(filepath.Base(module), "-", "") + "\n\nconst Name = \"" + module + "\"\n"} {
+		w, err := z.Create(gateFixtureModule + "@v1.0.0/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string][]byte{"v1.0.0.mod": []byte(mod), "v1.0.0.zip": buf.Bytes(), "v1.0.0.info": []byte(`{"Version":"v1.0.0"}`), "list": []byte("v1.0.0\n")} {
+		if err := os.WriteFile(filepath.Join(at, name), body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// dispatch runs gate-dispatch.sh for one part on a host root with a heavy-run that only records
+// what it was asked, and the module cache gomod.
+func dispatch(t *testing.T, src, gomod string) (string, string, int) {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.Rename(src, filepath.Join(root, "g-head-src")); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "heavy-run"), []byte("#!/bin/sh\necho \"heavy-run: $1 exited 0\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "tools", "heavy-gate", "gate-dispatch.sh"), "g", "head", "go", "-", "0", "-", "infra-unit-0")
+	cmd.Env = append(os.Environ(), "HEAVY_GATE_ROOT="+root, "HEAVY_GATE_GOMODCACHE="+gomod, "PATH="+bin+":"+os.Getenv("PATH"))
+	out, code := exitOf(t, cmd)
+	return filepath.Join(root, "g-head-infra-unit-0"), out, code
+}
+
+// An EC2 runner has no GitHub credential for the private modules. The job's tree brings them
+// from the ops host's module cache as a module proxy, and a private module missing there stops
+// the dispatch with its name instead of a job whose packages cannot load.
+func TestTheGateBringsThePrivateModulesToTheJob(t *testing.T) {
+	gomod := t.TempDir()
+	gateModuleProxy(t, gomod)
+	tree := func() string {
+		src := t.TempDir()
+		sum := gateFixtureModule + " v1.0.0 h1:x=\n" + gateFixtureModule + " v1.0.0/go.mod h1:y=\n"
+		if err := os.WriteFile(filepath.Join(src, "go.sum"), []byte(sum), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return src
+	}
+	job, out, code := dispatch(t, tree(), gomod)
+	if code != 0 {
+		t.Fatalf("gate-dispatch.sh exited %d:\n%s", code, out)
+	}
+	for _, name := range []string{"v1.0.0.mod", "v1.0.0.zip", "v1.0.0.info", "list"} {
+		if _, err := os.Stat(filepath.Join(job, "node_modules", ".gate-goproxy", gateFixtureModule, "@v", name)); err != nil {
+			t.Errorf("the job's tree has no %s of %s: %v\n%s", name, gateFixtureModule, err, out)
+		}
+	}
+	if _, out, code := dispatch(t, tree(), t.TempDir()); code == 0 || !strings.Contains(out, gateFixtureModule+"@v1.0.0") {
+		t.Errorf("gate-dispatch.sh exited %d with the private module missing from the ops host, want an error naming it:\n%s", code, out)
+	}
+}
+
+// With the proxy in its tree, a job where the private module cannot be fetched from GitHub (a
+// runner without the credential) builds and runs its tests.
+func TestTheGateReadsThePrivateModulesFromTheProxy(t *testing.T) {
+	g := newGateTree(t, gateUnitPasses)
+	g.write("infra/tests/go.mod", "module github.com/getloopscale/loop-runtime/infra/tests\n\ngo 1.26\n\nrequire "+gateFixtureModule+" v1.0.0\n")
+	g.write("infra/tests/unit/needs_module_test.go", "package unit\n\nimport _ \""+gateFixtureModule+"\"\n")
+	proxy := t.TempDir()
+	gateModuleProxy(t, proxy)
+	if err := os.MkdirAll(filepath.Join(g.dir, "node_modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(proxy, "cache", "download"), filepath.Join(g.dir, "node_modules", ".gate-goproxy")); err != nil {
+		t.Fatal(err)
+	}
+	out, code := g.commit().job("infra", "GOPRIVATE=github.com/getloopscale/*", "GOFLAGS=-mod=mod -modcacherw", "GOMODCACHE="+t.TempDir())
+	if code != 0 {
+		t.Errorf("gate-job.sh exited %d with the private module in the tree's proxy, want 0:\n%s", code, out)
+	}
+}
+
+// CI builds in a Go workspace with the private contracts module beside the tree
+// (.github/actions/private-go-workspace), and a module may import contracts without requiring
+// it in its own go.mod: the job builds the same workspace, so such a package builds there too.
+func TestTheGateBuildsInCIsGoWorkspace(t *testing.T) {
+	const contracts = "github.com/getloopscale/contracts"
+	g := newGateTree(t, "package unit\n\nimport (\n\t\"testing\"\n\n\t\""+contracts+"\"\n)\n\nfunc TestPasses(t *testing.T) { _ = contracts.Name }\n\nfunc TestUnderGate(t *testing.T) {}\n")
+	g.write("go.work", "go 1.26\n\nuse (\n\t../loop-runtime-contracts\n\t./infra/tests\n)\n")
+	g.write("api/go.mod", "module github.com/getloopscale/loop-runtime/api\n\ngo 1.26\n\nrequire "+contracts+" v1.0.0\n")
+	proxy := t.TempDir()
+	gateModuleProxyOf(t, proxy, contracts)
+	if err := os.MkdirAll(filepath.Join(g.dir, "node_modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(proxy, "cache", "download"), filepath.Join(g.dir, "node_modules", ".gate-goproxy")); err != nil {
+		t.Fatal(err)
+	}
+	out, code := g.commit().job("infra-unit-0", "GOFLAGS=-modcacherw", "GOMODCACHE="+t.TempDir())
+	if code != 0 || strings.Contains(out, "rc=1") {
+		t.Errorf("gate-job.sh exited %d on a package that builds only in CI's workspace, want 0 and rc=0:\n%s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(g.dir, "node_modules")); err == nil {
+		t.Errorf("the module proxy stayed in the tree, where tests that walk it read it")
+	}
+}
+
+// The api suite runs without PostgreSQL, where the database tests skip: a head that ran api is
+// GREEN only with a Docker job that ran them against a database (api-db).
+func TestTheGateIsRedWhenTheDatabaseTestsDidNotRun(t *testing.T) {
+	head, docker := t.TempDir(), t.TempDir()
+	for dir, files := range map[string][]string{head: {"api.fails", "api.blind", "gate.done"}, docker: {"gate.done"}} {
+		for _, f := range files {
+			if err := os.WriteFile(filepath.Join(dir, f), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if out, code := verdict(t, head, head, docker); code != 1 || !strings.Contains(out, "no Docker job ran api-db") {
+		t.Errorf("gate-verdict.sh exited %d on a head that ran api without api-db, want 1 naming api-db:\n%s", code, out)
+	}
+	for _, f := range []string{"api-db.fails", "api-db.blind"} {
+		if err := os.WriteFile(filepath.Join(docker, f), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, code := verdict(t, head, head, docker); code != 0 {
+		t.Errorf("gate-verdict.sh exited %d with api-db clean, want 0:\n%s", code, out)
+	}
+	if err := os.WriteFile(filepath.Join(docker, "api-db.fails"), []byte("--- FAIL: step migrations\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := verdict(t, head, head, docker); code != 1 || !strings.Contains(out, "step migrations") {
+		t.Errorf("gate-verdict.sh exited %d with a failing api-db step, want 1 naming it:\n%s", code, out)
 	}
 }
