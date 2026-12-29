@@ -83,6 +83,10 @@ journey_max="${DEV_LOOP_JOURNEY_SECONDS:-${journey_seconds[$journey]:-}}"
 checkout="${DEV_LOOP_DEPLOY_CHECKOUT:-/var/lib/loop-runtime-staging/deploy/checkout}"
 deploy_state="${DEV_LOOP_DEPLOY_STATE:-/var/lib/loop-runtime-staging/deploy}"
 repo_url="${DEV_LOOP_REPO:-https://github.com/getloopscale/loop-runtime.git}"
+# GitHub, for the staging/validate of the commit staging runs, with the deployer's own token.
+github_api="${DEV_LOOP_GITHUB_API:-https://api.github.com}"
+github_repo="${DEV_LOOP_GITHUB_REPO:-getloopscale/loop-runtime}"
+github_token_cmd="${DEV_LOOP_GITHUB_TOKEN_CMD:-/usr/local/lib/loop-runtime-staging/github-token.sh}"
 registry="${DEV_LOOP_REGISTRY:-ghcr.io/getloopscale}"
 stub_port="${DEV_LOOP_STUB_PORT:-18999}"
 kenv="${DEV_LOOP_KENV:-/root/kenv.sh}"
@@ -151,17 +155,44 @@ exclusive_waiting() {
 # head that deploy.sh has not handled and whose artifacts run did not fail, or a deployed commit
 # in validate-next that waits for its validation. deploy.sh takes the lock with --nonblock, so
 # it never waits in the kernel, and exclusive_waiting cannot see it.
+# validate_state <sha>: the state of the commit's newest staging/validate, or "none".
+validate_state() {
+  local token
+  token=$(GITHUB_APP_FALLBACK_TOKEN_FILE=/etc/loop-runtime-staging/github-status-token bash "$github_token_cmd") \
+    || { echo "dev-loop: no GitHub token from $github_token_cmd" >&2; exit 1; }
+  curl -fsS --max-time 30 -H @<(printf 'Authorization: Bearer %s\n' "$token") -H "Accept: application/vnd.github+json" \
+    "$github_api/repos/$github_repo/commits/$1/status?per_page=100" | python3 -c '
+import json, sys
+answer = json.load(sys.stdin)
+states = [s["state"] for s in answer["statuses"] if s["context"] == "staging/validate"]
+if not states and answer["total_count"] > len(answer["statuses"]):
+    sys.exit("more than one page of statuses: staging/validate was not read")
+print(states[0] if states else "none")
+' || { echo "dev-loop: could not read the staging/validate of ${1:0:7}" >&2; exit 1; }
+}
+
 develop_due() {
-  local head
+  local head state
   if [[ -s "$deploy_state/validate-next" ]]; then
     due="the validation of develop's $(cut -c1-7 "$deploy_state/validate-next")"
     return 0
   fi
   head=$(git ls-remote "$repo_url" refs/heads/develop | cut -f1)
   [[ "$head" =~ ^[0-9a-f]{40}$ ]] || { echo "dev-loop: no develop head on $repo_url (got '$head')" >&2; exit 1; }
-  [[ -f "$deploy_state/handled" && "$(<"$deploy_state/handled")" == "$head" ]] && return 1
-  [[ -f "$deploy_state/failed-build" && "$(<"$deploy_state/failed-build")" == "$head "* ]] && return 1
-  due="the deploy of develop's ${head:0:7}"
+  if [[ ! -f "$deploy_state/handled" || "$(<"$deploy_state/handled")" != "$head" ]] &&
+    [[ ! -f "$deploy_state/failed-build" || "$(<"$deploy_state/failed-build")" != "$head "* ]]; then
+    due="the deploy of develop's ${head:0:7}"
+    return 0
+  fi
+  # The commit staging runs holds the round until its validation has a final result: one that
+  # runs, was stopped or never started may be run again, and a round would change what it tests.
+  [[ -f "$deploy_state/handled" ]] || { due="a first deploy of develop"; return 0; }
+  head=$(<"$deploy_state/handled")
+  state=$(validate_state "$head")
+  case "$state" in
+    success|failure|error) return 1 ;;
+  esac
+  due="a final staging/validate of develop's ${head:0:7} (now: $state)"
   return 0
 }
 

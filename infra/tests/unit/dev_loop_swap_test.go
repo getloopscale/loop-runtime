@@ -95,7 +95,7 @@ func runDevLoopSwap(t *testing.T, extraEnv ...string) (string, []byte, string, s
 			t.Fatal(err)
 		}
 	}
-	write("curl", "#!/bin/sh\necho '{\"token\":\"t\"}'\n")
+	githubEnv := writeDevLoopGitHubStubs(t, stubs)
 	write("helm", "#!/bin/sh\necho \"helm $*\" >>"+logFile+"\nexit 1\n")
 	write("core.json", devLoopSwapDeployments)
 	write("cell.json", devLoopSwapCellDeployments)
@@ -112,7 +112,7 @@ func runDevLoopSwap(t *testing.T, extraEnv ...string) (string, []byte, string, s
 		"DEV_LOOP_STUB_PORT=18998",
 		"DEV_LOOP_REBUILD_WINDOW_UTC="+time.Now().UTC().Add(12*time.Hour).Format("15:04"),
 	)
-	cmd.Env = append(append(cmd.Env, repo.env(state)...), extraEnv...)
+	cmd.Env = append(append(cmd.Env, repo.env(state)...), append(extraEnv, githubEnv)...)
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatalf("a round whose journey cannot run succeeded:\n%s", out)

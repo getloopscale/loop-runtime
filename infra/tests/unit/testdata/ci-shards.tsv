@@ -971,3 +971,4 @@
 1	TestProdHostSecretsRefusesAFileOthersCanRead	1.00
 1	TestProdHostSecretsRefusesADirectoryOthersCanList	1.00
 1	TestProdHostSecretsNamesTheOwnerFilesThatAreMissing	1.00
+1	TestADevRoundRunsBesideADevelopHeadWhoseValidationFailed	3.00

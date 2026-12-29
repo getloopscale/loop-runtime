@@ -51,6 +51,32 @@ func (r devLoopRepo) env(deployState string) []string {
 	return []string{"DEV_LOOP_REPO=" + r.dir, "DEV_LOOP_DEPLOY_CHECKOUT=" + r.dir, "DEV_LOOP_DEPLOY_STATE=" + deployState}
 }
 
+// writeDevLoopGitHubStubs writes into dir a curl that answers the registry with a token and
+// GitHub's combined status of any commit with the file validate-status.json of dir (by
+// default, a staging/validate that succeeded), and the token command the round calls; it
+// returns the environment entry pointing the round at that command.
+func writeDevLoopGitHubStubs(t *testing.T, dir string) string {
+	t.Helper()
+	statusFile := filepath.Join(dir, "validate-status.json")
+	stubs := map[string]string{
+		"curl": "#!/bin/sh\ncase \"$*\" in *'/commits/'*'/status'*) cat " + statusFile + ";;\n" +
+			"*) echo '{\"token\":\"t\"}';; esac\n",
+		"github-token":         "#!/bin/sh\necho t\n",
+		"validate-status.json": devLoopValidateStatus("success"),
+	}
+	for name, body := range stubs {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return "DEV_LOOP_GITHUB_TOKEN_CMD=" + filepath.Join(dir, "github-token")
+}
+
+// devLoopValidateStatus is a combined status whose staging/validate is in the given state.
+func devLoopValidateStatus(state string) string {
+	return `{"total_count":2,"statuses":[{"context":"staging/deploy","state":"success"},{"context":"staging/validate","state":"` + state + `"}]}`
+}
+
 type devLoopHost struct {
 	t        *testing.T
 	lockDir  string
@@ -58,6 +84,7 @@ type devLoopHost struct {
 	// The deployer's state (handled, failed-build, validate-next) and the repository.
 	deployState string
 	repo        devLoopRepo
+	githubEnv   string
 }
 
 // git runs git in dir and returns its trimmed output.
@@ -74,6 +101,13 @@ func devLoopGit(t *testing.T, dir string, args ...string) string {
 }
 
 // handle records sha as the commit the deployer handled last.
+func (h *devLoopHost) validateStatus(state string) {
+	h.t.Helper()
+	if err := os.WriteFile(filepath.Join(h.stubPath, "validate-status.json"), []byte(devLoopValidateStatus(state)), 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
 func (h *devLoopHost) handle(sha string) {
 	h.t.Helper()
 	if err := os.WriteFile(filepath.Join(h.deployState, "handled"), []byte(sha+"\n"), 0o644); err != nil {
@@ -89,9 +123,8 @@ func newDevLoopHost(t *testing.T) *devLoopHost {
 	h := &devLoopHost{t: t, lockDir: t.TempDir(), stubPath: t.TempDir(), deployState: t.TempDir(), repo: newDevLoopRepo(t)}
 	// By default develop's head is deployed and validated, so nothing of develop is due.
 	h.handle(h.repo.base)
+	h.githubEnv = writeDevLoopGitHubStubs(t, h.stubPath)
 	stubs := map[string]string{
-		// The registry answers every token and manifest request.
-		"curl": "#!/bin/sh\necho '{\"token\":\"t\"}'\n",
 		// What runs after the locks first calls kubectl: holding there keeps the locks.
 		"kubectl": "#!/bin/sh\nexec sleep 60\n",
 		"helm":    "#!/bin/sh\nexit 1\n",
@@ -118,7 +151,7 @@ func (h *devLoopHost) round(component string, lockWait int) (*exec.Cmd, *bytes.B
 		"DEV_LOOP_KENV=/nonexistent",
 		"DEV_LOOP_JOURNEY_SECONDS=60",
 	)
-	cmd.Env = append(cmd.Env, h.repo.env(h.deployState)...)
+	cmd.Env = append(append(cmd.Env, h.repo.env(h.deployState)...), h.githubEnv)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
@@ -221,6 +254,11 @@ func TestADevRoundWaitsWhileDevelopHasADeployOrAValidationDue(t *testing.T) {
 		"validation": func(h *devLoopHost) {
 			_ = os.WriteFile(filepath.Join(h.deployState, "validate-next"), []byte(h.repo.base+"\n"), 0o644)
 		},
+		// A validation that runs, or one stopped before its end, has no final result yet.
+		"validation result": func(h *devLoopHost) { h.validateStatus("pending") },
+		"validation start": func(h *devLoopHost) {
+			_ = os.WriteFile(filepath.Join(h.stubPath, "validate-status.json"), []byte(`{"total_count":1,"statuses":[{"context":"staging/deploy","state":"success"}]}`), 0o644)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newDevLoopHost(t)
@@ -234,6 +272,17 @@ func TestADevRoundWaitsWhileDevelopHasADeployOrAValidationDue(t *testing.T) {
 }
 
 // A head whose artifacts run failed is not deployed until it is run again, so it holds no round.
+// A failed validation is a final result: the deployer hands it no second run, so it holds
+// no round.
+func TestADevRoundRunsBesideADevelopHeadWhoseValidationFailed(t *testing.T) {
+	h := newDevLoopHost(t)
+	h.validateStatus("failure")
+	_, out := h.round("tenant-operator", 30)
+	if !waitFor(t, out, "locks held", 10*time.Second) {
+		t.Errorf("a round waited for a develop head whose validation failed:\n%s", out)
+	}
+}
+
 func TestADevRoundRunsBesideADevelopHeadWhoseBuildFailed(t *testing.T) {
 	h := newDevLoopHost(t)
 	head := h.repo.advanceDevelop(t)
