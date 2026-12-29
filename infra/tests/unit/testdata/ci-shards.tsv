@@ -204,6 +204,7 @@
 0	TestVerifyPassesOnlyWithTheMTUAndTheVXLANOnTheVPCBridge	0.18
 0	TestVerifyReachesTheStagingHostsServicesFromANodeOfTheZoneHost	0.35
 0	TestADevRoundSwapsImagesInPlaceAndPutsEachBack	1.00
+0	TestADevRoundSetsTheEnvironmentItIsGivenAndPutsItBack	1.00
 1	TestAChangeToAJourneyFilePicksItsGroupAlone	1.00
 1	TestADevBuildOfNothingFails	1.00
 1	TestADrillPinBehindTheNewestMinorFails	0.02

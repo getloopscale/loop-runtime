@@ -13,6 +13,10 @@
 # images in place; the next deploy and the 06:00 rebuild undo them.
 # The round writes no status to GitHub: validate's status calls go to a stub on 127.0.0.1.
 #
+# DEV_LOOP_ENV="<component>:<KEY>=<value> ..." sets settings the deployed chart does not give
+# the commit on the component's containers for the round, over the ConfigMap the chart loads;
+# the round puts back each container's own entry, or none.
+#
 # Components:
 #   api            release loop-runtime-api (loop-runtime-system, core)
 #   cell-operator  release admission-policies (cosign-system, cell-1): the release operator, the
@@ -248,7 +252,7 @@ restore() {
   [[ -n "$stub" ]] && kill "$stub" 2>/dev/null
   if ! $keep; then
     for c in "${swapped[@]}"; do
-      if set_images "$c" "$work/before-$c" && wait_rollouts "$c" "$work/before-$c"; then
+      if set_images "$c" "$work/before-$c" && set_env "$c" "$work/env-before-$c" && wait_rollouts "$c" "$work/before-$c"; then
         change rm -f "$left_dir/$c"
         mark "$c back on its images before the round"
       else
@@ -269,7 +273,7 @@ trap 'exit 130' INT TERM
 # <container> <image>" lines: what the round swaps, and what restore puts back.
 containers_of() {
   local c="$1"
-  kubectl --context "${context[$c]}" -n "${workload_ns[$c]}" get deploy -o json | python3 -c '
+  kubectl --context "${context[$c]}" -n "${workload_ns[$c]}" get deploy -o json | tee "$work/deploy-$c.json" | python3 -c '
 import json, sys
 repo = sys.argv[1] + ":"
 for d in json.load(sys.stdin)["items"]:
@@ -285,6 +289,39 @@ set_images() {
     change kubectl --context "${context[$c]}" -n "${workload_ns[$c]}" set image "deploy/$d" "$k=$img" || return 1
   done <"$2"
 }
+# The settings DEV_LOOP_ENV gives a component ("<component>:<KEY>=<value> ..."), one per line.
+env_of() {
+  local entry
+  for entry in ${DEV_LOOP_ENV:-}; do
+    [[ "$entry" == "$1:"*=* ]] && printf '%s\n' "${entry#*:}"
+  done
+}
+# set_env <component> <file>: the file holds "<deployment> <container> <setting>..." lines, a
+# setting being KEY=value or KEY- (no entry), as kubectl set env takes them.
+set_env() {
+  local c="$1" d k settings
+  while read -r d k settings; do
+    # shellcheck disable=SC2086
+    change kubectl --context "${context[$c]}" -n "${workload_ns[$c]}" set env "deploy/$d" -c "$k" $settings || return 1
+  done <"$2"
+}
+# What each swapped container has for every key the round sets: its own env entry, which wins
+# over the chart's ConfigMap, or none.
+env_before() {
+  local c="$1"
+  shift
+  python3 -c '
+import json, sys
+deploys = {d["metadata"]["name"]: d for d in json.load(open(sys.argv[1]))["items"]}
+keys = [kv.split("=", 1)[0] for kv in sys.argv[3:]]
+for line in open(sys.argv[2]):
+    name, container, _ = line.split()
+    spec = next(k for k in deploys[name]["spec"]["template"]["spec"]["containers"] if k["name"] == container)
+    have = {e["name"]: e.get("value") for e in spec.get("env", []) if "valueFrom" not in e}
+    print(name, container, " ".join(f"{k}={have[k]}" if have.get(k) is not None else f"{k}-" for k in keys))
+' "$work/deploy-$c.json" "$work/before-$c" "$@"
+}
+
 wait_rollouts() {
   local c="$1" d
   for d in $(cut -d' ' -f1 "$2" | sort -u); do
@@ -296,11 +333,19 @@ for c in "${components[@]}"; do
   containers_of "$c" >"$work/before-$c"
   [[ -s "$work/before-$c" ]] || { echo "dev-loop: no Deployment in ${context[$c]}/${workload_ns[$c]} runs ${image[$c]}" >&2; exit 1; }
   awk -v img="${registry}/${image[$c]}:${tag}" '{ print $1, $2, img }' "$work/before-$c" >"$work/dev-$c"
+  mapfile -t settings < <(env_of "$c")
+  : >"$work/env-dev-$c"
+  : >"$work/env-before-$c"
+  if (( ${#settings[@]} > 0 )); then
+    env_before "$c" "${settings[@]}" >"$work/env-before-$c"
+    awk -v s="${settings[*]}" '{ print $1, $2, s }' "$work/before-$c" >"$work/env-dev-$c"
+  fi
   swapped+=("$c")
   change mkdir -p "$left_dir"
   if ! $dry; then
     echo "${registry}/${image[$c]}:${tag} ${sha} $(date -u +%FT%TZ)" >"$left_dir/$c"
   fi
+  set_env "$c" "$work/env-dev-$c" || exit 1
   set_images "$c" "$work/dev-$c" || exit 1
   mark "$c: $(wc -l <"$work/dev-$c") containers set to $tag"
 done
