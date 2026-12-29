@@ -40,11 +40,12 @@ type ReleaseSnapshotSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	Revision int64 `json:"revision"`
 	// Snapshot is the revision's snapshot, byte for byte as the release carried it, at most
-	// 512 KiB (celldelivery.MaxSnapshotBytes). The base64 bound is the one the API server
-	// counts the rule's cost by; it lets two more bytes through, which the rule refuses.
+	// 512 KiB (celldelivery.MaxSnapshotBytes), which the cell operator checks before it writes
+	// a slot. The schema bounds the base64 text, which lets up to two more bytes through. No
+	// CEL rule reads the field: the API server's CEL decodes a byte field as URL-safe base64,
+	// so a rule on it refuses every snapshot whose standard base64 holds a + or a /.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=699052
-	// +kubebuilder:validation:XValidation:rule="size(self) <= 524288",message="a snapshot holds at most 512 KiB"
 	Snapshot []byte `json:"snapshot"`
 }
 

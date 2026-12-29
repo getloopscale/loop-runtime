@@ -557,9 +557,11 @@ func TestAnAbandonedCandidateLetsTheNextRevisionPrepare(t *testing.T) {
 	}
 }
 
-// The API server keeps a slot to 512 KiB of snapshot, as the cell reads one
-// (cellapi.MaxSnapshotBytes): one byte more is refused, though its base64 is as long. The slot is written as the
-// operator writes it, through the barrier; only the cell operator writes one.
+// The API server keeps a slot to about 512 KiB of snapshot, as the cell reads one
+// (cellapi.MaxSnapshotBytes): the schema bounds the base64 text, so the first size it refuses
+// is three bytes more, and the operator refuses the bytes between before it writes. Any bytes
+// go in, those whose standard base64 holds a + or a / too, as a gzip snapshot does. The slot
+// is written as the operator writes it, through the barrier; only the cell operator writes one.
 func TestASnapshotSlotHoldsAtMostTheLargestSnapshot(t *testing.T) {
 	f := sharedFixture(t, 2, faults{})
 	ctx, env := context.Background(), releaseapply.Environment(f.release)
@@ -567,21 +569,26 @@ func TestASnapshotSlotHoldsAtMostTheLargestSnapshot(t *testing.T) {
 	w := &barrier.Writer{Client: f.applier.Client, Dynamic: f.applier.Dynamic, Record: f.writes, Environment: env, Generation: f.applier.Generation}
 	id := f.release.Spec.Identity
 	for _, c := range []struct {
-		name string
-		size int
-		ok   bool
-	}{{"size-at-limit", cellapi.MaxSnapshotBytes, true}, {"size-above-limit", cellapi.MaxSnapshotBytes + 1, false}} {
+		name     string
+		snapshot []byte
+		ok       bool
+	}{
+		{"size-at-limit", []byte(strings.Repeat("x", cellapi.MaxSnapshotBytes)), true},
+		{"size-above-limit", []byte(strings.Repeat("x", cellapi.MaxSnapshotBytes+3)), false},
+		// Standard base64 "++//": URL-safe base64 refuses both characters.
+		{"base64-plus-and-slash", []byte{0xfb, 0xef, 0xff}, true},
+	} {
 		s := &loopruntimev1.ReleaseSnapshot{
 			ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: c.name, Labels: map[string]string{
 				celldelivery.TenantIDLabel: id.TenantID, celldelivery.ProjectIDLabel: id.ProjectID, celldelivery.EnvironmentUIDLabel: env}},
-			Spec: loopruntimev1.ReleaseSnapshotSpec{EnvironmentUID: env, Revision: 9, Snapshot: []byte(strings.Repeat("x", c.size))},
+			Spec: loopruntimev1.ReleaseSnapshotSpec{EnvironmentUID: env, Revision: 9, Snapshot: c.snapshot},
 		}
 		_, err := w.Create(ctx, s)
 		if c.ok && err != nil {
-			t.Fatalf("a slot of %d bytes: %v", c.size, err)
+			t.Fatalf("slot %s of %d bytes: %v", c.name, len(c.snapshot), err)
 		}
 		if !c.ok && !apierrors.IsInvalid(err) {
-			t.Fatalf("a slot of %d bytes = %v, want Invalid", c.size, err)
+			t.Fatalf("slot %s of %d bytes = %v, want Invalid", c.name, len(c.snapshot), err)
 		}
 	}
 	// That only the cell operator writes a slot is the admission policy's, which this API
