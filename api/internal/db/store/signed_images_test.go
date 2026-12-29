@@ -51,17 +51,38 @@ func TestAppAttestationStoreSqlc_FindSignedImages_RealPG(t *testing.T) {
 		signed                               bool
 		at                                   time.Duration
 		source                               string // the build's source archive; "" for none
+		ref                                  string // the build's project_ref; "" for NULL
 	}
 	src, other := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	// web-shop is the project row of that name now; another-ref is a project of another name.
+	const ref, anotherRef = "proj-0a1b2c3d", "proj-0e1f2a3b"
 	seeds := []seed{
-		{"tn-a", "web-shop", "c1", "api", "sha256:01", true, 0, src},
-		{"tn-a", "web-shop", "c1", "api", "sha256:02", true, time.Hour, src}, // newest for api of this source
-		{"tn-a", "web-shop", "c1", "web", "sha256:03", false, 0, src},        // never signed
-		{"tn-a", "web-shop", "c2", "api", "sha256:04", true, 2 * time.Hour, src},
-		{"tn-a", "other", "c1", "api", "sha256:05", true, 2 * time.Hour, src},
-		{"tn-b", "web-shop", "c1", "api", "sha256:06", true, 2 * time.Hour, src},
-		{"tn-a", "web-shop", "c1", "api", "sha256:07", true, 3 * time.Hour, other}, // the same commit, other bytes
-		{"tn-a", "web-shop", "c1", "api", "sha256:08", true, 4 * time.Hour, ""},    // made before sources were stored
+		{"tn-a", "web-shop", "c1", "api", "sha256:01", true, 0, src, ref},
+		{"tn-a", "web-shop", "c1", "api", "sha256:02", true, time.Hour, src, ref}, // newest for api of this source
+		{"tn-a", "web-shop", "c1", "web", "sha256:03", false, 0, src, ref},        // never signed
+		{"tn-a", "web-shop", "c2", "api", "sha256:04", true, 2 * time.Hour, src, ref},
+		{"tn-a", "other", "c1", "api", "sha256:05", true, 2 * time.Hour, src, anotherRef},
+		{"tn-b", "web-shop", "c1", "api", "sha256:06", true, 2 * time.Hour, src, ""},
+		{"tn-a", "web-shop", "c1", "api", "sha256:07", true, 3 * time.Hour, other, ref}, // the same commit, other bytes
+		{"tn-a", "web-shop", "c1", "api", "sha256:08", true, 4 * time.Hour, "", ref},    // made before sources were stored
+		// A project of the same name deleted and made again: the deletion set the old builds'
+		// project_ref to NULL, and their images were in the old project id's repositories,
+		// which the deletion emptied (#1251).
+		{"tn-a", "web-shop", "c1", "api", "sha256:09", true, 5 * time.Hour, src, ""},
+		// A build recorded under another project row: its images are in that project's
+		// repositories, never in web-shop's.
+		{"tn-a", "web-shop", "c1", "api", "sha256:10", true, 6 * time.Hour, src, anotherRef},
+	}
+	for _, q := range []string{
+		`INSERT INTO users (id, email, username) VALUES ('u-signed-images', 'signed-images@t.io', 'u-signed-images')`,
+		`INSERT INTO accounts (id, display_name, owner_id) VALUES ('a-signed-images', 'signed-images', 'u-signed-images')`,
+		`INSERT INTO tenants (id, slug, owner_id, account_id, cell_id) VALUES ('tn-a', 'tn-a', 'u-signed-images', 'a-signed-images', 'cell-0')`,
+		`INSERT INTO projects (id, tenant_id, name, created_by) VALUES ('` + ref + `', 'tn-a', 'web-shop', 'u-signed-images')`,
+		`INSERT INTO projects (id, tenant_id, name, created_by) VALUES ('` + anotherRef + `', 'tn-a', 'other', 'u-signed-images')`,
+	} {
+		if _, err := tx.Exec(ctx, q); err != nil {
+			t.Fatalf("seed %q: %v", q, err)
+		}
 	}
 	for i, sd := range seeds {
 		buildID := "bld-signed-images-" + string(rune('a'+i))
@@ -72,9 +93,13 @@ func TestAppAttestationStoreSqlc_FindSignedImages_RealPG(t *testing.T) {
 			size := int64(100)
 			sourceDigest, sourceSize = &sd.source, &size
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO builds (id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, cell_id, source_digest, source_size)
-			VALUES ($1, $2, $3, 'production', 'SUCCEEDED', 'corr', 'user', $4, 'cell-0', $5, $6)`,
-			buildID, sd.tenant, sd.project, sd.commit, sourceDigest, sourceSize); err != nil {
+		var projectRef *string
+		if sd.ref != "" {
+			projectRef = &sd.ref
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO builds (id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, cell_id, source_digest, source_size, project_ref)
+			VALUES ($1, $2, $3, 'production', 'SUCCEEDED', 'corr', 'user', $4, 'cell-0', $5, $6, $7)`,
+			buildID, sd.tenant, sd.project, sd.commit, sourceDigest, sourceSize, projectRef); err != nil {
 			t.Fatalf("seed build %d: %v", i, err)
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO releases (id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, cell_id)
@@ -101,7 +126,7 @@ func TestAppAttestationStoreSqlc_FindSignedImages_RealPG(t *testing.T) {
 		t.Fatalf("FindSignedImages: %v", err)
 	}
 
-	want := db.ReusedImage{Digest: "sha256:02", Signature: "sig-sha256:02", SignedAt: base.Add(time.Hour),
+	want := db.ReusedImage{Digest: "sha256:02", ProjectRef: ref, Signature: "sig-sha256:02", SignedAt: base.Add(time.Hour),
 		SBOMFormat: "cyclonedx-json", SBOMComponentCount: 3}
 	if len(images) != 1 || images["api"] != want {
 		t.Errorf("FindSignedImages = %+v, want only api = %+v", images, want)
