@@ -219,7 +219,12 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if why, err := a.ended(ctx, env, release); err != nil {
 		return reconcile.Result{}, err
 	} else if why != "" {
-		return a.stall(ctx, release, ReasonRevisionEnded, errors.New(why))
+		if res, err := a.stall(ctx, release, ReasonRevisionEnded, errors.New(why)); err != nil {
+			return res, err
+		}
+		// The passes of the ended revision retire what its candidate made (retireConfirmed),
+		// and the status write raises no event that would start the next one.
+		return reconcile.Result{RequeueAfter: nextStep}, nil
 	}
 	// The hold is what the absence proof stands on: every namespace has it before the first
 	// write the proof has to account for, and a record a pass before this one opened without

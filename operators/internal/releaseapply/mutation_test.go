@@ -299,6 +299,10 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "retired, err := a.retire(ctx, current, snap, objects, placement)", To: "retired, err := a.retire(ctx, release, snap, objects, placement)"}},
 		CaughtBy: []string{"TestASucceededCandidateIsConfirmedAndTakesTheTraffic"},
 		Cause:    "the apply conflicts with the object as it now is"},
+	{Name: "the stall of an ended revision asks for no pass that retires its candidate's roots", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\treturn reconcile.Result{RequeueAfter: nextStep}, nil\n\t}\n\t// The hold is what the absence proof stands on", To: "\t\treturn reconcile.Result{}, nil\n\t}\n\t// The hold is what the absence proof stands on"}},
+		CaughtBy: []string{"TestTheRootsOfAGivenUpCandidateAreRetiredWhileItsRevisionHasEnded"},
+		Cause:    "asks for no next pass"},
 	{Name: "a pass of a candidate retires the revision the core still serves", Edits: []mutationtest.Edit{
 		{File: "routeprobe.go", From: "if rec.Candidate != 0 || rec.Confirmed != release.Spec.Revision {", To: "if rec.Confirmed == 0 {"}},
 		CaughtBy: []string{"TestNothingIsRetiredBeforeTheCoreActivatesTheCandidate"},
