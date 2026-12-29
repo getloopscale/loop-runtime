@@ -1,0 +1,6 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The vendored KEDA CRDs take no values: the files are installed as the locked chart renders them.",
+  "type": "object",
+  "additionalProperties": false
+}

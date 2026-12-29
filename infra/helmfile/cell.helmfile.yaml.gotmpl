@@ -427,12 +427,25 @@ releases:
       - priorityClassName: {{ $platformPriorityClass }}
 
   # Wave 0: Autoscaling + admission control + tunnel
+  # The keda.sh CRDs (infra/helm/keda-crds, rendered from the kedacore/keda chart below), a
+  # release of their own so the HTTP add-on, which needs only the CRDs, installs next to KEDA
+  # instead of after it. takeOwnership adopts the CRDs the keda release installed before it set
+  # crds.install false.
+  - name: keda-crds
+    namespace: keda
+    chart: ../helm/keda-crds
+    takeOwnership: true
+
   - name: keda
+    # No release needs KEDA itself, only its CRDs (keda-crds): a leaf, so a failed install lets
+    # the round sync the rest and still exits non-zero.
+    continueOnError: true
     namespace: keda
     chart: kedacore/keda
     version: 2.21.2{{ dig "chartDigests" "keda" "2.21.2" "" $.Values }}
     needs:
       - kube-system/platform-priority-class
+      - keda/keda-crds
     values:
       - ../helm/keda/values.yaml
       # The operator, its metrics apiserver and its admission webhooks.
@@ -452,8 +465,6 @@ releases:
     chart: ../helm/keda-http-addon-crds
     installed: {{ .Values.profile.kedaHttpAddon }}
     takeOwnership: true
-    needs:
-      - keda/keda
 
   - name: keda-http-addon
     continueOnError: true
@@ -465,8 +476,10 @@ releases:
     # doesn't exercise scale-to-zero — KEDA itself is enough. Skip the
     # HTTP addon in drill to unblock Phase 4a runtime sync.
     installed: {{ .Values.profile.kedaHttpAddon }}
+    # The chart creates a keda.sh ScaledObject for the interceptor and its operator watches
+    # ScaledObjects: the keda.sh CRDs, not a ready KEDA. KEDA's webhook has failurePolicy Ignore.
     needs:
-      - keda/keda
+      - keda/keda-crds
       - keda/keda-http-addon-crds
     values:
       - ../helm/keda-http-addon/values.yaml

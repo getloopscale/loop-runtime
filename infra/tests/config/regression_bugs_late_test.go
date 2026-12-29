@@ -107,26 +107,6 @@ func TestB62MetricsServerInstalledFalseInRuntime(t *testing.T) {
 	}
 }
 
-func TestB63KedaHttpAddonHasNeedsKeda(t *testing.T) {
-	data, err := os.ReadFile("../../helmfile/cell.helmfile.yaml.gotmpl")
-	if err != nil {
-		t.Fatalf("read runtime helmfile: %v", err)
-	}
-	s := string(data)
-	idx := strings.Index(s, "name: keda-http-addon")
-	if idx < 0 {
-		t.Fatal("B63: keda-http-addon block not found")
-	}
-	end := strings.Index(s[idx+10:], "- name:")
-	if end < 0 {
-		end = len(s) - idx - 10
-	}
-	block := s[idx : idx+10+end]
-	if !strings.Contains(block, "- keda/keda") {
-		t.Errorf("B63 regression: keda-http-addon must declare needs: keda/keda")
-	}
-}
-
 func TestB64AdmissionPoliciesAlertsConditional(t *testing.T) {
 	data, err := os.ReadFile("../../helmfile/cell.helmfile.yaml.gotmpl")
 	if err != nil {

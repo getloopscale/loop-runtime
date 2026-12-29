@@ -844,6 +844,7 @@
 2	TestJourneyGroupsSpaceTheStartsByTheGap	1.00
 2	TestJourneyGroupsWarnWhenAGroupOutrunsItsRecordedTime	2.23
 2	TestJourneyPlanBudgetTakesTheSlowestBound	0.03
+2	TestKedaCRDCheckHoldsTheVendoredFilesToThePackage	1.00
 2	TestKindNodeImageChoiceFallsBackWhenTheRegistryDoesNotServeIt	1.00
 2	TestMetricsStoreRefusesTheRulesWhenItCannotListThem	1.00
 2	TestMetricsStoreReplacesOnlyItsRules	0.05
@@ -950,6 +951,7 @@
 2	TestTenantSigningPubkeyRefusesWhatIsNotAPublicKey	0.01
 2	TestTheApplyDesignConfigurationsAreWhatTheirGeneratorWrites	1.00
 2	TestTheCacheWarmerSavesTheEnvtestArchiveCIRestores	1.00
+2	TestTheCellInstallsKedaAndItsHTTPAddonOnTheirCRDs	1.00
 2	TestTheCellsLoadBalancersAreWrittenAsTheirOrigins	0.03
 2	TestTheCosignSeedCreatesTheSigningKeyWhenTheSecretIsMissing	0.05
 2	TestTheDatabaseCertificateIsWrittenAsTheTenantPoolersTLSSecret	0.03
@@ -958,6 +960,9 @@
 2	TestTheDiskAlarmIsRaisedAboveTheLimitOnly	0.06
 2	TestTheGitHubRunContextDoesNotReachTheTests	0.00
 2	TestTheInstalledCloneTemplatesRunThePinnedRunner	0.47
+2	TestTheKedaCRDChartIsOfTheKedaVersionTheCellInstalls	1.00
+2	TestTheKedaCRDsSurviveTheKedaUpgradeThatStopsRenderingThem	1.00
+2	TestTheKindCellInstallsKedaInTheCellHelmfileOrder	1.00
 2	TestTheMetricsTunnelIsLeftRunningWhenItsConfigurationIsTheSame	0.03
 2	TestTheMetricsTunnelRejectsOnlyPacketsOfLocalUsersOtherThanRoot	0.02
 2	TestTheNextPassRemovesTheContainerAKilledPassLeft	1.00

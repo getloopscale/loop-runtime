@@ -11,6 +11,11 @@
 # defaults. Verify a change with:
 #   helm template keda kedacore/keda --version 2.21.2 -f values.yaml
 
+# The keda.sh CRDs are the keda-crds release's (infra/helm/keda-crds), which the KEDA HTTP add-on
+# needs without waiting for KEDA to be ready.
+crds:
+  install: false
+
 # ---------------------------------------------------------------------------
 # Replicas (operator = core controller; metricsServer serves external metrics
 # to HPA)
