@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 
@@ -343,5 +345,36 @@ func TestNothingIsRetiredBeforeTheCoreActivatesTheCandidate(t *testing.T) {
 			t.Fatalf("revision 1's workload root is still %s after %d passes of the activated revision 2, want it retired", st, pass)
 		}
 		f.applyRead(t)
+	}
+}
+
+// A component with no confirmed instance is served by the candidate's own instance before
+// the core activates it: on a first deploy the stable route leads to the candidate's
+// Service, so certifying its route (B27) can ask the routers at all. Its traffic reaches
+// only pods that passed their readiness: the Service selects the candidate's pods and does
+// not publish the addresses of the ones that are not ready (FirstRoute.tla).
+func TestTheFirstCandidateIsServedOnlyThroughTheEndpointsOfItsReadyPods(t *testing.T) {
+	f := effectsFor(t, faults{snapshot: func(ns string) []byte { return servedSnapshot(t, ns, strings.Repeat("a", 64)) }})
+	f.applier.RouteConvergence = &heldRoutes{serves: 1}
+	f.applyRead(t)
+	if rec := f.record(t); rec.Confirmed != 0 || rec.Candidate != 1 {
+		t.Fatalf("record confirmed %d candidate %d, want revision 1 the candidate of a first deploy", rec.Confirmed, rec.Candidate)
+	}
+	candidate := deploymentsByRoot(t, f.release.Namespace)["web-workload-r1"]
+	backend := stableBackend(t, f.release.Namespace)
+	svc := &corev1.Service{}
+	if err := admin.Get(context.Background(), client.ObjectKey{Namespace: f.release.Namespace, Name: backend}, svc); err != nil {
+		t.Fatalf("read the Service %s the stable route leads to: %v", backend, err)
+	}
+	if svc.Spec.PublishNotReadyAddresses {
+		t.Fatalf("the Service %s of the first candidate publishes the addresses of pods that are not ready", backend)
+	}
+	if len(svc.Spec.Selector) == 0 {
+		t.Fatalf("the Service %s selects no pod: its endpoints would not follow the readiness of any", backend)
+	}
+	for k, v := range svc.Spec.Selector {
+		if candidate.Spec.Template.Labels[k] != v {
+			t.Fatalf("the Service %s selects %s=%s, which the pods of the candidate %s do not carry (%v)", backend, k, v, candidate.Name, candidate.Spec.Template.Labels)
+		}
 	}
 }
