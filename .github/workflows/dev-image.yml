@@ -56,9 +56,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.sha }}
-          # The merge base with develop, for the images a push changed.
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
+
+      # The merge base with develop, for the images a push changed: the history of HEAD and
+      # of develop, without their past files and without the other branches.
+      - uses: ./.github/actions/commit-history
+        timeout-minutes: 5
+        with:
+          path: .
+          blobs: "false"
+          base-branch: develop
 
       - id: select
         env:
