@@ -25,6 +25,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/getloopscale/loop-runtime/infra/tests/internal/dockertest"
 	"github.com/getloopscale/loop-runtime/infra/tests/testimages"
 )
 
@@ -88,12 +89,6 @@ func renderCellIdentityInit(t *testing.T, cells ...string) string {
 
 func newCellIdentityBao(t *testing.T) *cellIdentityBao {
 	t.Helper()
-	if err := exec.Command("docker", "info").Run(); err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatalf("docker does not answer, and CI must run this test: %v", err)
-		}
-		t.Skip("docker does not answer (https://github.com/getloopscale/loop-runtime/issues/68)")
-	}
 	b := &cellIdentityBao{t: t, server: fmt.Sprintf("openbao-cell-identity-%d", time.Now().UnixNano())}
 	out, err := exec.Command("docker", "run", "-d", "--name", b.server, "-e", "BAO_ADDR=http://127.0.0.1:8200",
 		"--entrypoint", "bao", testimages.OpenBao, "server", "-dev", "-dev-root-token-id=root").CombinedOutput()
@@ -243,6 +238,7 @@ func (b *cellIdentityBao) sign(token, role, field, value string, extra ...string
 }
 
 func TestOpenBaoGivesEachCellAClientCertificateForItsOwnIDOnly(t *testing.T) {
+	dockertest.Require(t)
 	b := newCellIdentityBao(t)
 	script := renderCellIdentityInit(t, "cell-1", "cell-2")
 	b.runInit(script)
@@ -332,6 +328,7 @@ func TestOpenBaoGivesEachCellAClientCertificateForItsOwnIDOnly(t *testing.T) {
 }
 
 func TestOpenBaoGivesTheGatewayIssuerAServerCertificateForTheGatewayServiceOnly(t *testing.T) {
+	dockertest.Require(t)
 	b := newCellIdentityBao(t)
 	b.runInit(renderCellIdentityInit(t, "cell-1"))
 	core := newClusterSigner(t, "https://core.example")

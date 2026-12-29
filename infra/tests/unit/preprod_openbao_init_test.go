@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/infra/tests/internal/dockertest"
 	"github.com/getloopscale/loop-runtime/infra/tests/testimages"
 )
 
@@ -48,12 +49,6 @@ func dockerRun(t *testing.T, args ...string) string {
 
 func newOpenBaoHarness(t *testing.T, seal bool) *openBaoHarness {
 	t.Helper()
-	if err := exec.Command("docker", "info").Run(); err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatalf("docker does not answer, and CI must run this test: %v", err)
-		}
-		t.Skip("docker does not answer (https://github.com/getloopscale/loop-runtime/issues/68)")
-	}
 	id := fmt.Sprintf("openbao-init-test-%d", time.Now().UnixNano())
 	h := &openBaoHarness{t: t, dir: t.TempDir(), bin: t.TempDir(), server: id + "-server"}
 	dockerRun(t, "network", "create", id)
@@ -263,6 +258,7 @@ const (
 )
 
 func TestOpenBaoIsInitialisedOnceWithItsKeysInSecretsManagerOnly(t *testing.T) {
+	dockertest.Require(t)
 	h := newOpenBaoHarness(t, true)
 	if out, err := h.run("openbao-ready.sh"); err == nil || !strings.Contains(out, "openbao-init") {
 		t.Errorf("err = %v; a vault that is not initialised is not ready, and the way on is the action openbao-init:\n%s", err, out)
@@ -316,6 +312,7 @@ func TestOpenBaoIsInitialisedOnceWithItsKeysInSecretsManagerOnly(t *testing.T) {
 // A run that stops halfway leaves a vault nobody can finish: it says so, leaves no root token,
 // and the vault, still empty, is made again.
 func TestOpenBaoInitThatStopsHalfwayStartsOverOnANewVault(t *testing.T) {
+	dockertest.Require(t)
 	for name, tc := range map[string]struct{ env, keysIn, says string }{
 		"the recovery keys cannot be stored": {"NO_KEYS_WRITE=1", "refused", "lost"},
 		"the release fails":                  {"FAIL_HELMFILE=1", "recovery", "recreate"},
@@ -352,6 +349,7 @@ func TestOpenBaoInitThatStopsHalfwayStartsOverOnANewVault(t *testing.T) {
 }
 
 func TestOpenBaoIsNotInitialisedWhenItsKeysCouldBeLost(t *testing.T) {
+	dockertest.Require(t)
 	for name, tc := range map[string]struct {
 		seal      bool
 		env, says string

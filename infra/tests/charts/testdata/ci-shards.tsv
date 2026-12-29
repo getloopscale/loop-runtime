@@ -627,3 +627,4 @@
 2	TestVaultAuditDeviceAlerts	0.62
 2	TestVaultBootstrapSANAlignedHost	0.00
 2	TestVaultBootstrapSANAlignedHost_NegativeControl	0.00
+0	TestEveryTestThatRunsDockerDeclaresIt	1.00

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/infra/tests/internal/dockertest"
 	"github.com/getloopscale/loop-runtime/infra/tests/testimages"
 )
 
@@ -26,9 +27,6 @@ type rolesPostgres struct {
 
 func startRolesPostgres(t *testing.T) *rolesPostgres {
 	t.Helper()
-	if _, err := exec.LookPath("docker"); err != nil {
-		t.Fatalf("docker is required to run the roles SQL against Postgres: %v", err)
-	}
 	if out, err := exec.Command("docker", "pull", "-q", provisionRolesPostgresImage).CombinedOutput(); err != nil {
 		t.Fatalf("pull %s: %v\n%s", provisionRolesPostgresImage, err, out)
 	}
@@ -103,6 +101,7 @@ const rolesExpectedPosture = "loop_console true false false false false\n" +
 // The stand-in owner is RDS's master user: LOGIN NOSUPERUSER INHERIT CREATEDB CREATEROLE and a
 // member of rds_superuser. Like it, it may not name SUPERUSER in ALTER ROLE (#656).
 func TestProvisionDBRolesOwnerIsTheRDSMasterRole(t *testing.T) {
+	dockertest.Require(t)
 	pg := startRolesPostgres(t)
 
 	const posture = `SELECT o.rolcanlogin || ' ' || o.rolsuper || ' ' || o.rolinherit || ' ' || o.rolcreatedb || ' ' || o.rolcreaterole || ' ' ||
@@ -118,6 +117,7 @@ FROM pg_roles o WHERE o.rolname = 'owner'`
 }
 
 func TestProvisionDBRolesRunsAsANonSuperuserOwner(t *testing.T) {
+	dockertest.Require(t)
 	pg := startRolesPostgres(t)
 
 	if out, err := pg.provision("owner"); err != nil {
@@ -139,6 +139,7 @@ func TestProvisionDBRolesRunsAsANonSuperuserOwner(t *testing.T) {
 
 // The in-cluster Postgres of staging and the developer stack runs the SQL as its superuser.
 func TestProvisionDBRolesRunsAsTheSuperuser(t *testing.T) {
+	dockertest.Require(t)
 	pg := startRolesPostgres(t)
 
 	if out, err := pg.provision("postgres"); err != nil {
@@ -153,6 +154,7 @@ func TestProvisionDBRolesRunsAsTheSuperuser(t *testing.T) {
 // either: loop-runtime-api and loop-console refuse to serve over such a role anyway, and the
 // install should stop at the database, where the cause is plain.
 func TestProvisionDBRolesRefusesARoleThatBypassesRowSecurity(t *testing.T) {
+	dockertest.Require(t)
 	for _, attribute := range []string{"BYPASSRLS", "SUPERUSER"} {
 		t.Run(attribute, func(t *testing.T) {
 			pg := startRolesPostgres(t)

@@ -830,6 +830,7 @@
 2	TestEveryInfraTestPackageRunsInCIOrSaysWhyNot	1.00
 2	TestEveryJourneyGroupCanBePickedAlone	1.00
 2	TestEveryScriptRunByItsPathIsExecutable	0.01
+2	TestEveryTestThatRunsDockerDeclaresIt	1.00
 2	TestFormalRecordsAndRequiresTheCommitTheRunCheckedOut	1.00
 2	TestGoWorkListsEveryModuleInRepo	0.01
 2	TestGrantEarlyAccessRefusesAWaveTheConsoleWouldRefuse	0.01
@@ -965,6 +966,12 @@
 2	TestTheDatabaseCertificateSecretReloadsAnExistingPooler	0.02
 2	TestTheDeployLogIsPrivate	0.21
 2	TestTheDiskAlarmIsRaisedAboveTheLimitOnly	0.06
+2	TestTheGateIsRedOnAFailureOnlyTheHeadHas	3.00
+2	TestTheGateRunsTheDockerTestsInTheirOwnJob	2.00
+2	TestTheGateStopsOnATreeWithoutGit	1.00
+2	TestTheGateStopsWhenAPackageRunsOutOfTime	1.00
+2	TestTheGateStopsWhenATestCannotFindATool	1.00
+2	TestTheGateStopsWhenItCannotListTheDockerTests	1.00
 2	TestTheGitHubRunContextDoesNotReachTheTests	0.00
 2	TestTheInstalledCloneTemplatesRunThePinnedRunner	0.47
 2	TestTheKedaCRDChartIsOfTheKedaVersionTheCellInstalls	1.00

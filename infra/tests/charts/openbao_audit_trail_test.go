@@ -18,6 +18,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/getloopscale/loop-runtime/infra/tests/internal/dockertest"
 	"github.com/getloopscale/loop-runtime/infra/tests/testimages"
 )
 
@@ -33,16 +34,6 @@ const (
 
 var stagingSecretsEnv = []string{"OPENBAO_AWS_KMS_KEY_ID=unused", "LOOP_RUNTIME_LOKI_ALB_DNS_NAME=loki.example"}
 
-// requireDocker skips on a machine without Docker and fails in CI, which has it.
-func requireDocker(t *testing.T) {
-	t.Helper()
-	if err := exec.Command("docker", "info").Run(); err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatalf("docker does not answer, and CI must run the audit trail: %v", err)
-		}
-		t.Skip("docker does not answer (https://github.com/getloopscale/loop-runtime/issues/553)")
-	}
-}
 
 func docker(t *testing.T, args ...string) string {
 	t.Helper()
@@ -171,7 +162,7 @@ func auditEntries(log string) []map[string]any {
 }
 
 func TestOpenBaoAuditTrail(t *testing.T) {
-	requireDocker(t)
+	dockertest.Require(t)
 	server := startAuditedServer(t)
 	const auditFile = "/openbao/audit/audit.log"
 	const secretValue = "marker-3f9b1c7e5d"

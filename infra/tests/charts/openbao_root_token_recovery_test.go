@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/infra/tests/internal/cishards"
+	"github.com/getloopscale/loop-runtime/infra/tests/internal/dockertest"
 )
 
 // OpenBao answers 405 to generate-root unless a listener allows it, so once the ceremony has
@@ -20,7 +21,7 @@ import (
 // the audit trail is: the script an operator runs, against the listeners staging and production
 // render. The test's vault has no KMS, so its unseal keys play the recovery keys.
 func TestOpenBaoRecoveryKeysProduceARootToken(t *testing.T) {
-	requireDocker(t)
+	dockertest.Require(t)
 	server := startAuditedServer(t)
 	server.must("bao", "token", "revoke", "-self")
 
