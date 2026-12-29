@@ -6,7 +6,9 @@ package dogfood
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The building blocks of the CLI journey (journey_cli_live_test.go): the
@@ -58,6 +61,8 @@ type CLIRunner struct {
 	// for CI. It is passed through the environment of docker, never on a
 	// command line.
 	Token string
+	// Docker is the docker binary; empty means docker on PATH.
+	Docker string
 }
 
 // CLIResult is what one command printed and how it ended.
@@ -87,15 +92,15 @@ func (r CLIResult) Report() string {
 	return fmt.Sprintf("exit code %d\nstdout: %s\nstderr: %s", r.ExitCode, tail(r.Stdout), tail(r.Stderr))
 }
 
-// DockerArgs are the arguments of `docker` that run command in the
-// container, from the project directory when inProject is set.
-func (r CLIRunner) DockerArgs(inProject bool, command ...string) []string {
+// DockerArgs are the arguments of `docker` that run command in the container
+// called name, from the project directory when inProject is set.
+func (r CLIRunner) DockerArgs(name string, inProject bool, command ...string) []string {
 	workdir := cliWorkMount
 	if inProject {
 		workdir = cliWorkMount + "/" + cliProjectIn
 	}
 	args := []string{
-		"run", "--rm", "--network", "host",
+		"run", "--rm", "--name", name, "--network", "host",
 		"--user", strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
 		"-v", r.Dir + ":" + cliWorkMount,
 		"-w", workdir,
@@ -113,6 +118,40 @@ func (r CLIRunner) DockerArgs(inProject bool, command ...string) []string {
 	return append(args, command...)
 }
 
+// cliContainerName is a name no other run uses, so Run can remove the
+// container it started when its context ends.
+func cliContainerName() string {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		panic(fmt.Sprintf("read random bytes for a container name: %v", err))
+	}
+	return "loopscale-cli-" + hex.EncodeToString(b)
+}
+
+// cliRemoveTimeout bounds the docker rm that follows a stopped command.
+const cliRemoveTimeout = time.Minute
+
+// removeContainer removes the container a stopped command left. Killing the
+// docker client does not stop its container: on staging a timed out step left
+// one that kept deploying. A container already gone, which --rm does when the
+// command ends on its own, is not an error.
+func (r CLIRunner) removeContainer(name string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), cliRemoveTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, r.docker(), "rm", "-f", name).CombinedOutput()
+	if err != nil && !strings.Contains(string(out), "No such container") {
+		return fmt.Errorf("remove the container %s: %w (%s)", name, err, truncate(strings.TrimSpace(string(out)), 400))
+	}
+	return nil
+}
+
+func (r CLIRunner) docker() string {
+	if r.Docker != "" {
+		return r.Docker
+	}
+	return "docker"
+}
+
 // CLIBinary is the path of the installed CLI inside the container.
 func CLIBinary() string {
 	return cliWorkMount + "/node_modules/.bin/loopscale"
@@ -121,7 +160,8 @@ func CLIBinary() string {
 // Run runs command in the container and returns what it printed. A command
 // that ran and exited non-zero is not an error: the result carries the code.
 func (r CLIRunner) Run(ctx context.Context, inProject bool, command ...string) (CLIResult, error) {
-	cmd := exec.CommandContext(ctx, "docker", r.DockerArgs(inProject, command...)...)
+	name := cliContainerName()
+	cmd := exec.CommandContext(ctx, r.docker(), r.DockerArgs(name, inProject, command...)...)
 	cmd.Env = append(os.Environ(), "LOOPSCALE_TOKEN="+r.Token)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -135,7 +175,11 @@ func (r CLIRunner) Run(ctx context.Context, inProject bool, command ...string) (
 		result.ExitCode = exit.ExitCode()
 		return result, nil
 	default:
-		return result, fmt.Errorf("docker run %s: %w (stderr: %s)", strings.Join(command, " "), err, truncate(strings.TrimSpace(stderr.String()), 400))
+		runErr := fmt.Errorf("docker run %s: %w (stderr: %s)", strings.Join(command, " "), err, truncate(strings.TrimSpace(stderr.String()), 400))
+		if ctx.Err() != nil {
+			return result, errors.Join(runErr, r.removeContainer(name))
+		}
+		return result, runErr
 	}
 }
 

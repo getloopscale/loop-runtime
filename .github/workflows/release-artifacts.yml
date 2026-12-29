@@ -38,10 +38,24 @@ jobs:
       built_at: ${{ steps.provenance.outputs.built_at }}
       version: ${{ steps.provenance.outputs.version }}
     steps:
+      # Depth 1, and each later step fetches only what it reads. fetch-depth: 0 fetched every
+      # branch and tag of the repository, and on the push of c7f8610 that fetch hung until the
+      # job's 10 minute limit and no image was built (run 52520226179).
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; matches build-publish.yml; issue #233)
         with:
-          fetch-depth: 0                 # full history: the base can be several merges back
           persist-credentials: false     # zizmor artipacked: no later step pushes
+      # genpublished -check reads every release tag's tree, and nothing else of the history.
+      - name: The release tags
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        timeout-minutes: 3
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          basic=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::${basic}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}" \
+            fetch --no-tags --no-recurse-submodules --depth=1 origin '+refs/tags/v*:refs/tags/v*'
       # A release ships only once operators/internal/releaseapply/published_status_schemas.json
       # records what it publishes of the EnvironmentRelease status: the release PR writes its
       # entry (go run ./genpublished -release vX.Y.Z), and here the tag must match it. The
@@ -96,11 +110,21 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: .github/scripts/artifacts_plan.py base >> "$GITHUB_OUTPUT"
+      # The base is an ancestor of HEAD, the head of develop: the history of HEAD holds it, and
+      # the comparison reads its commits and trees. The one past file it reads, the workflow at
+      # the base, is fetched on demand.
+      - if: ${{ steps.base.outputs.base != '' }}
+        uses: ./.github/actions/commit-history
+        timeout-minutes: 5
+        with:
+          path: .
+          blobs: "false"
       - id: set
         env:
           IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
           IS_DISPATCH: ${{ github.event_name == 'workflow_dispatch' }}
           BASE: ${{ steps.base.outputs.base }}
+          TOKEN: ${{ github.token }}
           # The directories each image is built from. `charts` selects the chart publish.
           FILTERS: |
             loopruntime-api: ['api/**', 'pkg/**', 'THIRD_PARTY_NOTICES']
@@ -131,6 +155,12 @@ jobs:
               echo "sign=$IS_TAG"        # sign ONLY on a real release tag
             } >> "$GITHUB_OUTPUT"
           else
+            # The past file git fetches on demand goes with the token, as a header of that fetch
+            # alone: the history came without blobs, and the repository may not stay public.
+            basic=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+            echo "::add-mask::${basic}"
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${basic}"
             {
               ALL="$ALL" .github/scripts/artifacts_plan.py select
               echo "sign=false"
@@ -306,14 +336,20 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-          fetch-depth: 0 # images.sh walks develop's commits for the newest build
-          filter: blob:none
       - name: The PR bot's credential
         id: pr-bot
         env:
           PR_BOT_APP_CLIENT_ID: ${{ vars.PR_BOT_APP_CLIENT_ID }}
           PR_BOT_APP_KEY_SET: ${{ secrets.PR_BOT_APP_PRIVATE_KEY != '' }}
         run: bash infra/tools/pr-bot-ready.sh "the image pins pull request"
+      # images.sh walks the commits of HEAD for the newest build and diffs their trees.
+      - name: The history of HEAD
+        if: steps.pr-bot.outputs.ready == 'true'
+        uses: ./.github/actions/commit-history
+        timeout-minutes: 5
+        with:
+          path: .
+          blobs: "false"
       - name: Mint the pins token (GitHub App)
         id: app-token
         if: steps.pr-bot.outputs.ready == 'true'

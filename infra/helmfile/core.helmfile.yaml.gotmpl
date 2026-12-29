@@ -225,8 +225,8 @@ releases:
   # Every MCP server behind one Gateway (#470, infra/helm/mcp-gateway). The issuer is
   # spelled exactly as ory-hydra's values spell it — the gateway matches `iss` verbatim —
   # and a server joins through `mcp.servers` only once it validates tokens itself.
+  # public-routes needs it where the environment has a public MCP host, so it fails fast.
   - name: mcp-gateway
-    continueOnError: true
     namespace: loop-runtime-mcp
     chart: ../helm/mcp-gateway
     # The controller inlines Hydra's JWKS into each route's JWT policy and leaves the
@@ -1309,6 +1309,11 @@ releases:
     installed: {{ .Values | get "publicRoutes.enabled" false }}
     needs:
       - traefik/traefik
+{{- if ne (.Values | get "publicMcpUrl" "") "" }}
+      # The MCP route goes into loop-runtime-mcp, the namespace mcp-gateway's install creates:
+      # without the need, a fresh install of both refused the route (namespace not found).
+      - loop-runtime-mcp/mcp-gateway
+{{- end }}
     values:
       - certIssuer: {{ .Values | get "publicRoutes.certIssuer" "CFManaged" | quote }}
         identity:

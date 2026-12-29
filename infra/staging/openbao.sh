@@ -149,10 +149,27 @@ kubectl --context "$SECRETS_CONTEXT" -n secrets-system exec openbao-0 -- \
 unset root_token
 hf --selector name=openbao-snapshot-agent sync
 
-# openbao-init on every run, not only on a fresh vault: what it provisions (the cells'
-# delivery identity among it) follows the values of the commit deployed. Every step of its
-# script is idempotent. The keys of each cluster's JWT mount come at the end (#1094).
-hf --selector name=openbao-init sync
+# openbao-init follows the commit deployed, not only a fresh vault: what it provisions (the
+# cells' delivery identity among it) comes from the values. Every step of its script is
+# idempotent. The keys of each cluster's JWT mount come at the end (#1094).
+#
+# Its Job is a post-upgrade hook and a sync always upgrades, so it ran and was waited for on
+# every deploy, about 37 s, for commits that changed nothing it renders (#1856). It runs when
+# what the release renders differs from what its last good run rendered, recorded in the
+# ConfigMap openbao-init-input, or when the release is not deployed (a failed hook leaves it
+# failed). A rebuild makes the cluster again, without the record, so it runs. A vault the
+# bootstrap above initialised was provisioned by the bootstrap's own sync of openbao-init;
+# a failure there leaves the release failed, and it runs here again.
+init_input=$(hf --selector name=openbao-init template --skip-deps | sha256sum | cut -d' ' -f1)
+init_recorded=$(sk get configmap openbao-init-input --ignore-not-found -o 'jsonpath={.data.digest}')
+init_status=$(helm --kube-context "$SECRETS_CONTEXT" -n secrets-system status openbao-init -o json 2>/dev/null | jq -r '.info.status // ""' || true)
+if [[ "$init_status" == deployed && "$init_recorded" == "$init_input" ]]; then
+  log "openbao-init renders what its last run did (${init_input:0:12}) and is deployed; its Job is not run again"
+else
+  log "openbao-init: running its Job (release ${init_status:-not installed}, rendered ${init_input:0:12}, last run ${init_recorded:0:12})"
+  hf --selector name=openbao-init sync
+  sk create configmap openbao-init-input --from-literal=digest="$init_input" --dry-run=client -o yaml | sk apply -f - >/dev/null
+fi
 
 # The secrets cluster's worker nodes; the control-plane node of the emulator's kind
 # cluster is no node of an EKS cluster and is left out.

@@ -37,6 +37,12 @@ fi
 exit 0`,
 	"docker": `echo "docker $*" >>"$STUB/calls"
 case "$*" in
+  "--host "*" ps "*) [[ -f $STUB/nonode ]] || echo eks-us-east-1-cell-1-i-00000000000000006 ;;
+  "--host "*" exec "*)
+    if [[ -f $STUB/unreachable ]]; then
+      while read -r target; do if [[ -n $target && "$*" == *"/dev/tcp/$target"* ]]; then exit 1; fi; done <"$STUB/unreachable"
+    fi
+    exit 0 ;;
   "network ls"*) printf 'bridge\n` + vpcNetworkName + `\n' ;;
   "network inspect bridge"*Subnet*) echo "172.17.0.0/16 " ;;
   "network inspect ` + vpcNetworkName + `"*Subnet*) echo "10.40.0.0/16 " ;;
@@ -385,5 +391,141 @@ func TestTheWatchAttachesAgainOnANewNetworkAndOutlivesARefusal(t *testing.T) {
 	}
 	if !strings.Contains(s.calls(), "docker events --since ") {
 		t.Errorf("the event stream does not start before the first attach:\n%s", s.calls())
+	}
+}
+
+// What only the staging host has, and the nodes use, is reached from the zone host through
+// the VPC's gateway on the staging host, over the VPC's own network: the metrics store at the
+// end of wg-metrics, and the emulator's network, where the AWS APIs, ECR, RDS and ElastiCache
+// listen. A node on the zone host has the zone host's bridge as its gateway, which would send
+// that traffic to the internet (#1869, #1873). The staging host has them itself and adds no
+// such route.
+func TestTheZoneHostSendsTheStagingHostsAddressesToTheStagingHost(t *testing.T) {
+	mtu := stagingVar(t, "VPC_NETWORK_MTU")
+	for _, prefix := range []string{"10.77.0.1/32", "172.29.0.0/16"} {
+		t.Run(prefix, func(t *testing.T) { zoneHostRoutes(t, mtu, prefix) })
+	}
+}
+
+func zoneHostRoutes(t *testing.T, mtu, prefix string) {
+	t.Helper()
+	route := "ip route replace " + prefix + " via 10.40.0.1 dev br-" + vpcNetworkID[:12]
+	for role, routed := range map[string]bool{"zone": true, "staging": false} {
+		t.Run(role, func(t *testing.T) {
+			s := newClusterStub(t, zoneHostCommands, map[string]string{"mtu": mtu})
+			root := "HOST_ROOT=" + t.TempDir()
+			link := []string{"link", role, zonePeerKey, "189.24.5.17", stagingVar(t, "VPC_CIDR"), mtu}
+			if out, err := s.runArgs("zone-host/zone-host.sh", link, root); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			if out, err := s.runArgs("zone-host/zone-host.sh", []string{"attach"}, root); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			if got := strings.Contains(s.calls(), route); got != routed {
+				t.Fatalf("%s host: route to %s through the staging host = %v, want %v:\n%s", role, prefix, got, routed, s.calls())
+			}
+		})
+	}
+}
+
+// The zone host routes the address the metrics store's tunnel gives the store.
+func TestTheZoneHostRoutesTheMetricsStoresTunnelAddress(t *testing.T) {
+	assignment := func(script, name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "staging", script))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if v, ok := strings.CutPrefix(line, name+"="); ok {
+				return v
+			}
+		}
+		t.Fatalf("%s assigns no %s", script, name)
+		return ""
+	}
+	if zone, store := assignment("zone-host/zone-host.sh", "METRICS_STORE_ADDRESS"), assignment("metrics-store/wireguard.sh", "STORE_ADDRESS"); zone != store {
+		t.Errorf("the zone host routes %s, but the metrics store is %s in wg-metrics", zone, store)
+	}
+}
+
+// The zone host routes the network the emulator's unit creates and listens on.
+func TestTheZoneHostRoutesTheEmulatorsNetwork(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "staging", "systemd", "aws-emulator.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := string(b)
+	script, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "staging", "zone-host", "zone-host.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var network, address string
+	for _, line := range strings.Split(string(script), "\n") {
+		if v, ok := strings.CutPrefix(line, "EMULATOR_NETWORK="); ok {
+			network = v
+		}
+		if v, ok := strings.CutPrefix(line, "EMULATOR_ADDRESS="); ok {
+			address = v
+		}
+	}
+	if network == "" || address == "" {
+		t.Fatal("zone-host.sh assigns no EMULATOR_NETWORK or EMULATOR_ADDRESS")
+	}
+	if !strings.Contains(unit, "--subnet "+network+" ") || !strings.Contains(unit, "--gateway "+address+" ") {
+		t.Errorf("the zone host routes %s to %s, but aws-emulator.service creates another network", network, address)
+	}
+	if !strings.Contains(unit, "EMULATOR_BIND_ADDRESS="+address+"\n") {
+		t.Errorf("the emulator does not listen on %s, the address the zone host checks", address)
+	}
+}
+
+// verify, on the staging host, reaches from a node of the zone host every service that only
+// the staging host has: a missing route is found by the rebuild, not by a journey.
+func TestVerifyReachesTheStagingHostsServicesFromANodeOfTheZoneHost(t *testing.T) {
+	mtu := stagingVar(t, "VPC_NETWORK_MTU")
+	for _, c := range []struct {
+		name        string
+		unreachable string
+		noNode      bool
+		passes      bool
+		mentions    string
+	}{
+		{"every service answers", "", false, true, ""},
+		{"the emulator's AWS APIs do not answer", "172.29.0.1/9597", false, false, "172.29.0.1:9597"},
+		{"the database does not answer", "172.29.0.1/5432", false, false, "172.29.0.1:5432"},
+		{"the cache does not answer", "172.29.0.1/6379", false, false, "172.29.0.1:6379"},
+		{"the metrics store does not answer", "10.77.0.1/9090", false, false, "10.77.0.1:9090"},
+		{"the zone host runs no node", "", true, false, "no node container"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			state := map[string]string{"mtu": mtu, "vxmaster": "br-" + vpcNetworkID[:12]}
+			if c.unreachable != "" {
+				state["unreachable"] = c.unreachable + "\n"
+			}
+			if c.noNode {
+				state["nonode"] = ""
+			}
+			s := newClusterStub(t, zoneHostCommands, state)
+			root := t.TempDir()
+			path := filepath.Join(root, "etc/loop-runtime-staging/zone-docker-hosts.json")
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			zones := `{"zones":{"us-east-1c":{"docker_host":"ssh://loopscale-zone@10.78.0.2","gateway":"10.40.0.3","ip_range":"10.40.255.192/27"}}}`
+			if err := os.WriteFile(path, []byte(zones), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			out, err := s.runArgs("zone-host/zone-host.sh", []string{"verify", stagingVar(t, "VPC_CIDR"), mtu}, "HOST_ROOT="+root, "ZONE_VERIFY_SECONDS=0")
+			if (err == nil) != c.passes {
+				t.Fatalf("verify passed %v, want %v:\n%s", err == nil, c.passes, out)
+			}
+			if c.mentions != "" && !strings.Contains(out, c.mentions) {
+				t.Errorf("the refusal does not name %q: %s", c.mentions, out)
+			}
+			if c.passes && !strings.Contains(s.calls(), "docker --host ssh://loopscale-zone@10.78.0.2 exec eks-us-east-1-cell-1-i-00000000000000006") {
+				t.Errorf("verify did not check from the zone host's node:\n%s", s.calls())
+			}
+		})
 	}
 }

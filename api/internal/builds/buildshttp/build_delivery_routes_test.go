@@ -21,7 +21,7 @@ type recordingHosts struct {
 	err   error
 }
 
-func (r *recordingHosts) AuthorizeAppHosts(_ context.Context, _, project, envName string, apps []ports.DeployedApp) error {
+func (r *recordingHosts) AuthorizeAppRoutes(_ context.Context, _, project, envName string, apps []ports.DeployedApp) error {
 	*r.steps = append(*r.steps, "hosts")
 	r.apps, r.env = apps, project+"/"+envName
 	return r.err
@@ -37,7 +37,7 @@ func (e orderedEnsurer) EnsureEnvironment(context.Context, string, string, strin
 func TestADeployAuthorizesTheHostsOfItsAppsAfterTheEnvironmentExists(t *testing.T) {
 	var steps []string
 	hosts := &recordingHosts{steps: &steps}
-	h := NewBuildHandler(submittingOrch(), slog.Default()).WithEnvironmentEnsurer(orderedEnsurer{&steps}).WithDeliveryHosts(hosts)
+	h := NewBuildHandler(submittingOrch(), slog.Default()).WithEnvironmentEnsurer(orderedEnsurer{&steps}).WithDeliveryRoutes(hosts)
 
 	w := postBuild(h, `{"project_id":"shop","environment":"staging","apps":[{"name":"web","path":"apps/web"},{"name":"jobs","type":"worker","path":"apps/jobs"}]}`)
 
@@ -56,7 +56,7 @@ func TestADeployAuthorizesTheHostsOfItsAppsAfterTheEnvironmentExists(t *testing.
 func TestADeployWhoseHostsCannotBeAuthorizedIsRefusedBeforeTheBuild(t *testing.T) {
 	var steps []string
 	orch := submittingOrch()
-	h := NewBuildHandler(orch, slog.Default()).WithDeliveryHosts(&recordingHosts{steps: &steps, err: errors.New("tenant write conflicts")})
+	h := NewBuildHandler(orch, slog.Default()).WithDeliveryRoutes(&recordingHosts{steps: &steps, err: errors.New("tenant write conflicts")})
 
 	w := postBuild(h, validBuildBody)
 

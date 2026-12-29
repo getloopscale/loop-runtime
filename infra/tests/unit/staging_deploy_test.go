@@ -42,12 +42,52 @@ type fakeGitHub struct {
 	auths []string
 	// statusAnswer, when set, is the body the combined status endpoint answers instead.
 	statusAnswer string
+	// The registry's side of the pin search, counted apart from mu so that manifest reads can
+	// overlap: tokens is how many pull tokens were issued, inflight and maxInflight the manifest
+	// reads open now and at most, and headDelay how long the read of a tag takes.
+	registry    sync.Mutex
+	tokens      int
+	inflight    int
+	maxInflight int
+	headDelay   map[string]time.Duration // "<image>:<tag>"
+}
+
+// manifest answers a HEAD of a manifest without holding mu, as a registry serves reads at once.
+func (f *fakeGitHub) manifest(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/v2/getloopscale/")
+	image, tag, _ := strings.Cut(rest, "/manifests/")
+	f.registry.Lock()
+	f.inflight++
+	f.maxInflight = max(f.maxInflight, f.inflight)
+	delay := f.headDelay[image+":"+tag]
+	f.registry.Unlock()
+	time.Sleep(delay)
+	f.mu.Lock()
+	published := f.published[image+":"+tag]
+	f.mu.Unlock()
+	f.registry.Lock()
+	f.inflight--
+	f.registry.Unlock()
+	if published {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	w.WriteHeader(http.StatusNotFound)
 }
 
 func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if f.app != nil && strings.HasPrefix(r.URL.Path, "/app/") {
 		f.app.ServeHTTP(w, r)
 		return
+	}
+	if r.Method == http.MethodHead && strings.HasPrefix(r.URL.Path, "/v2/getloopscale/") {
+		f.manifest(w, r)
+		return
+	}
+	if r.URL.Path == "/token" || r.URL.Path == "/v2/token" {
+		f.registry.Lock()
+		f.tokens++
+		f.registry.Unlock()
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -122,14 +162,6 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"token":"authenticated"}`))
 	case r.URL.Path == "/token":
 		w.WriteHeader(http.StatusUnauthorized)
-	case r.Method == http.MethodHead && strings.HasPrefix(r.URL.Path, "/v2/getloopscale/"):
-		rest := strings.TrimPrefix(r.URL.Path, "/v2/getloopscale/")
-		image, tag, _ := strings.Cut(rest, "/manifests/")
-		if f.published[image+":"+tag] {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
 	default:
 		http.Error(w, "unexpected "+r.Method+" "+r.URL.String(), http.StatusTeapot)
 	}
@@ -208,7 +240,7 @@ func newDeployHarness(t *testing.T) *deployHarness {
 	h := &deployHarness{t: t, remote: remote, state: filepath.Join(root, "state"), calls: filepath.Join(root, "calls"), exitCode: "0",
 		validated: filepath.Join(root, "validated"), validateExit: "0"}
 	h.commit(stagingPins)
-	h.github = &fakeGitHub{published: map[string]bool{}, committed: time.Now()}
+	h.github = &fakeGitHub{published: map[string]bool{}, committed: time.Now(), headDelay: map[string]time.Duration{}}
 	h.server = httptest.NewServer(h.github)
 	t.Cleanup(h.server.Close)
 	return h
@@ -1439,5 +1471,62 @@ func TestStagingDeployKeepsTheRunningBuildOverAnOlderGitPin(t *testing.T) {
 	calls := h.deployedTags()
 	if got := calls[len(calls)-1]["loopruntime-api"]; got != "develop-"+running[:7] {
 		t.Errorf("loopruntime-api deployed as %q, want the running develop-%s", got, running[:7])
+	}
+}
+
+// The pin search read the registry one tag at a time, with a new pull token for each: 261
+// reads and about two minutes of every staging deploy of 2026-12-28, before the platform
+// task started. Each image now gets one token, and the reads run side by side, at most
+// DEPLOY_PIN_SEARCH_JOBS at once (#1853).
+func pinSearchHarness(t *testing.T, commits int) (*deployHarness, []string) {
+	t.Helper()
+	h := newDeployHarness(t)
+	var shas []string
+	for i := 0; i < commits; i++ {
+		shas = append(shas, h.commit(stagingPins+fmt.Sprintf("# commit %d\n", i)))
+	}
+	h.artifactsRun("completed", "success")
+	return h, shas
+}
+
+func TestStagingDeployAsksForOnePullTokenPerImage(t *testing.T) {
+	h, _ := pinSearchHarness(t, 6)
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+	// stagingPins names two engine images, loopruntime-api and loopruntime-minio, and neither
+	// has a build in the six commits, so each tag of each was read.
+	if h.github.tokens != 2 {
+		t.Errorf("the pin search asked for %d pull tokens, want 2, one per engine image", h.github.tokens)
+	}
+}
+
+func TestStagingDeployReadsTheRegistryInParallelUpToItsLimit(t *testing.T) {
+	h, shas := pinSearchHarness(t, 8)
+	for _, sha := range shas {
+		h.github.headDelay["loopruntime-api:develop-"+sha[:7]] = 150 * time.Millisecond
+		h.github.headDelay["loopruntime-minio:develop-"+sha[:7]] = 150 * time.Millisecond
+	}
+	h.extraEnv = append(h.extraEnv, "DEPLOY_PIN_SEARCH_JOBS=4")
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+	if got := h.github.maxInflight; got < 2 || got > 4 {
+		t.Errorf("at most %d manifest reads were open at once, want between 2 and DEPLOY_PIN_SEARCH_JOBS=4", got)
+	}
+}
+
+// The newest build wins even when the registry answers for an older one first.
+func TestStagingDeployPinsTheNewestBuildWhateverOrderTheAnswersCameIn(t *testing.T) {
+	h, shas := pinSearchHarness(t, 5)
+	older, newer := shas[1], shas[3]
+	h.github.published["loopruntime-api:develop-"+older[:7]] = true
+	h.github.published["loopruntime-api:develop-"+newer[:7]] = true
+	h.github.headDelay["loopruntime-api:develop-"+newer[:7]] = 300 * time.Millisecond
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+	if got := h.deployedTags()[0]["loopruntime-api"]; got != "develop-"+newer[:7] {
+		t.Errorf("loopruntime-api deployed as %q, want the newest build develop-%s", got, newer[:7])
 	}
 }

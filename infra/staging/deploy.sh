@@ -67,6 +67,8 @@ SYSTEMCTL="${DEPLOY_SYSTEMCTL:-systemctl}"
 VALIDATE_UNIT=loop-runtime-staging-validate.service
 # How many develop commits, from the head back, are searched for an image's newest build.
 PIN_SEARCH_DEPTH="${DEPLOY_PIN_SEARCH_DEPTH:-50}"
+# How many of those registry reads run at once.
+PIN_SEARCH_JOBS="${DEPLOY_PIN_SEARCH_JOBS:-8}"
 # The edge Caddyfile `task staging:edge` installed, and the command that applies a new
 # one, given its path. Empty: the checkout's infra/staging/edge/apply-caddyfile.sh.
 EDGE_CADDYFILE="${DEPLOY_EDGE_CADDYFILE:-/etc/loop-runtime-edge/Caddyfile}"
@@ -275,32 +277,69 @@ fi
 if [[ -n "$REGISTRY_AUTH_FILE" ]]; then
   [[ -r "$REGISTRY_AUTH_FILE" ]] || fail "no registry credential at $REGISTRY_AUTH_FILE: write user:password there"
 fi
-# published <image> <tag>: whether the registry has the tag. The pull token is anonymous
-# unless DEPLOY_REGISTRY_AUTH_FILE names a credential, which curl reads from a config on
-# stdin so that it never reaches the process list.
-published() {
-  local token url="$REGISTRY_TOKEN_URL?scope=repository:$IMAGE_NAMESPACE/$1:pull&service=$REGISTRY_SERVICE"
+# The pin search reads the registry for every engine image and every develop commit from the
+# head back to the running tag's: 261 reads on 2026-12-28, one at a time and each with a new
+# pull token, about two minutes of every deploy. Each image now gets one token, and the reads
+# run side by side, PIN_SEARCH_JOBS at once (#1853).
+#
+# pull_token <image>: writes the Authorization header of a pull token for the image's
+# repository to a private file and prints its path, so that the token never reaches a process
+# list. The token is anonymous unless DEPLOY_REGISTRY_AUTH_FILE names a credential, which curl
+# reads from a config on stdin.
+pin_search_dir=$(mktemp -d)
+trap 'rm -rf "$pin_search_dir"' EXIT
+pull_token() {
+  local token header="$pin_search_dir/$1.header" url="$REGISTRY_TOKEN_URL?scope=repository:$IMAGE_NAMESPACE/$1:pull&service=$REGISTRY_SERVICE"
   if [[ -n "$REGISTRY_AUTH_FILE" ]]; then
     token=$(printf 'user = "%s"\n' "$(<"$REGISTRY_AUTH_FILE")" | curl -fsS --max-time 30 --config - "$url" | jq -r '.token') || return 1
   else
     token=$(curl -fsS --max-time 30 "$url" | jq -r '.token') || return 1
   fi
-  curl -fsS --max-time 30 -o /dev/null -I -H "Authorization: Bearer $token" \
-    -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
-    "$REGISTRY/v2/$IMAGE_NAMESPACE/$1/manifests/$2"
+  (umask 077 && printf 'Authorization: Bearer %s\n' "$token" >"$header") || return 1
+  echo "$header"
 }
-# newest_build <image> <running tag>: the newest develop-<sha7> of the image, searching
-# develop's own commits (first parent) from the head back to the commit of the running
-# tag. Prints nothing when no newer build is published.
-newest_build() {
-  local image=$1 running=${2#develop-} commit
-  while read -r commit; do
-    [[ -n "$running" && "$commit" == "$running"* ]] && return 0
-    if published "$image" "develop-${commit:0:7}"; then
-      echo "develop-${commit:0:7}"
-      return 0
-    fi
-  done < <(git -C "$CHECKOUT" rev-list --first-parent --max-count="$PIN_SEARCH_DEPTH" "$sha")
+# probe <image> <commit> <header file>: prints "<image> <commit>" when the registry has
+# develop-<commit:0:7>. A tag it does not have answers 404; any other answer is logged and
+# counts as not published, as before.
+probe() {
+  local code
+  code=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' -I -H @"$3" \
+    -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+    "$REGISTRY/v2/$IMAGE_NAMESPACE/$1/manifests/develop-${2:0:7}") || code="no answer"
+  case "$code" in
+    200) echo "$1 $2" ;;
+    404) ;;
+    *) printf '%s staging-deploy: %s: develop-%s: the registry answered %s; not taken as published\n' "$(date -u +%FT%TZ)" "$1" "${2:0:7}" "$code" >&2 ;;
+  esac
+}
+export -f probe
+export REGISTRY IMAGE_NAMESPACE
+# search_builds <image>...: for each image, the develop commits (first parent) from the head
+# back to the commit of its running tag, read from $next, are probed all together, and
+# "<image> develop-<sha7>" is printed for the newest one the registry has. An image with no
+# newer build prints nothing.
+search_builds() {
+  local image running header commit
+  : >"$pin_search_dir/candidates"
+  for image in "$@"; do
+    running=$(jq -r --arg image "$image" '.[$image] // ""' <<<"$next")
+    running=${running#develop-}
+    header=$(pull_token "$image") || { log "$image: no pull token; its pin stays"; continue; }
+    while read -r commit; do
+      [[ -n "$running" && "$commit" == "$running"* ]] && break
+      echo "$image $commit $header" >>"$pin_search_dir/candidates"
+    done < <(git -C "$CHECKOUT" rev-list --first-parent --max-count="$PIN_SEARCH_DEPTH" "$sha")
+  done
+  # Each found line is shorter than PIPE_BUF, so lines of parallel probes do not interleave.
+  xargs -r -P "$PIN_SEARCH_JOBS" -L 1 bash -c 'probe "$@"' _ <"$pin_search_dir/candidates" >"$pin_search_dir/found"
+  for image in "$@"; do
+    while read -r _ commit _; do
+      if grep -qxF "$image $commit" "$pin_search_dir/found"; then
+        echo "$image develop-${commit:0:7}"
+        break
+      fi
+    done < <(grep "^$image " "$pin_search_dir/candidates")
+  done
 }
 # newer_pin <git tag> <running tag>: whether the git pin names a develop commit that
 # descends from the running tag's, so a pull request that moves the pin brings an image
@@ -312,12 +351,18 @@ newer_pin() {
   [[ "$pinned" != "$running" ]] && git -C "$CHECKOUT" merge-base --is-ancestor "$running" "$pinned"
 }
 next=$(cat "$pins")
+engine_images=()
+for image in $(jq -r 'keys[]' "$STATE_DIR/git-pins.json"); do
+  [[ " $EXTERNAL_IMAGES " == *" $image "* ]] || engine_images+=("$image")
+done
+builds=$(search_builds "${engine_images[@]}")
 for image in $(jq -r 'keys[]' "$STATE_DIR/git-pins.json"); do
   running=$(jq -r --arg image "$image" '.[$image] // ""' <<<"$next")
   pinned=$(jq -r --arg image "$image" '.[$image] // ""' "$STATE_DIR/git-pins.json")
+  build=$(awk -v image="$image" '$1 == image { print $2 }' <<<"$builds")
   if [[ " $EXTERNAL_IMAGES " == *" $image "* ]]; then
     next=$(jq --arg image "$image" --arg tag "$pinned" '.[$image] = $tag' <<<"$next")
-  elif build=$(newest_build "$image" "$running") && [[ -n "$build" ]]; then
+  elif [[ -n "$build" ]]; then
     log "$image: $build"
     next=$(jq --arg image "$image" --arg tag "$build" '.[$image] = $tag' <<<"$next")
   elif [[ -z "$running" ]] || newer_pin "$pinned" "$running"; then

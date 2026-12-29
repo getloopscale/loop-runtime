@@ -35,19 +35,6 @@ import (
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
-// reservedEnvironmentNames contains names that cannot be used for environments.
-// M2 v1.2 EC-8: `production` is reserved tenant-wide — user cannot
-// create (web, production). The legacy production env (per ADR D2) is
-// provisioned by tenant bootstrap, not via this handler.
-var reservedEnvironmentNames = map[string]bool{
-	"default":                     true,
-	"kube-system":                 true,
-	"loop-runtime-system":         true,
-	"argocd":                      true,
-	"monitoring":                  true,
-	pkgdomain.DefaultPermanentEnv: true, // M2 v1.2 — EC-8 cross-project reserved
-}
-
 // envDeleteCleanupWarning is the user-facing warning emitted when the
 // deleted environment still has an active release. Reaping is async on
 // the operator side; the message uses product language (Rule 3 — no
@@ -495,7 +482,7 @@ func (h *EnvironmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// regardless of project. Only the legacy production-bootstrap path
 	// (no project, no API request) creates a `production` env. The user
 	// cannot create (web, production) — surprise prevention.
-	if reservedEnvironmentNames[req.Name] {
+	if pkgdomain.ReservedEnvironmentName(req.Name) {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInvalidName.Wrap("environment name is reserved and cannot be used"))
 		return
 	}

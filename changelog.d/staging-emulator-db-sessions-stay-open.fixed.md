@@ -1,0 +1,1 @@
+Staging runs aws-emulator v0.6.2, whose RDS and ElastiCache endpoints keep a database session open through any silence instead of closing it after 300 s idle, so a journey's AfterAll no longer fails on a broken pipe, fixed upstream in paulohenriquevn/aws-emulator#103 (#1901)

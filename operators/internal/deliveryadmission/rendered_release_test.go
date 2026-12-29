@@ -197,6 +197,27 @@ func TestRenderedReleasesAreAdmittedAfterPreparation(t *testing.T) {
 	}
 }
 
+// refusedUnlistedSecrets writes copies of an admitted Certificate or IngressRoute whose
+// Secret field names a Secret the registration does not list, and wants each refused. A
+// certificate written to the namespace's registry token would let cert-manager overwrite it,
+// and a route could serve another app's certificate: the registration lists the Secrets the
+// API derived for the environment's own apps, and nothing else is named (#1884).
+func refusedUnlistedSecrets(t *testing.T, c *cell, variant func(string, func(*unstructured.Unstructured)) *unstructured.Unstructured, field ...string) {
+	t.Helper()
+	const secretRule = "Certificates and routes name only the Secrets the environment's registration authorizes"
+	for name, secret := range map[string]string{
+		"the namespace's registry token": "tenant-registry-token",
+		"another app's certificate":      "tls-shop-other",
+	} {
+		o := variant("-s", func(o *unstructured.Unstructured) {
+			if err := unstructured.SetNestedField(o.Object, secret, field...); err != nil {
+				t.Fatal(err)
+			}
+		})
+		expectPolicy(t, "operator writes a copy of the "+o.GetKind()+" naming "+name, c.operator.Create(context.Background(), o, client.DryRunAll), writesPolicy, secretRule)
+	}
+}
+
 // refusedVariants writes copies of an admitted object that would let a request reach another
 // environment's app through the interceptor, and wants each refused by the writes policy.
 func refusedVariants(t *testing.T, c *cell, want *unstructured.Unstructured) {
@@ -261,10 +282,15 @@ func refusedVariants(t *testing.T, c *cell, want *unstructured.Unstructured) {
 		})
 		silent.SetName("shop-silent-route")
 		expectPolicy(t, "operator writes a *-route Middleware without the route header", c.operator.Create(ctx, silent), writesPolicy, "a Middleware named *-route writes it")
+	case "Certificate":
+		refusedUnlistedSecrets(t, c, variant, "spec", "secretName")
 	case "IngressRoute":
 		routesOf, _, _ := unstructured.NestedSlice(want.Object, "spec", "routes")
 		refusedHostsAndServices(t, c, variant, want)
 		refusedReferencesAcrossNamespaces(t, c, variant, want)
+		if _, found, _ := unstructured.NestedString(want.Object, "spec", "tls", "secretName"); found {
+			refusedUnlistedSecrets(t, c, variant, "spec", "tls", "secretName")
+		}
 		toInterceptor := false
 		for _, r := range routesOf {
 			services, _, _ := unstructured.NestedSlice(r.(map[string]any), "services")

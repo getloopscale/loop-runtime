@@ -134,6 +134,15 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "a direct workload without a reason is read", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "\t\tcase DirectEnvironment:\n", To: "\t\tcase DirectEnvironment, \"\":\n"}},
 			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "direct_without_a_reason"},
+		{Name: "a workload that would have no canary is delivered because of the cell", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if r.Role != RoleServer || *r.MinReplicas == 0 {", To: "if false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_worker_delivered_because_of_the_cell"},
+		{Name: "a cell both runs canaries and runs none", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if cellLevel != \"\" && len(canaryOf) > 0 {", To: "if cellLevel != \"\" && len(canaryOf) > 0 && false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_cell_that_runs_no_canary_beside_a_canary"},
+		{Name: "a canary requires no level above the direct delivery", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "\t\tif r.Unit == loopruntimev1.OwnershipUnitCanary {\n\t\t\treturn CanaryOperatorLevel, nil", To: "\t\tif r.Unit == \"\" {\n\t\t\treturn CanaryOperatorLevel, nil"}},
+			CaughtBy: []string{"TestTheLevelASnapshotRequires"}, Cause: "requires level 1"},
 		{Name: "an environment both runs canaries and runs none", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "if environment != \"\" && other != \"\" {", To: "if environment != \"\" && other != \"\" && false {"}},
 			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "no_canary_beside_canaries"},

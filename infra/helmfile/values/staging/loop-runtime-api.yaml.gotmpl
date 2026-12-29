@@ -138,7 +138,8 @@ secretFetchLoadBalancer:
 cellGateway:
   enabled: true
   trustDomain: {{ required "cellIdentity.trustDomain is not set" (.Values | get "cellIdentity.trustDomain" "") | quote }}
+  port: {{ .Values | get "cellIdentity.gatewayPort" 8443 }}
   service:
     type: NodePort
-    nodePort: 30843
+    nodePort: {{ required "cellIdentity.gatewayNodePort is not set" (.Values | get "cellIdentity.gatewayNodePort" "") }}
 {{- end }}

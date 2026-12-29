@@ -21,6 +21,36 @@ import (
 var prBotJobs = []struct{ workflow, job string }{
 	{"release-artifacts.yml", "preprod-pins"},
 	{"chart-mirror.yml", "preprod-digests-pr"},
+	{"drill-postgres-pin.yml", "pin"},
+}
+
+// The environment refuses any branch but develop, so a pr-bot job that can start elsewhere fails
+// before its first step. A schedule always runs on the default branch, main: drill-postgres-pin's
+// weekly run was rejected so ("Branch main is not allowed to deploy to pr-bot", run 52299939164).
+func TestEveryPRBotJobIsCheckedAndRunsOnDevelopOnly(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(repoRoot(), ".github", "workflows", "*.yml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no workflow found (%v)", err)
+	}
+	found := 0
+	for _, f := range files {
+		workflow := filepath.Base(f)
+		for name, job := range ciJobs(t, workflow) {
+			if environmentName(job.Environment) != "pr-bot" {
+				continue
+			}
+			found++
+			if !slices.Contains(prBotJobs, struct{ workflow, job string }{workflow, name}) {
+				t.Errorf("%s %s runs in pr-bot but is not in prBotJobs, so nothing checks it", workflow, name)
+			}
+			if !strings.Contains(job.If, "github.ref == 'refs/heads/develop'") {
+				t.Errorf("%s %s runs in pr-bot without `github.ref == 'refs/heads/develop'` in its if (%q): on any other ref the environment rejects it", workflow, name, job.If)
+			}
+		}
+	}
+	if found == 0 {
+		t.Fatal("no job runs in pr-bot: this test checks nothing")
+	}
 }
 
 func environmentName(v any) string {

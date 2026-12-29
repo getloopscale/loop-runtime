@@ -44,6 +44,14 @@
     "cells: every-cell": {
       "seconds": 223,
       "measured_on": "32ce93b (rounds compared: 8298630, 32ce93b)"
+    },
+    "cells: cell-identity || cell-barrier": {
+      "seconds": 900,
+      "measured_on": "not measured yet: the journeys are new and this is their own budgets, 720 s and 180 s (cellIdentityBudget and cellBarrierBudget in infra/tests/livetest/dogfood); replace it with the longest of their first rounds"
+    },
+    "cells: cell-operator-deploy": {
+      "seconds": 900,
+      "measured_on": "not measured yet: the journey is new and this is its own budget, 15 minutes (cellOperatorDeployBudget in infra/tests/livetest/dogfood); replace it with the longest of its first rounds"
     }
   }
 }

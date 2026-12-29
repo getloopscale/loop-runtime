@@ -3,6 +3,10 @@
 # cmd/loop-runtime-ops/internal/drill/gitearestore/postgres_image.go, and infra/tools/bot-pr.sh
 # opens or updates one pull request with the change, with the token of the PR bot's GitHub App: a
 # pull request opened with GITHUB_TOKEN starts no workflow.
+#
+# The App's key lives in the pr-bot environment, which takes develop alone, and a schedule always
+# runs on the default branch, main: the weekly run only dispatches this workflow on develop, where
+# the pin job runs. A dispatch by GITHUB_TOKEN does start a workflow. Run it by hand on develop.
 name: drill-postgres-pin
 on:
   schedule:
@@ -14,8 +18,28 @@ concurrency:
   group: drill-postgres-pin
   cancel-in-progress: false
 jobs:
+  dispatch:
+    name: "run the pin on develop"
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch this workflow on develop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          curl -fsS -X POST -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${REPOSITORY}/actions/workflows/drill-postgres-pin.yml/dispatches" \
+            -d '{"ref":"develop"}'
+          echo "dispatched drill-postgres-pin.yml on develop"
+
   pin:
     name: "move the drill's PostgreSQL image to the newest minor"
+    if: github.ref == 'refs/heads/develop'
     environment: pr-bot
     runs-on: ubuntu-latest
     timeout-minutes: 10

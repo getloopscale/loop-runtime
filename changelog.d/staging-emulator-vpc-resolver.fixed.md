@@ -1,0 +1,1 @@
+Staging runs aws-emulator v0.5.8, whose EKS provisioner serves the VPC's names to the node containers of a zone Docker host, so the cell-1 node in `us-east-1c` on the second host resolves its control plane and joins the cluster on the rebuild, fixed upstream in paulohenriquevn/aws-emulator#95 (#1861)

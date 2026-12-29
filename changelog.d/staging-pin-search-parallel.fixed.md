@@ -1,0 +1,1 @@
+The staging deploy finds the newest build of each engine image faster: it asks the registry for one pull token per image instead of one per tag, reads the tags in parallel (DEPLOY_PIN_SEARCH_JOBS, default 8), and no longer puts the token on curl's command line (#1854)

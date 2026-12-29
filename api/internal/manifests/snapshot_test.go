@@ -35,7 +35,7 @@ const cellSnapshotDir = "testdata/cell-snapshot"
 var snapshotModalities = []string{
 	"direct-manual", "direct-autoscaled", "direct-scale-to-zero",
 	"canary-manual", "canary-autoscaled", "canary-scale-to-zero",
-	"worker-autoscaled", "canary-mixed",
+	"worker-autoscaled", "canary-mixed", "cell-level-mixed",
 }
 
 // The secret versions the snapshot fixtures pin.
@@ -44,9 +44,10 @@ const (
 	fixtureAppSecretVersion = "c4d5e6f7-0a1b-4c2d-9e3f-4a5b6c7d8e9f"
 )
 
-// snapshotInputs are the renders of the snapshot fixtures: those of cellDeliveryModalities,
-// and canary-mixed, a progressive environment with a canary beside a server at zero and a
-// worker, delivered directly.
+// snapshotInputs are the renders of the snapshot fixtures: those of cellDeliveryModalities;
+// canary-mixed, a progressive environment with a canary beside a server at zero and a
+// worker, delivered directly; and cell-level-mixed, the same environment on a cell whose
+// operator runs no canary.
 func snapshotInputs() map[string]RenderInput {
 	m := cellDeliveryModalities()
 	mixed := m["canary-autoscaled"]
@@ -61,6 +62,12 @@ func snapshotInputs() map[string]RenderInput {
 			Autoscaling: &AutoscalingConfig{MinReplicas: 1, MaxReplicas: 4, TargetCPU: 70},
 		})
 	m["canary-mixed"] = mixed
+	// cell-level-mixed is canary-mixed for a cell whose operator runs no canary: every
+	// workload is delivered directly, and each says why.
+	belowCanary := mixed
+	belowCanary.Environment = "cell-level-mixed"
+	belowCanary.CellOperatorLevel = 1
+	m["cell-level-mixed"] = belowCanary
 	// A snapshot pins the secret versions the apps run with: the environment's, and api's
 	// own, which holds the secret api declares.
 	for name, in := range m {
@@ -446,11 +453,11 @@ func TestSnapshotRefusesAKindNoUnitHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := appSnapshot(scope, false, in.Apps[0], perApp[0], nil); err != nil {
+	if _, _, err := appSnapshot(scope, false, false, in.Apps[0], perApp[0], nil); err != nil {
 		t.Fatalf("the app's own documents: %v", err)
 	}
 	rollout := K8sDoc{Kind: "Rollout", Name: "shop-api-extra", YAML: "apiVersion: argoproj.io/v1alpha1\nkind: Rollout\nmetadata:\n  name: shop-api-extra\n"}
-	_, _, err = appSnapshot(scope, false, in.Apps[0], append(perApp[0], rollout), nil)
+	_, _, err = appSnapshot(scope, false, false, in.Apps[0], append(perApp[0], rollout), nil)
 	if !errors.Is(err, ErrSnapshotInvalid) || !strings.Contains(err.Error(), "no unit holds a Rollout") {
 		t.Fatalf("want ErrSnapshotInvalid naming the Rollout, got %v", err)
 	}

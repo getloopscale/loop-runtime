@@ -91,11 +91,17 @@ const (
 	snapshotDeliveryDirect      = "direct"
 	snapshotDeliveryProgressive = "progressive"
 	// The reasons a workload is delivered directly: its environment runs no canary, or, in
-	// one that does, the workload scales to zero or is a worker.
+	// one that does, the workload scales to zero, is a worker, or its cell runs no canary.
 	snapshotDirectEnvironment = "environment"
 	snapshotDirectScaleToZero = "scaleToZero"
 	snapshotDirectWorker      = "worker"
+	// snapshotDirectCellLevel: the environment runs canaries and the cell's operator does
+	// not (RenderInput.CellOperatorLevel).
+	snapshotDirectCellLevel = "cellLevel"
 )
+
+// CanaryOperatorLevel is the operator level a canary unit requires (SnapshotOperatorLevel).
+const CanaryOperatorLevel = 2
 
 // The priorities of an app's routes. The weighted route of a canary wins over the stable one
 // of the same rule while Traefik serves it, and the stable route serves when it does not.
@@ -217,6 +223,7 @@ func RenderSnapshot(input RenderInput) ([]byte, error) {
 	// canary is the cell's, not an Argo Rollout. ProgressiveDelivery decides only which
 	// servers get a canary unit.
 	progressive := input.ProgressiveDelivery
+	canaryCell := input.CellOperatorLevel >= CanaryOperatorLevel
 	direct := input
 	direct.ProgressiveDelivery = false
 	if err := checkSecretPins(input); err != nil {
@@ -243,7 +250,7 @@ func RenderSnapshot(input RenderInput) ([]byte, error) {
 		if i == host {
 			hosted = shared
 		}
-		roots, objects, err := appSnapshot(scope, progressive, input.Apps[i], docs, hosted)
+		roots, objects, err := appSnapshot(scope, progressive, canaryCell, input.Apps[i], docs, hosted)
 		if err != nil {
 			return nil, fmt.Errorf("manifests: app %q: %w", input.Apps[i].Name, err)
 		}
@@ -373,7 +380,7 @@ func sharedRoutesHost(input RenderInput) int {
 
 // appSnapshot is the roots of one app and its objects, each under its unit. hosted are the
 // documents the environment's apps share that hang from this app's routes.
-func appSnapshot(ri renderScope, progressive bool, app AppManifestInput, docs, hosted []K8sDoc) ([]snapshotRoot, []snapshotObject, error) {
+func appSnapshot(ri renderScope, progressive, canaryCell bool, app AppManifestInput, docs, hosted []K8sDoc) ([]snapshotRoot, []snapshotObject, error) {
 	component := resourceName(ri.ProjectID, app.Name)
 	workload, routes := component+"-workload", component+"-routes"
 	appType := ServiceTypeServer
@@ -456,6 +463,8 @@ func appSnapshot(ri renderScope, progressive bool, app AppManifestInput, docs, h
 		reason = snapshotDirectWorker
 	case isScaleToZero(app.Autoscaling):
 		reason = snapshotDirectScaleToZero
+	case !canaryCell:
+		reason = snapshotDirectCellLevel
 	default:
 		delivery = snapshotDeliveryProgressive
 	}

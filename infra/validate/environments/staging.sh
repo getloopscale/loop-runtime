@@ -92,6 +92,10 @@ LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE="${LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE:-/etc
 # On staging the host's Caddy is the public edge, so the journey asks the fleet through kubectl.
 LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT="${LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT:-core}"
 CELL_CONTEXTS="${VALIDATE_CELL_CONTEXTS:-cell-0 cell-1}"
+# The cells that deliver by operator, and the trust domain of their certificates:
+# cellIdentity.cells and cellIdentity.trustDomain in infra/helmfile/environments/staging.yaml.
+LOOP_RUNTIME_DOGFOOD_CELL_IDENTITY_CELLS="${LOOP_RUNTIME_DOGFOOD_CELL_IDENTITY_CELLS:-cell-1}"
+LOOP_RUNTIME_DOGFOOD_CELL_IDENTITY_TRUST_DOMAIN="${LOOP_RUNTIME_DOGFOOD_CELL_IDENTITY_TRUST_DOMAIN:-staging.getloopscale.com}"
 # Every cluster, for the policy probes journey.
 CLUSTER_CONTEXTS="${VALIDATE_CLUSTER_CONTEXTS:-core build cell-0 cell-1 secrets}"
 # The database entry customers' apps connect to (tenantPostgres.proxy.publicHost in

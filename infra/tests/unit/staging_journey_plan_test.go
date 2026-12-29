@@ -188,8 +188,22 @@ func TestStagingValidateRunsTheLongestGroupsFirst(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the deadline %q is no time: %v", plan[0], err)
 	}
-	if left := time.Until(time.Unix(deadline, 0)); left < 30*time.Minute || left > 70*time.Minute {
-		t.Errorf("the round's deadline is %s away, not the budget of the recorded durations", left)
+	settings := readRepoFile(t, "infra", "validate", "environments", "staging.sh")
+	slots := regexp.MustCompile(`(?m)^JOURNEY_GROUPS_MAX_PARALLEL=(\d+)$`).FindStringSubmatch(settings)
+	if slots == nil {
+		t.Fatal("staging sets no JOURNEY_GROUPS_MAX_PARALLEL")
+	}
+	out, err := journeyPlan(t, append([]string{"budget", filepath.Join(repoRoot(), stagingDurations), slots[1], "validate"}, groups...)...)
+	if err != nil {
+		t.Fatalf("journey-plan.sh budget failed: %v\n%s", err, out)
+	}
+	budget, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil {
+		t.Fatalf("the budget %q is no number of seconds", out)
+	}
+	// The round started when the harness ran it, a little before now.
+	if left := time.Until(time.Unix(deadline, 0)); left > time.Duration(budget)*time.Second || left < time.Duration(budget)*time.Second-2*time.Minute {
+		t.Errorf("the round's deadline is %s away, not the budget of the recorded durations (%d s)", left, budget)
 	}
 }
 

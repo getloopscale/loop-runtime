@@ -663,3 +663,33 @@ func TestEngine_CreateProjectReturnsItsTeamOrTheRefusal(t *testing.T) {
 		t.Errorf("CreateProject over the plan = %v, want the 402", err)
 	}
 }
+
+// Two Traefik pods refuse one client only past 200 a second after a burst of 400; the probe
+// aims at twice their average.
+func TestRateLimitProbeRateCoversEveryTraefikPod(t *testing.T) {
+	if got := RateLimitProbeRate(2); got != 400 {
+		t.Errorf("RateLimitProbeRate(2) = %v, want 400", got)
+	}
+	if got := RateLimitProbeRate(1); got != 200 {
+		t.Errorf("RateLimitProbeRate(1) = %v, want 200", got)
+	}
+}
+
+// A round under the needed rate doubles the workers up to the cap; a round that reached it
+// keeps them.
+func TestNextBurstWorkersDoublesUntilTheRateIsReached(t *testing.T) {
+	for _, tc := range []struct {
+		workers      int
+		rate, needed float64
+		want         int
+	}{
+		{128, 174, 400, 256},
+		{512, 300, 400, 1024},
+		{1024, 300, 400, 1024},
+		{256, 450, 400, 256},
+	} {
+		if got := NextBurstWorkers(tc.workers, tc.rate, tc.needed, 1024); got != tc.want {
+			t.Errorf("NextBurstWorkers(%d, %v, %v) = %d, want %d", tc.workers, tc.rate, tc.needed, got, tc.want)
+		}
+	}
+}

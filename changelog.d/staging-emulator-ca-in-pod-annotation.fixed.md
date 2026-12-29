@@ -1,0 +1,1 @@
+Staging runs aws-emulator v0.6.0, whose EKS provisioner hands every pod the emulator's CA in the pod's own annotation instead of a ConfigMap in its namespace, so the pods of an environment start where the barrier lets only the operator create objects, fixed upstream in paulohenriquevn/aws-emulator#100 (#1879)

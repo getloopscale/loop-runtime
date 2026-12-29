@@ -137,7 +137,15 @@ var _ = Describe("Alerts have a signal", Label("live", "dogfood", "alert-signals
 		Expect(err).ToNot(HaveOccurred())
 		unseen, err = withFirstEventCounters(unseen)
 		Expect(err).ToNot(HaveOccurred())
-		unseen, err = withBarrierOff(unseen, barrierRegistrationsFile)
+		unseen, err = withBarrierServed(unseen, barrierRegistrationsFile)
+		Expect(err).ToNot(HaveOccurred())
+		// The cells the registry writer's alerts cover are the ones deployed with a writer, as
+		// the tenant operator's factory reads them on core, not what the environment's values say.
+		core := os.Getenv(CoreContextEnv)
+		Expect(core).ToNot(BeEmpty(), "set %s: the cells that have a registry writer are read on core", CoreContextEnv)
+		cells, err := PlatformCells(context.Background(), HostKubectl, core)
+		Expect(err).ToNot(HaveOccurred())
+		unseen, err = withRegistryWriterCells(unseen, RegistryWriterCells(cells))
 		Expect(err).ToNot(HaveOccurred())
 
 		query := alertsignals.PrometheusQuery(&http.Client{Timeout: 30 * time.Second}, store)

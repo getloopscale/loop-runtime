@@ -18,6 +18,10 @@ const (
 // The negative controls of the registry writer's credential: each mutant breaks one guard and
 // names the tests that must fail with it, and what they must say (see package mutationtest).
 var mutants = []mutationtest.Mutant{
+	{Name: "a writer cell exports no renewal failures before its first", Edits: []mutationtest.Edit{
+		{File: writerFactory, From: "\tregistryWriterRenewalFailures.WithLabelValues(cellID)\n", To: ""}},
+		CaughtBy: []string{"TestTheRenewalFailuresOfEachWriterCellStartAtZero"},
+		Cause:    "have 0 series after the factory reached cell-1"},
 	{Name: "the writer is reached with the cell's GitOps kubeconfig", Edits: []mutationtest.Edit{
 		{File: writerFactory, From: "ref := cc.Spec.RegistryWriter.SecretRef", To: "ref := cc.Spec.SecretRef"}},
 		CaughtBy: []string{"TestRegistryWriterFactoryReachesTheCellAsTheWriterBeforeHalfTheLifetime"},

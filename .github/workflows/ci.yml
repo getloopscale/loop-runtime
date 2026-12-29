@@ -83,6 +83,7 @@ jobs:
             operator_kind:
               - 'operators/**'
               - 'infra/tests/kind/operator-apply/**'
+              - 'infra/tests/kind/spread/**'
               # install.sh renders the cell delivery RBAC from this chart.
               - 'charts/loop-runtime-admission-policies/**'
               - 'charts/loop-runtime-common/**'
@@ -223,6 +224,25 @@ jobs:
             fetch-depth: 1
             cache-scope: infra
             cache-save: true
+          # infra/tests/unit, split by measured time: it reached go test's 10 minute timeout
+          # in the infra shard (#1899). Each shard runs the tests infra/tests/unit/testdata/ci-shards.tsv
+          # gives it (unit.TestEveryUnitTestRunsInExactlyOneCIShard). They restore the infra
+          # shard's Go cache and save none, so the repository's cache gets no new entry.
+          - shard: infra-unit-0
+            unit-shard: 0
+            fetch-depth: 1
+            cache-scope: infra
+            cache-save: false
+          - shard: infra-unit-1
+            unit-shard: 1
+            fetch-depth: 1
+            cache-scope: infra
+            cache-save: false
+          - shard: infra-unit-2
+            unit-shard: 2
+            fetch-depth: 1
+            cache-scope: infra
+            cache-save: false
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         # A stalled clone fails here, not at the job timeout (#1603).
@@ -256,7 +276,7 @@ jobs:
 
       # go-task and trufflehog: two tests of cmd/loop-runtime-ops fail loudly without
       # them, and some infra/tests call task.
-      - if: matrix.shard == 'ops' || matrix.shard == 'secrets' || matrix.shard == 'infra'
+      - if: matrix.shard == 'ops' || matrix.shard == 'secrets' || startsWith(matrix.shard, 'infra')
         uses: ./loop-runtime/.github/actions/test-prerequisites
 
       # One `go` invocation over every module of go.work except contracts, which has CI of
@@ -431,7 +451,7 @@ jobs:
       # helmfile at the version infra/tools/tools.lock pins, the one staging and preprod sync
       # with (#647, #659); 1.5.1 refused the releases' continueOnError.
       - name: helmfile (from infra/tools/tools.lock, SHA-256 verified)
-        if: matrix.shard == 'infra'
+        if: startsWith(matrix.shard, 'infra')
         working-directory: loop-runtime
         run: |
           set -euo pipefail
@@ -446,7 +466,7 @@ jobs:
       # promtool. The canary analysis test fails without it; the recording-rule tests fail
       # without it when CI is set.
       - name: promtool (from infra/tools/test-tools.lock, SHA-256 verified)
-        if: matrix.shard == 'infra'
+        if: startsWith(matrix.shard, 'infra')
         working-directory: loop-runtime
         run: |
           set -euo pipefail
@@ -486,7 +506,7 @@ jobs:
       # The chart tests render the metrics store's rule files with PyYAML
       # (infra/staging/metrics-store/render_rules.py); install it when the runner image lacks it.
       - name: PyYAML
-        if: matrix.shard == 'infra'
+        if: startsWith(matrix.shard, 'infra')
         run: |
           set -euo pipefail
           if ! python3 -c 'import yaml' 2>/dev/null; then
@@ -499,7 +519,7 @@ jobs:
       # here is not downloaded again.
       - id: charts
         name: Cache the third-party charts
-        if: matrix.shard == 'infra'
+        if: startsWith(matrix.shard, 'infra')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/third-party-charts
@@ -514,7 +534,7 @@ jobs:
       # from it fails on the PR that adds it, not on a later PR the day Docker Hub answers
       # 429 (#650).
       - name: Make Docker Hub unreachable for the tests
-        if: matrix.shard == 'infra'
+        if: startsWith(matrix.shard, 'infra')
         run: |
           set -euo pipefail
           for host in docker.io index.docker.io registry-1.docker.io auth.docker.io \
@@ -535,13 +555,38 @@ jobs:
         working-directory: loop-runtime/infra/tests
         run: go vet -tags live ./livetest/...
 
-      - name: Test the charts, the infra unit tests, the load clients and the journeys' offline tests
+      - name: Test the charts, the load clients and the journeys' offline tests
         if: matrix.shard == 'infra'
         working-directory: loop-runtime/infra/tests
         run: |
           set -euo pipefail
           export LOOP_RUNTIME_CHART_CACHE="${HOME}/.cache/third-party-charts"
-          go test -count=1 ./charts/ ./unit/ ./testimages/ ./livetest/alertsignals/ ./livetest/dogfood/ ./livetest/platformcapacity/ ./performance/load/ ./performance/capacity/
+          go test -count=1 ./charts/ ./testimages/ ./livetest/alertsignals/ ./livetest/dogfood/ ./livetest/platformcapacity/ ./performance/load/ ./performance/capacity/
+
+      # -v prints each top-level test's time, which -update-ci-shards reads to split the list
+      # again; the slowest are listed after the run.
+      # awk, not head, takes the first 15: head stops reading, sort dies of SIGPIPE, and
+      # pipefail fails a green shard (run 52503817298, infra-unit-0).
+      - name: Test this shard of the infra unit tests
+        if: startsWith(matrix.shard, 'infra-unit-')
+        working-directory: loop-runtime/infra/tests
+        env:
+          UNIT_SHARD: ${{ matrix.unit-shard }}
+        run: |
+          set -euo pipefail
+          export LOOP_RUNTIME_CHART_CACHE="${HOME}/.cache/third-party-charts"
+          tests="$(awk -F '\t' -v shard="${UNIT_SHARD}" '!/^#/ && $1 == shard { printf "%s%s", sep, $2; sep = "|" }' unit/testdata/ci-shards.tsv)"
+          if [ -z "${tests}" ]; then
+            echo "::error::unit/testdata/ci-shards.tsv gives shard ${UNIT_SHARD} no test"
+            exit 1
+          fi
+          log="${RUNNER_TEMP}/unit-shard.log"
+          rc=0
+          go test -count=1 -v -run "^(${tests})\$" ./unit/ >"${log}" 2>&1 || rc=$?
+          grep -vE '^(=== (RUN|PAUSE|CONT)|    --- PASS: )' "${log}"
+          echo "The slowest tests of shard ${UNIT_SHARD}:"
+          sed -nE 's/^--- (PASS|FAIL): (Test[^/ ]+) \(([0-9.]+)s\)$/\3 \2/p' "${log}" | sort -rn | awk 'NR <= 15'
+          exit "${rc}"
 
       - name: Save the third-party charts
         if: github.event_name != 'merge_group' && matrix.shard == 'infra' && steps.charts.outputs.cache-hit != 'true'

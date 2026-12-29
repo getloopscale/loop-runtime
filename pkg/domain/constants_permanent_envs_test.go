@@ -64,3 +64,19 @@ func TestPermanentEnvs_NoStagingLiteral(t *testing.T) {
 		t.Fatalf("DefaultPreviewEnv = %q is off-model; canonical is 'preview' per ADR-Q6", DefaultPreviewEnv)
 	}
 }
+
+// The API refuses to create an environment of a reserved name (POST /api/v1/environments):
+// production comes only from the project's bootstrap, and the platform's own namespaces are
+// never a customer's environment.
+func TestReservedEnvironmentName(t *testing.T) {
+	for _, name := range []string{DefaultPermanentEnv, "default", "kube-system", "loop-runtime-system", "argocd", "monitoring"} {
+		if !ReservedEnvironmentName(name) {
+			t.Errorf("%q is not reserved", name)
+		}
+	}
+	for _, name := range []string{DefaultPreviewEnv, "staging", "production-eu", ""} {
+		if ReservedEnvironmentName(name) {
+			t.Errorf("%q is reserved", name)
+		}
+	}
+}

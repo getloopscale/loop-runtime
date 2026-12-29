@@ -285,22 +285,37 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 
 	// The app's public route counts requests per client (getloopscale/loop-runtime#677): the
 	// cell's rate-limit middleware admits a burst of 200 and 100 a second after it, per
-	// Traefik pod. Whether 1000 requests at once pass that depends on how fast this host
-	// sends them (on staging one run got 235 429s, the next none), so the step sends rounds
-	// of 1000 until Traefik refuses some, at most 5, and reports the rate it reached. The
-	// app never answers 429 itself.
+	// Traefik pod. The step sends rounds of 1000 until Traefik refuses some, at most 5, and
+	// doubles the requests in flight after a round slower than twice the pods' average. A
+	// client that never got there fails as a slow client, not as a missing limit. The app
+	// never answers 429 itself.
 	It("step 1c: the app's public route refuses a client past its rate limit, then serves it again", func() {
 		Expect(buildID).ToNot(BeEmpty(), "step 1c needs the app of step 1")
-		const rounds, perRound = 5, 1000
+		// Each Traefik pod of the cell counts the client on its own (#1916), so the rate the
+		// step must pass depends on how many run. A loaded host slows every request, and the
+		// step then keeps more of them in flight instead of sending for longer.
+		_, cell, err := RolloutReplicas(ctx, HostKubectl, CellContexts(),
+			TenantNamespace(target.TenantID, target.Name, ProbeEnvironment), target.Name+"-"+ProbeApp)
+		must("step 1c: find the cell that serves the app", err)
+		pods, err := RateLimitPods(ctx, HostKubectl, cell)
+		must("step 1c: count the Traefik pods of "+cell, err)
+		needed := RateLimitProbeRate(pods)
+		const rounds, perRound, maxWorkers = 5, 1000, 1024
+		workers := 128
 		total := map[int]int{}
+		fastest := 0.0
 		started := time.Now()
 		for round := 1; round <= rounds && total[http.StatusTooManyRequests] == 0; round++ {
-			statuses, err := BurstApp(ctx, env.HTTPClient, appURL, "/health", perRound, 128)
+			roundStarted := time.Now()
+			statuses, err := BurstApp(ctx, env.HTTPClient, appURL, "/health", perRound, workers)
 			must(fmt.Sprintf("step 1c: round %d of %d requests to %s/health", round, perRound, appURL), err)
-			By(fmt.Sprintf("step 1c: round %d: %v", round, statuses))
+			rate := float64(perRound) / time.Since(roundStarted).Seconds()
+			fastest = max(fastest, rate)
+			By(fmt.Sprintf("step 1c: round %d, %d workers, %.0f a second (%.0f needed for %d Traefik pods): %v", round, workers, rate, needed, pods, statuses))
 			for status, n := range statuses {
 				total[status] += n
 			}
+			workers = NextBurstWorkers(workers, rate, needed, maxWorkers)
 		}
 		sent := 0
 		for _, n := range total {
@@ -308,8 +323,11 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		}
 		rate := float64(sent) / time.Since(started).Seconds()
 		By(fmt.Sprintf("step 1c: %d requests at %.0f a second: %v", sent, rate, total))
+		if total[http.StatusTooManyRequests] == 0 && fastest < needed {
+			Fail(fmt.Sprintf("step 1c: the client reached %.0f a second at most, under the %.0f that %d Traefik pods refuse; the step proves nothing about the limiter on this host", fastest, needed, pods))
+		}
 		Expect(total[http.StatusTooManyRequests]).To(BeNumerically(">", 0),
-			"the route admitted %d requests at %.0f a second from one client; the rate limit is not on it", sent, rate)
+			"the route admitted %d requests from one client, the fastest round at %.0f a second over %d Traefik pods; the rate limit is not on it", sent, fastest, pods)
 		Expect(total[http.StatusOK]).To(BeNumerically(">=", 200), "the route must admit at least its burst of 200")
 		Expect(total[http.StatusOK]+total[http.StatusTooManyRequests]).To(Equal(sent),
 			"every request must be answered or refused for the rate: %v", total)

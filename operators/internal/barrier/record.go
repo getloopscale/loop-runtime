@@ -153,6 +153,12 @@ type Record struct {
 	Phase      Phase
 	// Pending holds the admitted writes without evidence of their end, by attempt ID.
 	Pending map[string]Attempt
+	// Settled holds, by attempt ID, the generation of the record when the operator settled
+	// the admission chain's refusal of an attempt not on record (#1246). The barrier's own
+	// write of that attempt may still land, its answer lost: Admit and AdmitCleanup refuse it
+	// here. A new generation drops them all, since Admit refuses the attempts of an older one
+	// anyway; the record of a closing environment keeps them until it goes.
+	Settled map[string]int64
 	// Namespaces are the namespaces of the environment, fixed when the record is opened.
 	Namespaces []string
 	// Released are the namespaces whose hold the operator released, after the drain and a
@@ -211,6 +217,11 @@ var (
 	// ErrStaleProof: the proof of absence is missing, of another environment, or of a record
 	// that changed since.
 	ErrStaleProof = errors.New("the proof of absence does not hold for the record")
+	// ErrSettledFull: the record holds as many settled attempts as it may (Store.MaxSettled).
+	ErrSettledFull = errors.New("the record holds as many settled attempts as it may")
+	// ErrSettled: the attempt's answer, a refusal of the admission chain, was settled before
+	// the attempt was on record.
+	ErrSettled = errors.New("the attempt was refused by the admission chain and settled")
 )
 
 const (
@@ -221,10 +232,11 @@ const (
 	keyReleased   = "released"
 	keyCleanup    = "cleanup"
 	pendingPrefix = "pending."
+	settledPrefix = "settled."
 )
 
 func ownKey(k string) bool {
-	return k == keyGeneration || k == keyPhase || k == keyNamespaces || k == keyResources || k == keyReleased || k == keyCleanup || strings.HasPrefix(k, pendingPrefix)
+	return k == keyGeneration || k == keyPhase || k == keyNamespaces || k == keyResources || k == keyReleased || k == keyCleanup || strings.HasPrefix(k, pendingPrefix) || strings.HasPrefix(k, settledPrefix)
 }
 
 // Store keeps the records of the environments as ConfigMaps of one namespace. Reads go to the
@@ -241,6 +253,25 @@ type Store struct {
 	// to CleanupWebhooks (ExemptNamespaces): no environment owns one, or a CREATE there in a
 	// namespace created again for cleanup would go undecided. Open refuses to run without it.
 	Exempt []string
+	// MaxSettled bounds the settled attempts a record keeps, DefaultMaxSettled when zero. A
+	// webhook that is down refuses every retry of the operator, each one a new attempt, and
+	// only a new generation or the close drop what was settled: past the bound, Resolve fails
+	// loudly instead of growing the record to the size etcd refuses, which would stop every
+	// admission of the environment. The price: an attempt refused past the bound is not
+	// settled, and should the barrier's late write of it land, it stays pending as before
+	// #1246, reported by the release that waits on it.
+	MaxSettled int
+}
+
+// DefaultMaxSettled is the settled attempts a record keeps by default: about 100 KiB of it,
+// with the managed fields of each key.
+const DefaultMaxSettled = 1000
+
+func (s *Store) settledLimit() int {
+	if s.MaxSettled > 0 {
+		return s.MaxSettled
+	}
+	return DefaultMaxSettled
 }
 
 // Name is the ConfigMap that holds the record of an environment.
@@ -291,7 +322,8 @@ func decode(cm *corev1.ConfigMap) (Record, error) {
 	if err != nil {
 		return Record{}, fmt.Errorf("record %s: generation %q: %w", cm.Name, cm.Data[keyGeneration], err)
 	}
-	r := Record{Generation: gen, Phase: Phase(cm.Data[keyPhase]), Pending: map[string]Attempt{}, Extra: map[string]string{}, version: cm.ResourceVersion}
+	r := Record{Generation: gen, Phase: Phase(cm.Data[keyPhase]), Pending: map[string]Attempt{}, Settled: map[string]int64{},
+		Extra: map[string]string{}, version: cm.ResourceVersion}
 	for key, field := range map[string]any{keyNamespaces: &r.Namespaces, keyResources: &r.Resources, keyReleased: &r.Released, keyCleanup: &r.Cleanup} {
 		if v, ok := cm.Data[key]; ok {
 			if err := json.Unmarshal([]byte(v), field); err != nil {
@@ -307,6 +339,14 @@ func decode(cm *corev1.ConfigMap) (Record, error) {
 	for k, v := range cm.Data {
 		if !ownKey(k) {
 			r.Extra[k] = v
+		}
+		if id, ok := strings.CutPrefix(k, settledPrefix); ok {
+			g, err := strconv.ParseInt(v, 10, 64)
+			if err != nil {
+				return Record{}, fmt.Errorf("record %s: settled %s: %w", cm.Name, id, err)
+			}
+			r.Settled[id] = g
+			continue
 		}
 		id, ok := strings.CutPrefix(k, pendingPrefix)
 		if !ok {
@@ -356,6 +396,9 @@ func (s *Store) writeVersion(ctx context.Context, environment string, r Record) 
 			return "", err
 		}
 		data[pendingPrefix+id] = string(b)
+	}
+	for id, g := range r.Settled {
+		data[settledPrefix+id] = strconv.FormatInt(g, 10)
 	}
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: Name(environment), ResourceVersion: r.version},
@@ -432,6 +475,7 @@ func (s *Store) CommitExtra(ctx context.Context, environment string, read Record
 func (r Record) copy() Record {
 	c := r
 	c.Pending = maps.Clone(r.Pending)
+	c.Settled = maps.Clone(r.Settled)
 	for id, a := range c.Pending {
 		a.Owners = slices.Clone(a.Owners)
 		a.Routes = slices.Clone(a.Routes)
@@ -469,6 +513,9 @@ func (s *Store) Admit(ctx context.Context, environment string, a Attempt) error 
 				return false, err
 			}
 		}
+		if _, ok := r.Settled[a.ID]; ok {
+			return false, fmt.Errorf("%w: attempt %s", ErrSettled, a.ID)
+		}
 		if prev, ok := r.Pending[a.ID]; ok {
 			if prev.same(a) {
 				return false, nil
@@ -496,6 +543,12 @@ func (s *Store) Advance(ctx context.Context, environment string, generation int6
 			return false, fmt.Errorf("barrier: generation %d is not after %d", generation, r.Generation)
 		}
 		r.Generation = generation
+		// Admit refuses an attempt of an older generation on its generation from now on: what
+		// was settled in an open record no longer needs a word of its own. AdmitCleanup, the
+		// only admission of a closing record, has no generation, and keeps needing it.
+		if r.Phase == PhaseOpen {
+			clear(r.Settled)
+		}
 		return true, nil
 	})
 }
@@ -507,6 +560,10 @@ func (s *Store) Close(ctx context.Context, environment string) error {
 		switch r.Phase {
 		case PhaseOpen:
 			r.Phase = PhaseClosing
+			// Admit refuses every attempt by the phase from now on, and the cleanup CREATEs,
+			// the only admissions of a closing record, come after this: the bound of the
+			// settlements is theirs alone.
+			clear(r.Settled)
 			return true, nil
 		case PhaseClosing:
 			return false, nil
@@ -546,6 +603,9 @@ func (s *Store) AdmitCleanup(ctx context.Context, environment string, a Attempt)
 		return fmt.Errorf("barrier: the cleanup admits the CREATE of a namespace, not %s of %s %s/%s", a.Verb, a.Resource, a.Namespace, a.Name)
 	}
 	return s.change(ctx, environment, func(r *Record) (bool, error) {
+		if _, ok := r.Settled[a.ID]; ok {
+			return false, fmt.Errorf("%w: attempt %s", ErrSettled, a.ID)
+		}
 		if prev, ok := r.Pending[a.ID]; ok {
 			if prev.same(a) {
 				return false, nil
@@ -668,12 +728,28 @@ func (s *Store) MarkDeleted(ctx context.Context, proof Absence) error {
 }
 
 // Resolve removes a pending attempt from the record, on evidence of that same attempt's end.
-// An attempt no longer on record (resolved before, or never admitted) changes nothing.
+// An attempt no longer on record (resolved before, or never admitted) changes nothing, but
+// for the operator's answer that the admission chain refused it: the barrier may have
+// recorded it with its answer lost, its write not landed yet. That write would then hold an
+// attempt no later evidence ends, so the record keeps the attempt as settled, and the
+// admission refuses it (#1246). The write is conditional like every other: a write of the
+// barrier that read the record before lands first, and the attempt is resolved on the read
+// again, or the barrier's reads again and is refused.
 func (s *Store) Resolve(ctx context.Context, environment string, ev Evidence) error {
 	return s.change(ctx, environment, func(r *Record) (bool, error) {
 		a, ok := r.Pending[ev.Attempt]
 		if !ok {
-			return false, nil
+			if ev.Kind != EvidenceAnswer || !ev.Admission {
+				return false, nil
+			}
+			if _, done := r.Settled[ev.Attempt]; done {
+				return false, nil
+			}
+			if len(r.Settled) >= s.settledLimit() {
+				return false, fmt.Errorf("%w: %d attempts of %s are settled in generation %d", ErrSettledFull, len(r.Settled), environment, r.Generation)
+			}
+			r.Settled[ev.Attempt] = r.Generation
+			return true, nil
 		}
 		if err := ev.about(a); err != nil {
 			return false, err

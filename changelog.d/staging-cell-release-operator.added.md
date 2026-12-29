@@ -1,0 +1,1 @@
+Staging runs the release operator (`cell-operator --controller=release-operator`) on the cells that deliver by operator, today cell-1, beside the write barrier and from the same pinned build of the cell operator. cell-0 keeps delivering through GitOps and runs neither. (#1247, #1466)

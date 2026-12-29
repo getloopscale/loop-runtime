@@ -79,7 +79,8 @@ export LOOP_RUNTIME_DOGFOOD_CLOUD_URL LOOP_RUNTIME_DOGFOOD_APP_URL LOOP_RUNTIME_
   LOOP_RUNTIME_DOGFOOD_MCP_URL LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL LOOP_RUNTIME_DOGFOOD_METRICS_STORE_URL \
   LOOP_RUNTIME_DOGFOOD_VOLUME_STATS LOOP_RUNTIME_DOGFOOD_DB_ACCESS LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS LOOP_RUNTIME_DOGFOOD_SANDBOX_DRIVER \
   LOOP_RUNTIME_DOGFOOD_S3_HOST LOOP_RUNTIME_DOGFOOD_S3_ORIGIN LOOP_RUNTIME_DOGFOOD_S3_BUCKET LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN \
-  LOOP_RUNTIME_DOGFOOD_TENANT_REPOSITORY_PREFIX LOOP_RUNTIME_DOGFOOD_OPENBAO_INIT_FILE
+  LOOP_RUNTIME_DOGFOOD_TENANT_REPOSITORY_PREFIX LOOP_RUNTIME_DOGFOOD_OPENBAO_INIT_FILE \
+  LOOP_RUNTIME_DOGFOOD_CELL_IDENTITY_CELLS LOOP_RUNTIME_DOGFOOD_CELL_IDENTITY_TRUST_DOMAIN
 # The validation identity, $IDENTITY@getloopscale.com, and its Kratos session, for the
 # journeys that act as its browser.
 export LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL="$IDENTITY@getloopscale.com"
@@ -230,6 +231,33 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     that the Tenant names the cell and the app's Rollout is on that cell alone (#1002).
 #     Then it deletes the project, asks for the team's deletion and deletes the identity.
 #     A cell that cannot deploy fails the run. About as long as one first build and release.
+#   cell-identity: on each cell of CELL_IDENTITY_CELLS, the delivery agent's certificate
+#     names the cell's SPIFFE ID alone and chains to the CA core's cell gateway trusts, the
+#     cell trusts the certificate the gateway serves, and the gateway logs a connection of
+#     the cell with that certificate. It then renews the gateway's and the cells'
+#     certificates as `cmctl renew` does, and waits for the gateway to serve its new one and
+#     log each cell with its new serial while no pod of the agents or the API restarts
+#     (#1094). It reads certificates, never keys. At most 12 minutes, most of it waiting for
+#     the agent's next connection (the gateway closes one after 5 minutes).
+#   cell-barrier: on each cell of CELL_IDENTITY_CELLS, the barrier server runs three Ready
+#     pods on three nodes under a disruption budget of two, and the namespace exclusion
+#     refuses a ConfigMap in a namespace the journey marks as an environment's; a refusal
+#     because the API server cannot call the webhook fails it (#1296, #1538). It deletes the
+#     namespace. At most 3 minutes.
+#   cell-operator-deploy: on the cell of CELL_IDENTITY_CELLS, signs up a new account, pins its
+#     team there, creates a project and its production environment (the API answers its UUID
+#     and cell, and the outbox registers it) and deploys the env-probe app with the npm CLI,
+#     through a proxy that records the CLI's build request. It checks the release ACTIVE,
+#     revision 1 alone in the outbox with one succeeded deploy operation, one deploy.succeeded
+#     event under its delivery key and one acknowledged apply at the environment's placement
+#     epoch; on the cell, the EnvironmentRelease Ready at revision 1, the Deployment under an
+#     OwnershipRoot of that release and the barrier record at the current leader generation;
+#     no Argo CD Application, Gitea repository or git in the build; the round's marker on the
+#     public URL; the app dropped dialing OpenBao and core's cell gateway; and the CLI's
+#     request sent again answers the same build with nothing new in the outbox (#1062). It
+#     reads the outbox as the worker role, read-only, and fails when the cell holds 30 live
+#     delivery environments or more. Nothing deletes one before slice 2, so the environment
+#     stays until the 06:00 UTC rebuild; the journey deletes its identity. At most 15 minutes.
 #   probe-failure: deploys the env-probe app to its own project with a healthcheck path
 #     the app answers 404 on, waits for the deploy to fail at the sync timeout and checks
 #     that GET /builds/{id} names the probe, its GET path and port, and the 404 in
@@ -282,7 +310,7 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     no deployed environment has (memory-edge and lens-judge reach memory and lens with a key
 #     minted on the console)
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || image-size-cap || every-cell || alert-signals || admission-limits || policy-probes || networkpolicy-guard || api-rbac || openbao-provisioning || plan-limits || early-access-waves}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || image-size-cap || every-cell || alert-signals || admission-limits || policy-probes || networkpolicy-guard || api-rbac || openbao-provisioning || plan-limits || early-access-waves || cell-identity || cell-barrier || cell-operator-deploy}"
 # JOURNEYS split into groups that run side by side (infra/staging/journey-groups.sh), one
 # per line as "<identity>: <label filter>"; the journeys of a group run one after another,
 # as the whole suite used to. One after another the journeys took 23 minutes, most of it
@@ -319,6 +347,8 @@ JOURNEY_GROUPS=(
 "mcp: mcp-platform"
 "probe: probe-failure || image-size-cap"
 "cells: every-cell"
+"cells: cell-identity || cell-barrier"
+"cells: cell-operator-deploy"
 )
 # The journeys this environment cannot run leave their groups. They are declared in LEFT_OUT,
 # each with its reason, so a journey is never left out by a Skip or by its absence here.

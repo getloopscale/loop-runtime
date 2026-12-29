@@ -33,6 +33,7 @@ import (
 	"time"
 
 	apiv1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/pkg/domain"
 	"github.com/getloopscale/loop-runtime/pkg/sourceupload"
 )
 
@@ -280,6 +281,9 @@ func (e *Engine) json(ctx context.Context, method, path string, headers map[stri
 		if err != nil {
 			return fmt.Errorf("encode the body of %s %s: %w", method, path, err)
 		}
+		if err := refuseAReservedEnvironment(method, path, raw); err != nil {
+			return err
+		}
 		body = bytes.NewReader(raw)
 		if headers == nil {
 			headers = map[string]string{}
@@ -287,6 +291,27 @@ func (e *Engine) json(ctx context.Context, method, path string, headers map[stri
 		headers["Content-Type"] = "application/json"
 	}
 	return e.do(ctx, method, path, headers, body, out)
+}
+
+// refuseAReservedEnvironment fails a request to create an environment the API refuses to
+// create (domain.ReservedEnvironmentName), before it is sent: a journey that asks for one is
+// wrong, and the unit tests see it without staging. production is the environment a
+// project's bootstrap creates; a journey reads it, it never asks for it.
+func refuseAReservedEnvironment(method, path string, body []byte) error {
+	if method != http.MethodPost || path != "/api/v1/environments" {
+		return nil
+	}
+	var request struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		return fmt.Errorf("read the environment name of %s %s: %w", method, path, err)
+	}
+	if domain.ReservedEnvironmentName(request.Name) {
+		return fmt.Errorf("%s %s with name %q: the API refuses a reserved environment name; a project's %s comes from its bootstrap",
+			method, path, request.Name, domain.DefaultPermanentEnv)
+	}
+	return nil
 }
 
 // ProbeTarget is the project the journey deploys to.
@@ -1095,4 +1120,45 @@ func (p PodState) EvictedForDisk() bool {
 	return p.Phase == "Failed" && p.Reason == "Evicted" &&
 		(strings.Contains(p.Message, "exceeds the limit") || strings.Contains(p.Message, "ephemeral-storage") ||
 			strings.Contains(p.Message, "ephemeral local storage"))
+}
+
+// The cells' rate limit (infra/helm/traefik/middlewares.yaml): each Traefik pod admits a
+// client 100 requests a second after a burst of 200, with counters of its own.
+const (
+	rateLimitAverage = 100
+	rateLimitBurst   = 200
+)
+
+// RateLimitPods counts the running Traefik pods of a cell. Each keeps its own rate-limit
+// counters, so one client is refused only past pods times the limit.
+func RateLimitPods(ctx context.Context, kubectl Kubectl, cell string) (int, error) {
+	out, err := kubectl(ctx, "--context", cell, "-n", "traefik", "get", "pods",
+		"-l", "app.kubernetes.io/name=traefik", "--field-selector", "status.phase=Running", "-o", "name")
+	if err != nil {
+		return 0, err
+	}
+	pods := len(strings.Fields(out))
+	if pods == 0 {
+		return 0, fmt.Errorf("no Traefik pod runs on %s", cell)
+	}
+	return pods, nil
+}
+
+// RateLimitProbeRate is the rate a client must send at for a round of requests to spend the
+// burst of every Traefik pod of a cell and be refused: twice the pods' combined average, so
+// each pod runs a deficit of 100 a second, and 1000 requests spread over 2 pods exhaust its
+// burst within the round.
+func RateLimitProbeRate(pods int) float64 {
+	return float64(2 * pods * rateLimitAverage)
+}
+
+// NextBurstWorkers is the concurrency of the next round of a rate-limit probe. A round that
+// stayed under the rate the limit needs doubles the workers, up to maxWorkers: on a loaded
+// host each request takes longer, and more requests in flight keep the rate at which they
+// reach Traefik, which counts arrivals, not answers.
+func NextBurstWorkers(workers int, rate, needed float64, maxWorkers int) int {
+	if rate >= needed {
+		return workers
+	}
+	return min(2*workers, maxWorkers)
 }

@@ -150,9 +150,10 @@ func (l *releaseLeader) Start(ctx context.Context) error {
 	applier := &releaseapply.Applier{
 		Client: l.client, Dynamic: l.dynamic, Reader: l.mgr.GetAPIReader(),
 		Writes: writes, Roots: &roots.Store{Writes: writes}, Generation: generation, Routes: l.routes, Operator: l.operator,
+		Events: l.mgr.GetEventRecorder(releaseOperatorEvents),
 	}
 	r, err := releaseapply.New(releaseapply.Reconciler{
-		Client: l.client, Reader: l.mgr.GetAPIReader(), Effects: applier, Events: l.mgr.GetEventRecorder(releaseOperatorEvents),
+		Client: l.client, Reader: l.mgr.GetAPIReader(), Effects: applier, Events: applier.Events,
 	})
 	if err != nil {
 		return err

@@ -95,6 +95,8 @@ type faults struct {
 // effectsFixture is an Applier for a release, the operator's effects, and the records.
 type effectsFixture struct {
 	applier *releaseapply.Applier
+	// events are what the applier reports on the release.
+	events  *events.FakeRecorder
 	sink    *effectSink
 	release *loopruntimev1.EnvironmentRelease
 	writes  *barrier.Store
@@ -340,9 +342,11 @@ func effectsFor(t *testing.T, fault faults) *effectsFixture {
 	// The operator keeps its records itself, through the same connection.
 	writes := &barrier.Store{Client: c, Namespace: effectsPlatform, Exempt: barrier.ExemptNamespaces(effectsPlatform)}
 	rs := &roots.Store{Writes: writes}
+	recorder := events.NewFakeRecorder(100)
 	return &effectsFixture{
-		applier: &releaseapply.Applier{Client: c, Dynamic: dyn, Reader: admin, Writes: writes, Roots: rs, Generation: 1, Operator: effectsSubject},
-		sink:    sink, release: release, writes: writes, roots: rs, operator: c, namespaces: namespaces,
+		applier: &releaseapply.Applier{Client: c, Dynamic: dyn, Reader: admin, Writes: writes, Roots: rs, Generation: 1,
+			Operator: effectsSubject, Events: recorder},
+		events: recorder, sink: sink, release: release, writes: writes, roots: rs, operator: c, namespaces: namespaces,
 	}
 }
 
@@ -708,6 +712,19 @@ func TestAnUnansweredRootCreateIsNotSentAgain(t *testing.T) {
 	}
 	if creates != 1 {
 		t.Fatalf("the root's CREATE was sent %d times, want once while its first attempt is open: %+v", creates, f.sink.all())
+	}
+	// The wait is said on the release, naming the attempt and what it lacks (#1246).
+	var id string
+	for k := range f.pending(t) {
+		id = k
+	}
+	select {
+	case e := <-f.events.Events:
+		if !strings.Contains(e, releaseapply.ReasonAttemptPending) || !strings.Contains(e, id) || !strings.Contains(e, "ownershiproots") {
+			t.Fatalf("the event of the wait is %q, want %s naming attempt %s and its resource", e, releaseapply.ReasonAttemptPending, id)
+		}
+	default:
+		t.Fatalf("the pass that waits for attempt %s reported nothing on the release", id)
 	}
 }
 

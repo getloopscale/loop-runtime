@@ -257,20 +257,32 @@ spec:
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
+      # Each pod on a node and in a zone of its own, counted among the pods of its own
+      # revision (pod-template-hash): a rollout's new pods then cannot end two on one node
+      # because the old ReplicaSet's pods, which the rollout removes, filled the others
+      # (#1889). With maxSurge 1 and maxUnavailable 0 the k-th new pod always finds a node and
+      # a zone without one, so the rollout never stops; a required anti-affinity would, with
+      # three nodes and the surge pod. The cost, accepted in #1889: with a zone down, the pod
+      # left without a zone stays Pending rather than join another, and the disruption budget
+      # then refuses a drain. A node the pods do not tolerate (a dedicated sandbox node)
+      # counts for no skew.
       topologySpreadConstraints:
-        # A node the pods do not tolerate (a dedicated sandbox node) counts for no skew, so
-        # the surge pod of a rollout finds a place on three nodes.
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
           whenUnsatisfiable: DoNotSchedule
           nodeTaintsPolicy: Honor
+          matchLabelKeys:
+            - pod-template-hash
           labelSelector:
             matchLabels:
               app.kubernetes.io/name: loop-runtime-barrier
               app.kubernetes.io/instance: {{ .Release.Name | quote }}
         - maxSkew: 1
           topologyKey: topology.kubernetes.io/zone
-          whenUnsatisfiable: ScheduleAnyway
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          matchLabelKeys:
+            - pod-template-hash
           labelSelector:
             matchLabels:
               app.kubernetes.io/name: loop-runtime-barrier
