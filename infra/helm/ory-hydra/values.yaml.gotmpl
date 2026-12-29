@@ -164,10 +164,12 @@ hydra:
           # Plan v1.2 T2.3 / D4 — CORS origins. uiBaseUrl is the auth UI
           # (Kratos), dashboardOrigin is the LoopRuntime dashboard (local port 3000
           # in dev; same host as uiBaseUrl in drill/prod). Env files override
-          # both per environment.
+          # both per environment. Hydra refuses a repeated origin, so the two are listed
+          # once when they are the same (prod-host).
           allowed_origins:
-            - "{{ .Values.uiBaseUrl | default "http://localhost:4455" }}"
-            - "{{ .Values.dashboardOrigin | default "http://localhost:3000" }}"
+          {{- range list (.Values.uiBaseUrl | default "http://localhost:4455") (.Values.dashboardOrigin | default "http://localhost:3000") | uniq }}
+            - {{ . | quote }}
+          {{- end }}
           allowed_methods:
             - GET
             - POST

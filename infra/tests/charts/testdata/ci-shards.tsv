@@ -623,3 +623,4 @@
 1	TestProdHostDistributesThePostgresServerAuthority	1.00
 1	TestProdHostAuthServersMountTheServerAuthority	1.00
 1	TestProdHostBootstrapCreatesNoDatabase	1.00
+1	TestHydraCORSOriginsAreUnique	1.00
