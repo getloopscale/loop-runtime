@@ -10,6 +10,7 @@ import (
 	"github.com/go-logr/logr"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -110,8 +111,15 @@ func addReleaseOperator(mgr ctrl.Manager, cfg config, restCfg *rest.Config, log 
 	}
 	prober := releaseapply.RouterProver{Routers: routes.Prober{Kube: kube, Namespace: cfg.routerNamespace, Selector: cfg.routerSelector,
 		Config: restCfg, Port: cfg.routerPort, Consecutive: cfg.routeProbeAnswers}}
+	// The dependents of a root being retired are listed through discovery, so a kind the
+	// record names but the cell no longer serves fails the deletion instead of passing it.
+	disco, err := discovery.NewDiscoveryClientForConfig(writes)
+	if err != nil {
+		return fmt.Errorf("create the release operator's discovery client: %w", err)
+	}
 	return mgr.Add(&releaseLeader{mgr: mgr, client: c, dynamic: dyn, namespace: cfg.platformNamespace,
-		exempt: barrier.ExemptNamespaces(cfg.platformNamespace, cfg.startupNS...), log: log, started: started, routes: prober, operator: operator})
+		exempt: barrier.ExemptNamespaces(cfg.platformNamespace, cfg.startupNS...), log: log, started: started, routes: prober, operator: operator,
+		dependents: &barrier.Verifier{Client: c, Discovery: disco, Dynamic: dyn}})
 }
 
 // releaseLeader runs on the replica that holds the Lease. It raises the leader generation
@@ -132,8 +140,11 @@ type releaseLeader struct {
 	log    logr.Logger
 	// started, when set, is called with the applier once the reconciler is registered.
 	started func(*releaseapply.Applier)
-	// routes proves the route of a server (B27).
-	routes releaseapply.RouteProver
+	// routes proves the route of a server (B27), and its routers tell the retirement of the
+	// unused roots when they serve the confirmed revision's routes.
+	routes releaseapply.RouterProver
+	// dependents lists the dependents of a root being retired.
+	dependents roots.Dependents
 }
 
 var _ manager.LeaderElectionRunnable = (*releaseLeader)(nil)
@@ -150,6 +161,7 @@ func (l *releaseLeader) Start(ctx context.Context) error {
 	applier := &releaseapply.Applier{
 		Client: l.client, Dynamic: l.dynamic, Reader: l.mgr.GetAPIReader(),
 		Writes: writes, Roots: &roots.Store{Writes: writes}, Generation: generation, Routes: l.routes, Operator: l.operator,
+		RouteConvergence: l.routes.Routers, Dependents: l.dependents,
 		Events: l.mgr.GetEventRecorder(releaseOperatorEvents),
 	}
 	r, err := releaseapply.New(releaseapply.Reconciler{

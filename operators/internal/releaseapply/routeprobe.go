@@ -22,13 +22,6 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/routes"
 )
 
-// RouteProbe tells whether the routers of the cell serve a route from the instance it leads
-// to: nil once they do, an error that wraps routes.ErrNotConverged while they do not.
-// routes.Prober is the cell's.
-type RouteProbe interface {
-	Serves(ctx context.Context, route routes.Served) error
-}
-
 // Reasons of the RouteConverged condition.
 const (
 	// ReasonRouteConverged: every router serves the confirmed revision's routes from the

@@ -118,7 +118,7 @@ type Applier struct {
 	// RouteConvergence tells whether the routers serve a route from the instance it leads to: no root
 	// is retired before they serve the confirmed revision's routes. Nil proves nothing, so
 	// nothing is retired.
-	RouteConvergence RouteProbe
+	RouteConvergence RouteServing
 	// Dependents lists the dependents of a root being deleted (barrier.Verifier).
 	Dependents roots.Dependents
 	// RouteDeadline is how long the routers may take before the release says
