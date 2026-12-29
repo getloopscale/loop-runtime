@@ -42,6 +42,7 @@ func signedImage(digest string) db.ReusedImage {
 		SignedAt:           time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC),
 		SBOMS3Key:          "sboms/api.cdx.json",
 		SBOMFormat:         "cyclonedx-json",
+		ProjectRef:         fakeProjectRef,
 		SBOMComponentCount: 42,
 	}
 }

@@ -90,6 +90,8 @@ func TestSubmitBuildAsksTheRegistryOutsideTheEnvironmentLock(t *testing.T) {
 	registry := &slowRegistry{asked: make(chan struct{}), release: make(chan struct{})}
 	locker := &contendedLocker{wait: 300 * time.Millisecond, held: map[string]chan struct{}{}}
 	orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		BuildRegistry:  allowingBuildRegistry{},
+		RegistryURL:    "registry.test/tenants",
 		Sources:        f.sources,
 		BuildStore:     f.buildStore,
 		ReleaseStore:   f.releaseStore,
@@ -177,6 +179,8 @@ func (r heldRegistry) HeldImages(_ context.Context, _ string, images map[string]
 
 func orchestratorWithRegistry(f *orchestratorFakes, finder builds.SignedImageFinder, registry builds.ImageRegistry) *builds.BuildOrchestrator {
 	return builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		BuildRegistry:  allowingBuildRegistry{},
+		RegistryURL:    "registry.test/tenants",
 		Sources:        f.sources,
 		BuildStore:     f.buildStore,
 		ReleaseStore:   f.releaseStore,
