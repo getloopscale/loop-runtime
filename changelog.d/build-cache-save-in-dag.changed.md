@@ -1,0 +1,1 @@
+A build no longer waits for its language cache to be saved after the workflow, which took 13 to 17 seconds in the builds measured on staging. The cache is saved beside the image build, and a failed cache save no longer fails the build (#1904)

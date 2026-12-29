@@ -59,7 +59,6 @@ const (
 	workflowParallelism = 4
 	serviceAccountName  = "loop-runtime-build-sa"
 	entrypointName      = "build-pipeline"
-	onExitDAGName       = "finalize"
 )
 
 // ---------------------------------------------------------------------------

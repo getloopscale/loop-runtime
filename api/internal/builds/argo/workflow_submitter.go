@@ -359,9 +359,18 @@ func (s *WorkflowSubmitter) GetStatus(ctx context.Context, namespace, workflowID
 	}, nil
 }
 
-// bestEffortStepPrefix names the steps the build goes on without. The SBOM
-// task runs with continueOn.failed (workflow_builder.go).
-const bestEffortStepPrefix = "sbom-"
+// bestEffortStepPrefixes name the steps the build goes on without: the SBOM of an attested
+// build and the cache save, which run with continueOn.failed (workflow_builder.go).
+var bestEffortStepPrefixes = []string{"sbom-", "save-cache"}
+
+func isBestEffortStep(name string) bool {
+	for _, prefix := range bestEffortStepPrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
 
 // failedRequiredStep returns the first required step that failed on every
 // attempt, with the message of its last attempt, or two empty strings.
@@ -393,7 +402,7 @@ func failedRequiredStep(status *forgemodel.WorkflowStatusDetail) (step, message 
 		if attempts[id] || (node.Phase != "Failed" && node.Phase != "Error") {
 			continue
 		}
-		if strings.HasPrefix(node.DisplayName, bestEffortStepPrefix) {
+		if isBestEffortStep(node.DisplayName) {
 			continue
 		}
 		if failed == nil || node.StartedAt < failed.StartedAt ||

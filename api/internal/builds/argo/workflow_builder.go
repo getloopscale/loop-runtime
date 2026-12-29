@@ -259,19 +259,11 @@ func (b *WorkflowBuilder) workflowTemplates(spec deploycontracts.WorkflowSpec, g
 	if err != nil {
 		return nil, "", fmt.Errorf("build main DAG: %w", err)
 	}
-	// The onExit DAG saves caches per language; Argo requires >= 1 task per
-	// DAG, so it is absent when no language caches.
-	onExitDAG, err := b.buildOnExitDAG(spec, groups)
-	if err != nil {
-		return nil, "", fmt.Errorf("build onExit DAG: %w", err)
-	}
-
+	// No onExit: the API completes a build when its Workflow ends, so a step after the DAG
+	// delayed every build (by 13 to 17 s for the cache save it held). The cache is saved
+	// inside the DAG (languageTasks).
 	templates := []forge.Templatable{mainDAG}
 	onExitName := ""
-	if onExitDAG != nil {
-		templates = append(templates, onExitDAG)
-		onExitName = onExitDAGName
-	}
 	// totalApps stays the whole plan: it decides the Dockerfile path
 	// (Dockerfile vs Dockerfile.<app>), which CreateBuildPlan resolved from it.
 	templates = append(templates, languageTemplates(groups, len(spec.Plan.Apps))...)
@@ -501,13 +493,28 @@ func languageTasks(spec deploycontracts.WorkflowSpec, g languageGroup) []*forge.
 	// collapsed in T2.2 (B-068, B-157), and
 	// `TestEveryStrategyEmitsTheSameDockerfileStepName` fails if it returns.
 	dockerfileName := dockerfileStepTemplate + suffix
-	return append(tasks,
+	tasks = append(tasks,
 		inlineTask(validateName, validateName, []string{"clone-repo"}),
 		inlineTask(installName, installName, []string{restoreName, validateName}),
 		inlineTask(scanName, scanName, []string{installName}),
 		inlineTask(buildName, buildName, []string{installName}),
 		inlineTask(dockerfileName, dockerfileName, []string{buildName, scanName}),
 	)
+	if g.Strategy.CacheKey() == "" {
+		return tasks
+	}
+	// The cache is saved once the Dockerfile step is done, after every step that writes the
+	// workspace, and beside the image build, which only reads it. Best effort: its failure is
+	// tolerated (continueOn, and bestEffortStepPrefixes for the build's outcome) and no step
+	// waits for it.
+	saveCache := cwtTask("save-cache"+suffix, "loop-runtime-cache-save", "save-cache", []string{dockerfileName}, map[string]string{
+		"tenant-id":  spec.TenantID,
+		"project-id": spec.ProjectID,
+		"cache-key":  g.Strategy.CacheKey(),
+		"cache-dirs": strings.Join(g.Strategy.CacheDirs(), ","),
+	})
+	saveCache.ContinueOn = &model.ContinueOn{Failed: true}
+	return append(tasks, saveCache)
 }
 
 // appDeliveryTasks wires one app's delivery tasks after its language group's
@@ -538,34 +545,6 @@ func (b *WorkflowBuilder) appDeliveryTasks(spec deploycontracts.WorkflowSpec, gr
 	// ADR D1 an attestation failure FAILS the build.
 	attestTaskName := naming.AttestStepName(appPlan.AppName)
 	return append(tasks, sbomTask, inlineTask(attestTaskName, attestTaskName, []string{signTaskName, sbomTaskName}))
-}
-
-// buildOnExitDAG constructs the finalize DAG (always runs, even on failure).
-// REVIEW-AP-3: saves cache per-language (each language has different cache dirs).
-func (b *WorkflowBuilder) buildOnExitDAG(spec deploycontracts.WorkflowSpec, groups []languageGroup) (*forge.DAG, error) {
-	dag := &forge.DAG{Name: onExitDAGName}
-
-	var tasks []*forge.Task
-
-	for _, g := range groups {
-		if g.Strategy.CacheKey() != "" {
-			taskName := "save-cache" + g.Suffix
-			tasks = append(tasks, cwtTask(taskName, "loop-runtime-cache-save", "save-cache", nil, map[string]string{
-				"tenant-id":  spec.TenantID,
-				"project-id": spec.ProjectID,
-				"cache-key":  g.Strategy.CacheKey(),
-				"cache-dirs": strings.Join(g.Strategy.CacheDirs(), ","),
-			}))
-		}
-	}
-
-	if len(tasks) == 0 {
-		return nil, nil // No cache to save — skip onExit DAG entirely
-	}
-	if err := dag.AddTasks(tasks...); err != nil {
-		return nil, err
-	}
-	return dag, nil
 }
 
 // buildVolumes returns the workflow-level volumes for the BuildKit build engine.

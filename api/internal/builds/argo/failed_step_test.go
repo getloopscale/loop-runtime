@@ -65,6 +65,19 @@ func TestFailedRequiredStep_AFailedSBOMIsNotAFailure(t *testing.T) {
 	}
 }
 
+// Saving the language cache is best effort too: a build whose cache was not saved still
+// releases its image.
+func TestFailedRequiredStep_AFailedCacheSaveIsNotAFailure(t *testing.T) {
+	nodes := map[string]forgemodel.NodeStatus{
+		"sign":  {ID: "sign", DisplayName: "sign-image-app", Type: "Pod", Phase: "Succeeded"},
+		"cache": {ID: "cache", DisplayName: "save-cache-node", Type: "Pod", Phase: "Failed", Message: "main: Error (exit code 1)"},
+	}
+
+	if step, _ := failedRequiredStep(&forgemodel.WorkflowStatusDetail{Phase: "Succeeded", Nodes: nodes}); step != "" {
+		t.Errorf("step = %q, want none", step)
+	}
+}
+
 func TestFailedRequiredStep_TheFirstFailureInTimeIsTheOneReported(t *testing.T) {
 	nodes := map[string]forgemodel.NodeStatus{
 		"scan":  {ID: "scan", DisplayName: "security-scan", Type: "Pod", Phase: "Failed", Message: "main: Error (exit code 2)", StartedAt: "2026-11-25T22:01:00Z"},

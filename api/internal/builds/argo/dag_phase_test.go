@@ -130,6 +130,19 @@ func TestABuildWhoseSBOMStepFailsStillSucceeds(t *testing.T) {
 	}
 }
 
+// A cache that was not saved leaves the build Succeeded.
+func TestABuildWhoseCacheSaveFailsStillSucceeds(t *testing.T) {
+	wf, err := NewWorkflowBuilder(testInfraParams()).Build(testSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dag := findDAG(t, wf, "build-pipeline")
+
+	if got := argoDAGPhase(dag, map[string]string{"save-cache": phaseFailed}); got != phaseSucceeded {
+		t.Fatalf("a build whose cache save failed is %s, want Succeeded", got)
+	}
+}
+
 // Every other step fails the build: the clone, the Dockerfile and the signature.
 func TestABuildWhoseRequiredStepFailsIsAFailedWorkflow(t *testing.T) {
 	wf, err := NewWorkflowBuilder(testInfraParams()).Build(testSpec())
