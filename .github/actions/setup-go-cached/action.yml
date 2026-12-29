@@ -26,9 +26,6 @@ inputs:
   repo-dir:
     description: Directory of the loop-runtime checkout, relative to the workspace.
     default: loop-runtime
-  go-version-file:
-    description: go.mod whose Go version is installed, relative to repo-dir.
-    default: api/go.mod
   scope:
     description: Cache scope (build, race, ops, public or infra).
     default: build
@@ -47,9 +44,14 @@ outputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v5.5.0 (SHA-pin; issue #233)
+    # The Go of go.work's toolchain line, in every job. A module's go line is only the oldest
+    # Go that module accepts, and they differ (api 1.26.12, the rest 1.26.1); go.work's line
+    # is at least all of them, or the workspace does not load. setup-go v6 and later export
+    # GOTOOLCHAIN=local, so a job that installed from cmd/loop-runtime-ops/go.mod got 1.26.1
+    # and api no longer built with GOWORK=off: Go stopped fetching the newer toolchain itself.
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0 (SHA-pin; issue #233)
       with:
-        go-version-file: ${{ inputs.repo-dir }}/${{ inputs.go-version-file }}
+        go-version-file: ${{ inputs.repo-dir }}/go.work
         cache: false
 
     # The key changes when a dependency changes, not when our code does: Go's build cache is
@@ -67,7 +69,9 @@ runs:
           *) echo "::error::unknown Go cache scope '$SCOPE' (build, race, ops, public or infra)"; exit 1 ;;
         esac
         sum=$(git ls-files -z -- go.work go.work.sum '*go.sum' | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-20)
-        echo "key=go-${RUNNER_OS}-${SCOPE}-${sum}" >> "$GITHUB_OUTPUT"
+        # The Go version too: what one compiler built is a miss for another, and an exact hit
+        # is never saved again, so a scope whose Go changed would stay cold.
+        echo "key=go-${RUNNER_OS}-${SCOPE}-$(go env GOVERSION)-${sum}" >> "$GITHUB_OUTPUT"
 
     # The two paths must stay byte for byte equal to the save steps in ci.yml: the cache
     # version hash includes them, and a mismatch is a silent miss.

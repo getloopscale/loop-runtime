@@ -112,7 +112,7 @@ jobs:
       GOWORK: "off"
       CLUSTER: operator-apply
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pin: supply-chain; issue #233)
         with:
           persist-credentials: false
           path: loop-runtime
@@ -125,7 +125,6 @@ jobs:
 
       - uses: ./loop-runtime/.github/actions/setup-go-cached
         with:
-          go-version-file: operators/go.mod
           scope: public
 
       # helm and yq from infra/tools/tools.lock, and kubectl from the kind cell's own lock
@@ -238,7 +237,7 @@ jobs:
             --root . --observed "${RUNNER_TEMP}/inputs/observed" --out "${RUNNER_TEMP}/inputs/record.json" \
             --go 'operators|off|kind|./internal/kindtest/...'
       - if: inputs.sequences == '' && inputs.seed == ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4 (SHA-pin)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (SHA-pin)
         with:
           name: ci-inputs-operator-kind--${{ matrix.shard }}
           path: ${{ runner.temp }}/inputs/record.json
@@ -280,7 +279,6 @@ jobs:
 
       - uses: ./loop-runtime/.github/actions/setup-go-cached
         with:
-          go-version-file: operators/go.mod
           scope: public
 
       # The downloads ci.yml's tool-downloads job keeps by the hash of the pins
@@ -349,7 +347,7 @@ jobs:
             --root . --observed "${RUNNER_TEMP}/inputs/observed" --out "${RUNNER_TEMP}/inputs/record.json" \
             --go 'operators|off|kind|./internal/kindspread/...'
       - if: inputs.sequences == '' && inputs.seed == ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4 (SHA-pin)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (SHA-pin)
         with:
           name: ci-inputs-operator-kind--spread
           path: ${{ runner.temp }}/inputs/record.json
