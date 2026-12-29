@@ -151,12 +151,14 @@ jobs:
             script: formal/runs/check.sh
             minutes: 3
             job-minutes: 6
-          # Liveness with outside deletions: 594s on the test runner, about 27
-          # minutes on a GitHub runner by the ratio above.
+          # Liveness with outside deletions and no outputs (runs-live-outside-alone):
+          # 38,896 distinct states, 96s on 2 CPUs and 59s on 3 CPUs of the test
+          # runner host. With outputs it took 1511s of TLC on merge group run
+          # 52450276781 (569,144 distinct states) and moved to the deep profile.
           - group: runs-live-outside
             script: formal/runs/check.sh
-            minutes: 40
-            job-minutes: 43
+            minutes: 5
+            job-minutes: 8
           - group: runs-commands
             script: formal/runs/check.sh
             minutes: 7

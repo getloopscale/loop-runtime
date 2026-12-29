@@ -17,13 +17,14 @@
 #   quick: the mutants, then the protocol in parts: two producers and their
 #          outputs (runs-outputs.cfg), outside deletions and a create sent twice
 #          (runs-outside.cfg), a node cut off (runs-dark.cfg), a second attempt
-#          (runs-retry.cfg) and liveness under fairness (runs-live-dark.cfg and
-#          runs-live-outside.cfg); then the deadline clock
+#          (runs-retry.cfg) and liveness under fairness (runs-live-dark.cfg and,
+#          without outputs, runs-live-outside-alone.cfg); then the deadline clock
 #          (RunDeadline.tla) and the requests, placement and commands around a
 #          run (RunCommands.tla), each with its mutants. CI runs it, one job
 #          per group (FORMAL_GROUP).
 #   deep:  the parts too big for CI: a second attempt with outputs
-#          (runs-retry-outputs.cfg), liveness with outside deletions and a
+#          (runs-retry-outputs.cfg), liveness with outputs and outside deletions
+#          (runs-live-outside.cfg), liveness with outside deletions and a
 #          node cut off at once (runs-live.cfg), liveness with a second attempt
 #          (runs-live-retry.cfg) and for each pair and triple of the other
 #          features but outputs and two pods with a third, which do not fit

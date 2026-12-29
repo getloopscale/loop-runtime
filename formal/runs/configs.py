@@ -72,8 +72,16 @@ cfg("runs-retry-outputs", "The protocol, every guard on: one producer with outpu
     ["p1"], attempts=2, outside=False)
 cfg("runs-live-dark", "Liveness, every guard on: one producer with outputs and its node cut off, nobody outside, under fairness of every platform step.",
     ["p1"], dark=True, outside=False, props=liveness)
-cfg("runs-live-outside", "Liveness, every guard on: one producer with outputs and outside deletions, no node cut off, under fairness of every platform step.",
+cfg("runs-live-outside", "Liveness, every guard on: one producer with outputs and outside deletions, no node cut off, under fairness of every platform step (deep profile only).",
     ["p1"], props=liveness)
+# The quick check of liveness under outside deletions: runs-live-outside without the outputs.
+# runs-live-outside took 1511s of TLC on a GitHub runner (569,144 distinct states, merge group
+# run 52450276781), so it moved to the deep profile, whose host runs it with these constants.
+# Without outputs the same check has 38,896 distinct states and took 96s on 2 CPUs of the test
+# runner host. What it gives up: the liveness of upload intents (IntentsResolve), which needs
+# outputs; without-grant-needs-admitted, a quick check of its own, keeps that mutant in CI.
+cfg("runs-live-outside-alone", "Liveness, every guard on: one pod with no outputs and outside deletions, no node cut off, under fairness of every platform step.",
+    ["p1"], outputs=False, props=liveness)
 cfg("runs-live", "Liveness, every guard on: one producer with outputs, outside deletions and a node cut off (deep profile only).",
     ["p1"], dark=True, props=liveness)
 # Liveness by pairs and triples of features (#1532, part (b) of the exit criterion of phase 6.1):
@@ -336,7 +344,7 @@ CHECKS += [
     ("quick", "runs-late", "WorkflowRun", "pass", 10),
     ("quick", "runs-late-outputs", "WorkflowRun", "pass", 10),
     ("quick", "runs-live-dark", "WorkflowRun", "pass", 10),
-    ("quick", "runs-live-outside", "WorkflowRun", "pass", 45),
+    ("quick", "runs-live-outside-alone", "WorkflowRun", "pass", 10),
     ("quick", "runs-live-late", "WorkflowRun", "pass", 15),
     ("quick", "deadline-without-fresh-check", "RunDeadline", "invariant:CreditIsObserved", 10),
     ("quick", "deadline-without-gap-resets", "RunDeadline", "invariant:CreditIsObserved", 10),
@@ -352,6 +360,7 @@ CHECKS += [
     ("quick", "commands-without-stale-ignored", "RunCommands", "property:OldReportKeepsFact", 10),
     ("quick", "runs-commands", "RunCommands", "pass", 10),
     ("deep", "runs-retry-outputs", "WorkflowRun", "pass", 120),
+    ("deep", "runs-live-outside", "WorkflowRun", "pass", 120),
     ("deep", "runs-live", "WorkflowRun", "pass", 600),
     ("deep", "runs-simulate", "WorkflowRun", "simulate:100000", 150),
     ("deep", "runs-simulate-live", "WorkflowRun", "simulate:5000", 150),
@@ -362,8 +371,9 @@ for scope, config, module, expected, minutes in CHECKS:
 
 
 def group_of(scope, config, module):
-    """The CI job of a quick check: each fits about ten minutes on a GitHub runner, except
-    runs-live-outside, liveness with outside deletions, which takes about half an hour alone."""
+    """The CI job of a quick check: each fits about ten minutes on a GitHub runner.
+    runs-live-outside-alone keeps the job name runs-live-outside, which ran the check with outputs
+    before it moved to the deep profile."""
     if scope == "deep":
         return "-"
     if module == "RunCommands":
@@ -374,6 +384,8 @@ def group_of(scope, config, module):
         return "runs-core"
     if config in ("runs-late", "runs-late-outputs"):
         return "runs-late"
+    if config == "runs-live-outside-alone":
+        return "runs-live-outside"
     if config.startswith("runs-live-"):
         return config
     if config.startswith("without-success-"):
