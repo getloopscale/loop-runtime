@@ -58,14 +58,32 @@ jobs:
           PR_BOT_APP_KEY_SET: ${{ secrets.PR_BOT_APP_PRIVATE_KEY != '' }}
         run: bash infra/tools/pr-bot-ready.sh "the drill's PostgreSQL pin pull request"
 
+      # The downloads of the tools of the step below, kept by the hash of the locks: with a
+      # hit it installs without the network, and install-tools.sh checks each against the
+      # lock as it does a download (#1883).
+      - name: Restore the tool downloads
+        id: tool-downloads-oras
+        if: steps.pr-bot.outputs.ready == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-oras-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
       - name: oras (from infra/tools/tools.lock, SHA-256 verified)
         if: steps.pr-bot.outputs.ready == 'true'
+        env:
+          INSTALL_TOOLS_DOWNLOADS: ${{ runner.temp }}/tool-downloads
         run: |
           set -euo pipefail
           lock="${RUNNER_TEMP}/oras.lock"
           grep -P '^oras\t' infra/tools/tools.lock >"${lock}"
           bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
           echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+      - name: Save the tool downloads
+        if: github.event_name != 'merge_group' && steps.tool-downloads-oras.outputs.cache-hit != 'true' && (steps.pr-bot.outputs.ready == 'true')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tool-downloads
+          key: tool-downloads-${{ runner.os }}-${{ runner.arch }}-oras-${{ hashFiles('**/infra/tools/*.lock', '**/infra/tests/kind/operator-apply/kubectl.lock') }}
 
       - name: Move the pin
         if: steps.pr-bot.outputs.ready == 'true'
