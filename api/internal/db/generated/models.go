@@ -284,27 +284,34 @@ type DeliveryEnvironment struct {
 	RecoveryMode          string             `json:"recovery_mode"`
 	ActiveRevision        *int64             `json:"active_revision"`
 	PendingOperationID    pgtype.UUID        `json:"pending_operation_id"`
+	ConfigurationVersion  int64              `json:"configuration_version"`
 }
 
 type DeliveryOperation struct {
-	EnvironmentUid       pgtype.UUID        `json:"environment_uid"`
-	OperationID          pgtype.UUID        `json:"operation_id"`
-	TenantID             string             `json:"tenant_id"`
-	OperationKind        string             `json:"operation_kind"`
-	Revision             *int64             `json:"revision"`
-	ReleaseID            string             `json:"release_id"`
-	SourceEnvironmentUid pgtype.UUID        `json:"source_environment_uid"`
-	CorrelationID        *string            `json:"correlation_id"`
-	State                string             `json:"state"`
-	ReasonCode           string             `json:"reason_code"`
-	Reason               string             `json:"reason"`
-	TerminalEventKey     *string            `json:"terminal_event_key"`
-	TerminalEventID      *int64             `json:"terminal_event_id"`
-	CreatedAt            pgtype.Timestamptz `json:"created_at"`
-	FinishedAt           pgtype.Timestamptz `json:"finished_at"`
-	RequestDigest        *string            `json:"request_digest"`
-	PendingSnapshot      []byte             `json:"pending_snapshot"`
-	SupersededBy         pgtype.UUID        `json:"superseded_by"`
+	EnvironmentUid               pgtype.UUID        `json:"environment_uid"`
+	OperationID                  pgtype.UUID        `json:"operation_id"`
+	TenantID                     string             `json:"tenant_id"`
+	OperationKind                string             `json:"operation_kind"`
+	Revision                     *int64             `json:"revision"`
+	ReleaseID                    *string            `json:"release_id"`
+	SourceEnvironmentUid         pgtype.UUID        `json:"source_environment_uid"`
+	CorrelationID                *string            `json:"correlation_id"`
+	State                        string             `json:"state"`
+	ReasonCode                   string             `json:"reason_code"`
+	Reason                       string             `json:"reason"`
+	TerminalEventKey             *string            `json:"terminal_event_key"`
+	TerminalEventID              *int64             `json:"terminal_event_id"`
+	CreatedAt                    pgtype.Timestamptz `json:"created_at"`
+	FinishedAt                   pgtype.Timestamptz `json:"finished_at"`
+	RequestDigest                *string            `json:"request_digest"`
+	PendingSnapshot              []byte             `json:"pending_snapshot"`
+	SupersededBy                 pgtype.UUID        `json:"superseded_by"`
+	Configuration                []byte             `json:"configuration"`
+	ConfigurationSeq             *int64             `json:"configuration_seq"`
+	SnapshotConfigurationVersion *int64             `json:"snapshot_configuration_version"`
+	RenderedConfiguration        []byte             `json:"rendered_configuration"`
+	FoldedIntoOperationID        pgtype.UUID        `json:"folded_into_operation_id"`
+	StartingAt                   pgtype.Timestamptz `json:"starting_at"`
 }
 
 type DeliveryRestore struct {

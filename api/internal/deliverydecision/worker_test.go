@@ -5,6 +5,7 @@ package deliverydecision
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 // gatedStore holds each request until the test lets it go, and counts how many are held at
 // once.
 type gatedStore struct {
+	noRenders
 	envs    []string
 	arrived chan string
 	release chan struct{}
@@ -49,6 +51,22 @@ func (s *gatedStore) RequestCertification(_ context.Context, env string) (ports.
 
 func (s *gatedStore) Activate(_ context.Context, env, _ string) (ports.DeliveryDecision, error) {
 	return ports.DeliveryDecision{Outcome: ports.DeliveryDecisionActivated}, nil
+}
+
+// The gated store has no starting operation.
+type noRenders struct{}
+
+func (noRenders) EnvironmentsToRender(context.Context, string, int) ([]string, error) {
+	return nil, nil
+}
+func (noRenders) RenderInput(context.Context, string) (ports.DeliveryRenderInput, bool, error) {
+	return ports.DeliveryRenderInput{}, false, nil
+}
+func (noRenders) RecordRender(context.Context, ports.DeliveryRenderInput, []byte) (ports.DeliveryRenderOutcome, int64, error) {
+	return "", 0, errors.New("nothing starts")
+}
+func (noRenders) FailRender(context.Context, ports.DeliveryRenderInput, string) (ports.DeliveryRenderOutcome, error) {
+	return "", errors.New("nothing starts")
 }
 
 // A pass decides at most Concurrency environments at once: with that many held, it starts no
@@ -91,6 +109,7 @@ func (s *gatedStore) FailOnProgressDeadline(context.Context, string, string) (po
 // scriptedStore decides one environment as decision says, answers the deadline with
 // deadline, and records the operations whose deadline it was asked.
 type scriptedStore struct {
+	noRenders
 	decision ports.DeliveryDecision
 	deadline ports.DeliveryDecision
 	asked    []string

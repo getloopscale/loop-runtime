@@ -47,6 +47,10 @@ type PostgresDeliveryOutbox struct {
 	// environment target, the deploy's events and its effects (#1664). Activate refuses to
 	// decide without one: an activation it did not announce would leave the CLI waiting.
 	Announcer DeliveryActivationAnnouncer
+	// RendersStartingOperations is set only where a ports.DeliveryRenderer is wired into the
+	// decision worker: without one, RequestOperation refuses what the worker would have to
+	// render (ErrDeliveryRenderNotWired), so no operation starts that nothing can render.
+	RendersStartingOperations bool
 }
 
 var (
@@ -86,6 +90,7 @@ var deliveryFunctionErrors = map[string]error{
 	"LD032": ports.ErrDeliveryNotAcknowledged,
 	"LD033": ports.ErrDeliveryOperationEndsByTerminal,
 	"LD034": ports.ErrDeliveryCertificationRequestUnknown,
+	"LD039": ports.ErrDeliveryConfigurationChanged,
 }
 
 // deliveryError wraps err with what failed, and with the outbox's own error when a
@@ -161,7 +166,7 @@ func (o *PostgresDeliveryOutbox) ReleaseHasDeliveryOperation(ctx context.Context
 		return false, fmt.Errorf("delivery outbox: release %q of tenant %q: %w", releaseID, tenantID, ports.ErrDeliveryInvalidRequest)
 	}
 	named, err := generated.New().ReleaseHasDeliveryOperation(ctx, db.Generated(o.DB), generated.ReleaseHasDeliveryOperationParams{
-		TenantID: tenantID, ReleaseID: releaseID,
+		TenantID: tenantID, ReleaseID: &releaseID,
 	})
 	if err != nil {
 		return false, deliveryError("read the operation of release "+releaseID, err)

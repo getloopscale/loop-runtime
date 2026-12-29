@@ -152,8 +152,8 @@ func releaseOf(env ports.DeliveryEnvironment, content string) string {
 }
 
 // ensureRelease records, unless it exists, the READY release a deploy through the outbox
-// records with its operation, with the project and build it refers to: a deploy names a
-// release of its environment that exists, and other kinds name none that is checked.
+// records with its operation, with the project and build it refers to: a deploy, rollback
+// or promote names a release of its environment that exists (delivery_configuration_operations).
 func (f deliveryOutboxFixture) ensureRelease(t *testing.T, tenant, environmentUID, releaseID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -186,7 +186,7 @@ func (f deliveryOutboxFixture) ensureRelease(t *testing.T, tenant, environmentUI
 // withRelease is in, after its release is recorded when it is a deploy.
 func (f deliveryOutboxFixture) withRelease(t *testing.T, in ports.DeliveryOperationRequest) ports.DeliveryOperationRequest {
 	t.Helper()
-	if in.OperationKind == ports.DeliveryOperationDeploy && in.ReleaseID != "" {
+	if !ports.DeliveryConfigurationKinds[in.OperationKind] && in.ReleaseID != "" {
 		f.ensureRelease(t, in.TenantID, in.EnvironmentUID, in.ReleaseID)
 	}
 	return in
@@ -398,7 +398,7 @@ func TestDeliveryOperationFailureKeepsThePointerWithTheReasonCode(t *testing.T) 
 		{ports.DeliveryOperationDeploy, ports.DeliveryTransitionFailed, events.FailureHealthProbe, "deploy.failed", "failed"},
 		{ports.DeliveryOperationRollback, ports.DeliveryTransitionFailed, events.FailureProgressDeadline, "rollback.failed", "failed"},
 		{ports.DeliveryOperationDeploy, ports.DeliveryTransitionCancelled, events.FailureCancelledByUser, "deploy.cancelled", "cancelled"},
-		{ports.DeliveryOperationRollback, ports.DeliveryTransitionCancelled, events.FailureCancelledByUser, "deploy.cancelled", "cancelled"},
+		{ports.DeliveryOperationRollback, ports.DeliveryTransitionCancelled, events.FailureCancelledByUser, "rollback.cancelled", "cancelled"},
 	}
 	for _, c := range cases {
 		op := uuid.NewString()
