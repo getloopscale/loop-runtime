@@ -25,6 +25,28 @@ const (
 	stateUnreachable = "unreachable"
 )
 
+// StateNotRequired is what the deep health reports for a dependency nothing needs right now.
+const StateNotRequired = "not_required"
+
+// requiredWhile is a dependency that counts only while required says so.
+type requiredWhile struct {
+	ServiceHealthChecker
+	required func() bool
+}
+
+// RequiredWhile makes c count, in the deep health and on the deploy routes, only while
+// required returns true. It is asked on every check, so the answer may change at run time:
+// Argo CD and Gitea count while a connected cell has spec.scope.argocd (#1921).
+func RequiredWhile(required func() bool, c ServiceHealthChecker) ServiceHealthChecker {
+	return &requiredWhile{ServiceHealthChecker: c, required: required}
+}
+
+// isRequired reports whether a dependency counts now; one not made by RequiredWhile always does.
+func isRequired(c ServiceHealthChecker) bool {
+	r, ok := c.(*requiredWhile)
+	return !ok || r.required()
+}
+
 const dependencyCheckInterval = 30 * time.Second
 
 // DependencyDownAfter is how many checks in a row must fail before a dependency is down. One
@@ -72,11 +94,27 @@ func (m *DependencyMonitor) Start(ctx context.Context) {
 // answers; until it has failed that often it keeps the state it had.
 func (m *DependencyMonitor) RunOnce(ctx context.Context) {
 	for _, svc := range m.services {
+		if !isRequired(svc) {
+			m.forget(svc.Name())
+			continue
+		}
 		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		err := svc.Check(checkCtx)
 		cancel()
 		m.record(ctx, svc.Name(), err)
 	}
+}
+
+// forget drops what the monitor knows of a dependency nothing needs now: the deploy routes
+// stop reading it, and once needed again it counts its failures from zero.
+func (m *DependencyMonitor) forget(name string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, known := m.states[name]; known {
+		metrics.DeployDependencyUp.DeleteLabelValues(name)
+	}
+	delete(m.states, name)
+	delete(m.failures, name)
 }
 
 func (m *DependencyMonitor) record(ctx context.Context, name string, err error) {

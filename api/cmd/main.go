@@ -299,7 +299,13 @@ func main() {
 
 	buildHandler = withSecretResyncer(buildHandler, stores, k8sDeps, logger)
 
-	healthServices := setupHealthServices(cfg, workflows)
+	// The cell router knows each cell's spec.scope.argocd: Argo CD and Gitea count while one
+	// has it (#1921). Without a router (no database, or no delivery plane) they keep counting.
+	var argo argoCDScope
+	if scope, ok := cellRouter.(argoCDScope); ok {
+		argo = scope
+	}
+	healthServices := setupHealthServices(cfg, workflows, argo)
 	// Every replica checks the deploy path's dependencies for its own deploy routes (#1016).
 	deployDependencies := healthhttp.NewDependencyMonitor(healthServices...)
 	go deployDependencies.Start(shutdownCtx)

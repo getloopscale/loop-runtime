@@ -184,6 +184,19 @@ func (r *DynamicRouter) DiscoveredCellCount() int {
 // IsDynamic returns true — DynamicRouter is always dynamic.
 func (r *DynamicRouter) IsDynamic() bool { return true }
 
+// AnyCellUsesArgoCD reports whether a cell the router holds has spec.scope.argocd. It reads
+// the cells of the last refresh, so a change of scope counts within one refresh interval.
+func (r *DynamicRouter) AnyCellUsesArgoCD() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, c := range r.cells {
+		if c.ArgoCD {
+			return true
+		}
+	}
+	return false
+}
+
 // ListCellIDs returns all known cell IDs (no connection details).
 // MEET-053 A-07: Implements shared.CellLister for BuildReconcileLoop.
 func (r *DynamicRouter) ListCellIDs(_ context.Context) ([]string, error) {

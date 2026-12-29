@@ -154,6 +154,8 @@ func extractCellConfig(obj unstructured.Unstructured) (CellConfig, bool) {
 		delivery = string(DeliveryGitOps)
 	}
 
+	argocd, _, _ := unstructured.NestedBool(obj.Object, "spec", "scope", "argocd")
+
 	// Ingress domain from label (operational metadata, not spec).
 	ingressDomain := obj.GetLabels()["runtime.getloopscale.com/ingress-domain"]
 
@@ -164,5 +166,6 @@ func extractCellConfig(obj unstructured.Unstructured) (CellConfig, bool) {
 		SecretRefName:      secretName,
 		SecretRefNamespace: secretNS,
 		Delivery:           CellDelivery(delivery),
+		ArgoCD:             argocd,
 	}, true
 }

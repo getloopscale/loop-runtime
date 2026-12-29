@@ -29,6 +29,10 @@ type CellConfig struct {
 	// Delivery is how the cell's releases reach it, from ClusterCredential spec.delivery.
 	// Automatic placement picks only DeliveryGitOps cells.
 	Delivery CellDelivery
+
+	// ArgoCD is spec.scope.argocd: Argo CD manages the cell. While no connected cell has it,
+	// Argo CD and Gitea are no dependency of the platform (#1921).
+	ArgoCD bool
 }
 
 // CellDelivery is how a cell receives its tenants' releases.
