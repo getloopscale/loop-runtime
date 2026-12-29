@@ -517,9 +517,12 @@ func (b *WorkflowBuilder) appDeliveryTasks(spec deploycontracts.WorkflowSpec, gr
 	buildTaskName := naming.BuildImageStepName(appPlan.AppName)
 	signTaskName := naming.SignStepName(appPlan.AppName)
 	sbomTaskName := naming.SBOMStepName(appPlan.AppName)
-	// Sprint 6 / T1.1: the SBOM runs after the signature with
-	// continueOn.failed — best-effort observability, not a hard gate.
-	sbomTask := inlineTask(sbomTaskName, sbomTaskName, []string{signTaskName})
+	// Sprint 6 / T1.1: the SBOM is best-effort observability, not a hard gate
+	// (continueOn.failed). It scans the digest BuildKit wrote, which the
+	// signature does not change, so it runs beside the signature: after it, it
+	// added the signing step and a wait of the controller to every build.
+	// The attestation still waits for both.
+	sbomTask := inlineTask(sbomTaskName, sbomTaskName, []string{buildTaskName})
 	sbomTask.ContinueOn = &model.ContinueOn{Failed: true}
 	tasks := []*forge.Task{
 		inlineTask(buildTaskName, buildTaskName, []string{dockerfileStepTemplate + suffix}),

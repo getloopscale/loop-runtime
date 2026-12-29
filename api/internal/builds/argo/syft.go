@@ -33,8 +33,8 @@ const (
 // syftScanTemplate generates an inline container template that scans a
 // signed image and produces a CycloneDX JSON SBOM.
 //
-// Sprint 6 / T1.1 — Supply chain SBOM. The SBOM step runs AFTER cosign
-// signing, so the digest is stable and signed.
+// Sprint 6 / T1.1, supply chain SBOM. The SBOM step runs beside cosign
+// signing, on the digest BuildKit wrote, which the signature does not change.
 //
 // Trust model:
 //   - The container reads the image digest from BuildKit's metadata file

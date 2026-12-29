@@ -4,6 +4,7 @@
 package argo
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -220,20 +221,17 @@ func TestWorkflowBuilder_IncludesSBOMStep(t *testing.T) {
 	}
 }
 
-func TestWorkflowBuilder_SBOMDependsOnSign(t *testing.T) {
+// The SBOM scans the image by the digest BuildKit wrote, which the signature does not change,
+// so it runs beside the signature instead of after it: the build's critical path loses the
+// signing step and one wait of the controller.
+func TestWorkflowBuilder_SBOMRunsBesideTheSignature(t *testing.T) {
 	builder := NewWorkflowBuilder(testInfraParams())
 	wf, _ := builder.Build(testSpec())
 	dag := findDAG(t, wf, "build-pipeline")
 	task := findTask(t, dag, "sbom-api")
 
-	depsOK := false
-	for _, d := range task.Dependencies {
-		if d == "sign-image-api" {
-			depsOK = true
-		}
-	}
-	if !depsOK {
-		t.Errorf("sbom-api must depend on sign-image-api, deps=%v", task.Dependencies)
+	if want := []string{"build-image-api"}; !slices.Equal(task.Dependencies, want) {
+		t.Errorf("sbom-api depends on %v, want %v", task.Dependencies, want)
 	}
 }
 
