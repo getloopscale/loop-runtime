@@ -295,6 +295,10 @@ var mutants = []mutationtest.Mutant{
 		{File: "routeprobe.go", From: "c != nil && c.ObservedGeneration != release.Generation {\n\t\tmeta.RemoveStatusCondition", To: "c != nil && false {\n\t\tmeta.RemoveStatusCondition"}},
 		CaughtBy: []string{"TestADeadlineOfAnEarlierRevisionDoesNotCount"},
 		Cause:    "want False RouteConverging"},
+	{Name: "a pass of a candidate retires the revision the core still serves", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "if rec.Candidate != 0 || rec.Confirmed != release.Spec.Revision {", To: "if rec.Confirmed == 0 {"}},
+		CaughtBy: []string{"TestNothingIsRetiredBeforeTheCoreActivatesTheCandidate"},
+		Cause:    "no root is retired while revision 2 is being prepared"},
 	{Name: "no probe proves the route", Edits: []mutationtest.Edit{
 		{File: "routeprobe.go", From: "\t\tif a.RouteConvergence == nil {\n\t\t\terr = fmt.Errorf(\"%w: the operator has no route probe\", routes.ErrNotConverged)", To: "\t\tif a.RouteConvergence == nil {\n\t\t\terr = nil"}},
 		CaughtBy: []string{"TestNoProbeRetiresNothing"},

@@ -286,3 +286,63 @@ func TestADeadlineOfAnEarlierRevisionDoesNotCount(t *testing.T) {
 	pass("a second pass of revision 3 within its deadline")
 	routeConverged(t, read(t, key), metav1.ConditionFalse, releaseapply.ReasonRouteConverging)
 }
+
+// Nothing of the confirmed revision is retired while the next one is a candidate, however
+// well the routers already serve it: the retirement waits for the core to activate the
+// candidate (its outcome, then Settle's Confirm), and the stable route moves only on the pass
+// after it (StableRouteServesActivated of formal/delivery/ApplyDesign.tla, #1715).
+func TestNothingIsRetiredBeforeTheCoreActivatesTheCandidate(t *testing.T) {
+	imageA, imageB := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	f := effectsFor(t, faults{snapshot: func(ns string) []byte { return servedSnapshot(t, ns, imageA) }})
+	// A probe that says yes to any revision: only the activation can hold the retirement.
+	probe := &heldRoutes{serves: 2}
+	f.applier.RouteConvergence = probe
+	f.applyRead(t)
+	f.recordOutcome(t, loopruntimev1.CandidateSucceeded)
+	if !f.settle(t) {
+		t.Fatal("settle did not confirm revision 1 on its outcome")
+	}
+	f.applyRead(t)
+	first := deploymentsByRoot(t, f.release.Namespace)["web-workload-r1"].Name
+
+	f.deliver(t, 2, servedSnapshot(t, f.release.Namespace, imageB))
+	for pass := 1; pass <= 2; pass++ {
+		f.applyRead(t)
+		f.settle(t)
+		if rec := f.record(t); rec.Confirmed != 1 || rec.Candidate != 2 {
+			t.Fatalf("pass %d: record confirmed %d candidate %d before the outcome of revision 2, want 1 and 2", pass, rec.Confirmed, rec.Candidate)
+		}
+		if got := stableBackend(t, f.release.Namespace); got != first {
+			t.Fatalf("pass %d: the stable route leads to %s while revision 2 is not activated, want revision 1's %s", pass, got, first)
+		}
+		for _, root := range []string{"web-workload-r1", "web-routes-r1"} {
+			if st := f.rootRecord(t, root).State; st != roots.StateRetained {
+				t.Fatalf("pass %d: root %s of the active revision is %s while revision 2 is not activated, want Retained", pass, root, st)
+			}
+		}
+	}
+	if asked := probe.questions(); len(asked) != 0 {
+		t.Fatalf("the routers were asked about %+v before revision 2 was activated, want no question", asked)
+	}
+
+	f.recordOutcome(t, loopruntimev1.CandidateSucceeded)
+	if !f.settle(t) {
+		t.Fatal("settle did not confirm revision 2 on its outcome")
+	}
+	f.applyRead(t)
+	if got, want := stableBackend(t, f.release.Namespace), deploymentsByRoot(t, f.release.Namespace)["web-workload-r2"].Name; got != want {
+		t.Fatalf("the stable route leads to %s once revision 2 is activated, want its instance %s", got, want)
+	}
+	// Each pass takes one step of the retirement: the replaced routes root goes first, then
+	// the instance it led to.
+	for pass := 1; ; pass++ {
+		st := f.rootRecord(t, "web-workload-r1").State
+		if st != roots.StateRetained && st != roots.StatePreparing {
+			break
+		}
+		if pass > 4 {
+			t.Fatalf("revision 1's workload root is still %s after %d passes of the activated revision 2, want it retired", st, pass)
+		}
+		f.applyRead(t)
+	}
+}
