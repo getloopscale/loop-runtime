@@ -2138,7 +2138,9 @@ NoTrafficCut == (Open /\ ~Paused) => \A q \in inflight : UsableAt(q[1], q[2])
 \* Public traffic through the stable route reaches only a revision the core
 \* activated: the cell certifies its candidate with no public traffic, and the
 \* stable route moves to it once the core made it ACTIVE. The weighted
-\* routes of a canary are left to WeightsFollowCertification.
+\* routes of a canary are left to WeightsFollowCertification. The model starts
+\* from an activated revision 1: a component with no confirmed instance, whose
+\* stable route leads to its candidate's ready pods, is FirstRoute.tla's.
 StableRouteServesActivated ==
   \A x \in Routers :
     rt[x].w = 0 => \A s \in Eff(rt[x]) : \E r \in Revs : core.terminal[r] = "active" /\ s = SrvOf(r)
