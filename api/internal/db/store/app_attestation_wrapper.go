@@ -217,7 +217,9 @@ func (s *AppAttestationStoreSqlc) GetBuildAppAttestations(
 // build of the tenant's project pushed for commitSHA from the source archive
 // sourceDigest. Apps that never had a signed image of that source are absent. tx may be nil to use the pool; the
 // build orchestrator passes its environment-lock transaction. It satisfies
-// builds.SignedImageFinder.
+// builds.SignedImageFinder. Only builds of the project row of that name count,
+// and each image carries that row's id, which names the repository it is in:
+// whether it is still there is the registry's to answer (imagecheck.PresentImages).
 func (s *AppAttestationStoreSqlc) FindSignedImages(
 	ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA, sourceDigest string,
 ) (map[string]db.ReusedImage, error) {
@@ -244,6 +246,9 @@ func (s *AppAttestationStoreSqlc) FindSignedImages(
 			Digest:    r.ImageDigest,
 			Signature: *r.ImageSignature,
 			SignedAt:  r.SignedAt.Time.UTC(),
+		}
+		if r.ProjectRef != nil {
+			img.ProjectRef = *r.ProjectRef
 		}
 		if r.SbomS3Key != nil {
 			img.SBOMS3Key = *r.SbomS3Key

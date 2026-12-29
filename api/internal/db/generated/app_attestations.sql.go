@@ -86,6 +86,7 @@ const listSignedAppImagesForCommit = `-- name: ListSignedAppImagesForCommit :man
 SELECT DISTINCT ON (raa.app_name)
        raa.app_name,
        raa.image_digest,
+       b.project_ref,
        raa.image_signature,
        raa.signed_at,
        raa.sbom_s3_key,
@@ -98,6 +99,10 @@ WHERE raa.tenant_id = $1
   AND b.project_id = $2
   AND b.commit_sha = $3
   AND b.source_digest = $4::text
+  -- Only builds of the project row of that name now: their images are in that project
+  -- id's repositories. A project deleted and made again under the same name has another
+  -- id, and the deletion emptied the old one's repositories (#1251).
+  AND b.project_ref = (SELECT p.id FROM projects p WHERE p.tenant_id = $1 AND p.name = $2)
   AND raa.image_signature IS NOT NULL
   AND raa.signed_at IS NOT NULL
 ORDER BY raa.app_name, raa.created_at DESC
@@ -113,6 +118,7 @@ type ListSignedAppImagesForCommitParams struct {
 type ListSignedAppImagesForCommitRow struct {
 	AppName            string             `json:"app_name"`
 	ImageDigest        string             `json:"image_digest"`
+	ProjectRef         *string            `json:"project_ref"`
 	ImageSignature     *string            `json:"image_signature"`
 	SignedAt           pgtype.Timestamptz `json:"signed_at"`
 	SbomS3Key          *string            `json:"sbom_s3_key"`
@@ -146,6 +152,7 @@ func (q *Queries) ListSignedAppImagesForCommit(ctx context.Context, db DBTX, arg
 		if err := rows.Scan(
 			&i.AppName,
 			&i.ImageDigest,
+			&i.ProjectRef,
 			&i.ImageSignature,
 			&i.SignedAt,
 			&i.SbomS3Key,
