@@ -15,12 +15,14 @@
 #       never written to disk, printed or logged. A failure at any step leaves the Secret as it
 #       was. The timer runs it every 6 hours.
 #   registry-credentials.sh install-timer
-#       Copies this script and registry-login.py under /usr/local/sbin and enables
+#       Copies this script and registry-login.py under /usr/local/sbin, and
+#       registry-credentials.env, versioned beside it, to /etc/loopscale-prod, and enables
 #       loopscale-prod-registry-credentials.timer. The signing helper comes from
 #       backup-credentials.sh install-helper.
 #
-# The ARNs and the Secret's place come from /etc/loopscale-prod/registry-credentials.env (not
-# secret): TRUST_ANCHOR_ARN, PROFILE_ARN, ROLE_ARN, REGISTRY, SECRET_NAMESPACE and SECRET_NAME.
+# The ARNs and the Secret's place come from /etc/loopscale-prod/registry-credentials.env, a copy
+# of the versioned infra/prod-host/registry-credentials.env (not secret): TRUST_ANCHOR_ARN,
+# PROFILE_ARN, ROLE_ARN, REGISTRY, SECRET_NAMESPACE and SECRET_NAME.
 # HOST_ROOT prefixes every path, for the tests.
 set -euo pipefail
 
@@ -44,6 +46,8 @@ install_timer() {
   install -d -m 755 "$SBIN" "$UNITS"
   install -m 755 "$HERE/registry-credentials.sh" "$SBIN/loopscale-prod-registry-credentials"
   install -m 755 "$HERE/registry-login.py" "$SBIN/registry-login.py"
+  install -d -m 755 "$(dirname "$CONFIG")"
+  install -m 644 "$HERE/registry-credentials.env" "$CONFIG"
   install -m 644 "$HERE/systemd/loopscale-prod-registry-credentials.service" "$HERE/systemd/loopscale-prod-registry-credentials.timer" "$UNITS/"
   systemctl daemon-reload
   systemctl enable --now --quiet loopscale-prod-registry-credentials.timer
