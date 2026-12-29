@@ -1303,3 +1303,44 @@ func keys(set map[time.Duration]bool) []time.Duration {
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	return out
 }
+
+// The cells' rate limit (infra/helm/traefik/middlewares.yaml): each Traefik pod admits a
+// client 100 requests a second after a burst of 200, with counters of its own.
+const (
+	rateLimitAverage = 100
+	rateLimitBurst   = 200
+)
+
+// RateLimitPods counts the running Traefik pods of a cell. Each keeps its own rate-limit
+// counters, so one client is refused only past pods times the limit.
+func RateLimitPods(ctx context.Context, kubectl Kubectl, cell string) (int, error) {
+	out, err := kubectl(ctx, "--context", cell, "-n", "traefik", "get", "pods",
+		"-l", "app.kubernetes.io/name=traefik", "--field-selector", "status.phase=Running", "-o", "name")
+	if err != nil {
+		return 0, err
+	}
+	pods := len(strings.Fields(out))
+	if pods == 0 {
+		return 0, fmt.Errorf("no Traefik pod runs on %s", cell)
+	}
+	return pods, nil
+}
+
+// RateLimitProbeRate is the rate a client must send at for a round of requests to spend the
+// burst of every Traefik pod of a cell and be refused: twice the pods' combined average, so
+// each pod runs a deficit of 100 a second, and 1000 requests spread over 2 pods exhaust its
+// burst within the round.
+func RateLimitProbeRate(pods int) float64 {
+	return float64(2 * pods * rateLimitAverage)
+}
+
+// NextBurstWorkers is the concurrency of the next round of a rate-limit probe. A round that
+// stayed under the rate the limit needs doubles the workers, up to maxWorkers: on a loaded
+// host each request takes longer, and more requests in flight keep the rate at which they
+// reach Traefik, which counts arrivals, not answers.
+func NextBurstWorkers(workers int, rate, needed float64, maxWorkers int) int {
+	if rate >= needed {
+		return workers
+	}
+	return min(2*workers, maxWorkers)
+}
