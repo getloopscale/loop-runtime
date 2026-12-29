@@ -38,7 +38,6 @@ import (
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
-
 // T1.3 of deep-review-remediation-plan (closes find_arch_001 + find_dep_routes_type_hub partial):
 // canonical types live in domain/. Aliases preserve back-compat with
 // handler code in this file.
@@ -477,7 +476,9 @@ func (h *EnvironmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// (no project, no API request) creates a `production` env. The user
 	// cannot create (web, production) — surprise prevention.
 	if pkgdomain.ReservedEnvironmentName(req.Name) {
-		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInvalidName.Wrap("environment name is reserved and cannot be used"))
+		// Not ErrInvalidName.Wrap: that appends the RFC 1123 rule, which this name meets (#1867).
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.NewLoopRuntimeError(loopruntimeerrors.ErrInvalidName.Code,
+			fmt.Sprintf("environment name %q is reserved and cannot be used", req.Name)))
 		return
 	}
 	// #1423: preview-pr-<n> is the identity of a PR preview.

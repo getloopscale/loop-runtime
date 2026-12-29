@@ -730,3 +730,30 @@ func TestEnvs_Create_RefusesPreviewEnvironmentName(t *testing.T) {
 		t.Fatalf("want code INVALID_NAME, got %q body=%s", code, w.Body.String())
 	}
 }
+
+// A reserved name is refused for being reserved, and the message names that cause alone: the
+// name itself is valid RFC 1123, so the format rule does not belong in the answer (#1867).
+func TestEnvs_Create_ReservedNameNamesOnlyItsCause(t *testing.T) {
+	pl := &fakeProjectLookup{exists: map[string]bool{"tn-test-123::web": true}}
+	h := NewEnvironmentHandler(&fakeEnvMgr{}).WithProjectLookup(pl)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/environments",
+		bytes.NewBufferString(`{"name":"production","project":"web"}`))
+	req = routestest.WithAuth(req, routestest.DefaultUserContext())
+	w := httptest.NewRecorder()
+
+	h.Create(w, req)
+
+	var body struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		Detail  string `json:"detail"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode %s: %v", w.Body.String(), err)
+	}
+	want := `environment name "production" is reserved and cannot be used`
+	if w.Code != http.StatusBadRequest || body.Code != "INVALID_NAME" || body.Message != want || body.Detail != want {
+		t.Errorf("a reserved name answered %d %s, want 400 INVALID_NAME with message and detail %q", w.Code, w.Body.String(), want)
+	}
+}

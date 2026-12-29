@@ -1,0 +1,1 @@
+A request for an environment with a reserved name, such as `production`, is now refused with `environment name "production" is reserved and cannot be used`. The message no longer adds that the name does not conform to RFC 1123, which a reserved name does. (#1867)
