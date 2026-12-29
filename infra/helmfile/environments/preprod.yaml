@@ -492,6 +492,7 @@ profile:
   clusterAutoscaler: true
   localRegistry: false
   secretFetchBroker: true
+  deliveryPlane: true           # builds and delivers apps: the build cluster, the cells, Gitea, Argo CD and the operators. false is an install with none of them (prod-host, #1912); the API runs with LOOP_RUNTIME_DELIVERY_PLANE=none
 
 # The secrets plane (secrets.helmfile, on the `secrets` cluster). One Raft voter: the node
 # group has one node. clientCidr is the VPC, where the core cluster's loop-runtime-api

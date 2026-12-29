@@ -32,6 +32,10 @@ cp "$STUB/k3s" "$out"`,
 	"ufw": `echo "ufw $*" >>"$STUB/calls"
 [[ "$*" == "status numbered" ]] && cat "$STUB/ufw-status"
 exit 0`,
+	// k3s kubectl apply keeps what it is given in $STUB/applied.
+	"k3s": `echo "k3s $*" >>"$STUB/calls"
+[[ "$*" == "kubectl apply -f -" ]] && { cat >"$STUB/applied"; echo "secret/applied"; }
+exit 0`,
 	"findmnt":           `cat "$STUB/mounts" 2>/dev/null || true`,
 	"umount":            `echo "umount $*" >>"$STUB/calls"`,
 	"ip":                `echo "ip $*" >>"$STUB/calls"`,
@@ -170,8 +174,14 @@ func TestProdHostInstallRefusesABinaryThatIsNotThePinnedRelease(t *testing.T) {
 	}
 }
 
-func TestProdHostFirewallOpensHTTPSToCloudflareAndTheProbeOnly(t *testing.T) {
-	h := newProdHost(t, nil)
+func TestProdHostFirewallOpensHTTPSToCloudflareOnly(t *testing.T) {
+	h := newProdHost(t, map[string]string{"ufw-status": `Status: active
+
+     To                         Action      From
+     --                         ------      ----
+[ 1] 443/tcp                    ALLOW IN    173.245.48.0/20            # loopscale-prod https from cloudflare
+[ 2] 443/tcp                    ALLOW IN    179.236.93.116             # loopscale-prod https from the probe
+`})
 	out, err := h.run("firewall")
 	if err != nil {
 		t.Fatalf("firewall: %v\n%s", err, out)
@@ -196,11 +206,16 @@ func TestProdHostFirewallOpensHTTPSToCloudflareAndTheProbeOnly(t *testing.T) {
 			}
 		}
 	}
-	if allows != ranges+1 {
-		t.Errorf("firewall ran %d ufw allow, want %d Cloudflare ranges and the probe", allows, ranges)
+	if allows != ranges {
+		t.Errorf("firewall ran %d ufw allow, want one per Cloudflare range, %d", allows, ranges)
 	}
-	if !strings.Contains(h.stub.calls(), "from 179.236.93.116 to any port 443") {
-		t.Errorf("firewall did not open 443 to the probe on the ops host:\n%s", h.stub.calls())
+	// The probe goes through Cloudflare: the rule an earlier version opened to it goes, and
+	// Cloudflare's stays.
+	if !strings.Contains(h.stub.calls(), "ufw --force delete 2") {
+		t.Errorf("firewall left the probe's rule open:\n%s", h.stub.calls())
+	}
+	if strings.Contains(h.stub.calls(), "ufw --force delete 1") {
+		t.Errorf("firewall deleted a Cloudflare rule:\n%s", h.stub.calls())
 	}
 }
 

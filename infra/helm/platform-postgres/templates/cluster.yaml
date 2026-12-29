@@ -1,7 +1,10 @@
 {{- /* SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary */ -}}
 {{- $serverName := .Values.backup.serverName | default .Release.Name }}
-{{- if and .Values.backup.bucket (not .Values.backup.roleArn) }}
-{{- fail "platform-postgres: backup.roleArn is required with backup.bucket: the instances reach the bucket as that role" }}
+{{- if and .Values.backup.bucket (not .Values.backup.roleArn) (not .Values.backup.credentialsSecret) }}
+{{- fail "platform-postgres: backup.roleArn is required with backup.bucket: the instances reach the bucket as that role (or, off AWS, with the session in backup.credentialsSecret)" }}
+{{- end }}
+{{- if and .Values.backup.roleArn .Values.backup.credentialsSecret }}
+{{- fail "platform-postgres: backup.credentialsSecret and backup.roleArn are both set: the instances reach the bucket one way" }}
 {{- end }}
 {{- if and .Values.recovery.serverName (not .Values.backup.bucket) }}
 {{- fail "platform-postgres: recovery.serverName needs backup.bucket, the bucket the backups are read from" }}
@@ -74,10 +77,12 @@ spec:
       parameters:
         barmanObjectName: {{ .Release.Name }}
         serverName: {{ $serverName | quote }}
+  {{- with .Values.backup.roleArn }}
   serviceAccountTemplate:
     metadata:
       annotations:
-        eks.amazonaws.com/role-arn: {{ .Values.backup.roleArn | quote }}
+        eks.amazonaws.com/role-arn: {{ . | quote }}
+  {{- end }}
   {{- end }}
   storage:
     size: {{ .Values.storage.size }}
@@ -383,7 +388,8 @@ spec:
 {{- if .Values.backup.bucket }}
 ---
 # Where the backups live. Credentials come from the role of the instances' service
-# account. Objects are encrypted by the bucket's own default.
+# account, or from the session in backup.credentialsSecret. Objects are encrypted by the
+# bucket's own default.
 apiVersion: barmancloud.cnpg.io/v1
 kind: ObjectStore
 metadata:
@@ -393,13 +399,24 @@ metadata:
     app.kubernetes.io/part-of: loop-runtime-data-plane
     app.kubernetes.io/managed-by: {{ .Release.Service }}
 spec:
+  {{- with .Values.backup.retention }}
   # Base backups older than this, and the WAL only they need, are deleted by the plugin.
   # It is also how far back a recovery can go.
-  retentionPolicy: {{ .Values.backup.retention | quote }}
+  retentionPolicy: {{ . | quote }}
+  {{- end }}
   configuration:
-    destinationPath: {{ printf "s3://%s/" .Values.backup.bucket | quote }}
+    destinationPath: {{ printf "s3://%s/%s" .Values.backup.bucket (ternary (printf "%s/" (.Values.backup.path | trimAll "/")) "" (ne (.Values.backup.path | trimAll "/") "")) | quote }}
+    {{- with .Values.backup.region }}
+    endpointURL: {{ printf "https://s3.%s.amazonaws.com" . | quote }}
+    {{- end }}
     s3Credentials:
+      {{- with .Values.backup.credentialsSecret }}
+      accessKeyId: { name: {{ . | quote }}, key: ACCESS_KEY_ID }
+      secretAccessKey: { name: {{ . | quote }}, key: ACCESS_SECRET_KEY }
+      sessionToken: { name: {{ . | quote }}, key: ACCESS_SESSION_TOKEN }
+      {{- else }}
       inheritFromIAMRole: true
+      {{- end }}
     wal:
       compression: gzip
     data:

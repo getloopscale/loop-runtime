@@ -23,6 +23,9 @@ var retiredCIReleases = map[string]string{
 func TestNoPlatformHelmfileDeclaresTheIdleCIReleases(t *testing.T) {
 	for _, env := range declaredPlatformEnvironments(t) {
 		for _, helmfile := range platformHelmfiles {
+			if !installsHelmfile(t, env, helmfile) {
+				continue
+			}
 			t.Run(env+"/"+helmfile, func(t *testing.T) {
 				t.Parallel()
 				out := helmfileRun(t, []string{"LOOP_RUNTIME_DB_PASSWORD=unused", "LOOP_RUNTIME_CELL_CONTEXT=k3d-loop-runtime-cell-0",

@@ -74,6 +74,11 @@ repositories:
 # Releases
 # ---------------------------------------------------------------------------
 {{- end }}
+{{- if not (.Values | get "profile.deliveryPlane" true) }}
+# No delivery plane (profile.deliveryPlane false, prod-host, #1912): there is no build
+# cluster and no cell, so this helmfile installs nothing.
+releases: []
+{{- else }}
 releases:
   # Wave 0: Argo Workflows (build engine)
   - name: argo-workflows
@@ -412,4 +417,5 @@ releases:
       - kube-system/karpenter
     values:
       - ../helm/karpenter/node-pools.yaml.gotmpl
+{{- end }}
 {{- end }}

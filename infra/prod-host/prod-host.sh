@@ -22,8 +22,16 @@
 #       default), its configuration, and /etc/loopscale-prod/secrets (mode 700) for the
 #       files the owner writes.
 #   prod-host.sh firewall
-#       HTTPS (443/tcp) from Cloudflare's ranges (cloudflare-ips.txt) and from the probe's
-#       address (PROBE_ADDRESS), each rule commented `loopscale-prod`. Nothing else opens.
+#       HTTPS (443/tcp) from Cloudflare's ranges (cloudflare-ips.txt) alone, each rule
+#       commented `loopscale-prod`. Nothing else opens: Traefik completes no handshake without
+#       Cloudflare's origin-pull certificate, so the probe checks the site through Cloudflare's
+#       hostnames, and the rule an earlier version opened to the probe is removed.
+#   prod-host.sh secrets
+#       Writes the Secrets the releases read by name (secrets.json) into k3s, from the files
+#       the owner wrote in /etc/loopscale-prod/secrets and the values render-secrets.py
+#       generates there once (generated.json). Refuses a directory that is not mode 700 or a
+#       file that is not mode 600, owned by root, and lists the files missing, by name. No
+#       value is printed, and nothing in the directory is replaced or removed.
 #   prod-host.sh uninstall
 #       Stops the unit, ends the processes in its cgroup, and removes only what install
 #       wrote: the binary, the unit, /etc/rancher/{k3s,node}, /run/k3s, everything under
@@ -68,7 +76,9 @@ SECRETS="$ROOT/etc/loopscale-prod/secrets"
 UNITS="$ROOT/etc/systemd/system"
 CGROUP="$ROOT/sys/fs/cgroup/system.slice/$UNIT/cgroup.procs"
 RULE_COMMENT=loopscale-prod
-PROBE_ADDRESS="${PROBE_ADDRESS:-179.236.93.116}"
+# The rule earlier versions opened to the probe on the ops host, which now goes through
+# Cloudflare.
+PROBE_RULE_COMMENT="$RULE_COMMENT https from the probe"
 
 fail() { echo "prod-host.sh: $*" >&2; exit 1; }
 [[ $EUID -eq 0 || -n $ROOT ]] || fail "run as root"
@@ -179,15 +189,25 @@ firewall() {
     count=$((count + 1))
   done <"$list"
   ((count > 0)) || fail "$list lists no range"
-  ufw allow proto tcp from "$PROBE_ADDRESS" to any port 443 comment "$RULE_COMMENT https from the probe" >/dev/null
-  echo "prod-host.sh: 443/tcp open to $count Cloudflare ranges and to $PROBE_ADDRESS"
+  remove_rules "$PROBE_RULE_COMMENT"
+  echo "prod-host.sh: 443/tcp open to $count Cloudflare ranges"
 }
 
-# remove_rules: deletes every ufw rule whose comment starts with RULE_COMMENT, from the last
-# number down so the numbers ahead stay valid.
+# apply_secrets: the Secrets of secrets.json, rendered from SECRETS and applied in one
+# request. render-secrets.py writes to the pipe alone, so no value reaches the terminal.
+apply_secrets() {
+  command -v python3 >/dev/null || fail "secrets needs python3"
+  command -v openssl >/dev/null || fail "secrets needs openssl"
+  [[ -d $SECRETS ]] || fail "$SECRETS does not exist: run install, then write the owner's files"
+  python3 -I "$HERE/render-secrets.py" "$HERE/secrets.json" "$SECRETS" | k3s kubectl apply -f - |
+    sed 's/^/prod-host.sh: /'
+}
+
+# remove_rules [comment]: deletes every ufw rule whose comment starts with the comment
+# (RULE_COMMENT by default), from the last number down so the numbers ahead stay valid.
 remove_rules() {
-  local numbers n
-  mapfile -t numbers < <(ufw status numbered | grep -F "# $RULE_COMMENT" | sed -E 's/^\[ *([0-9]+)\].*/\1/' | sort -rn)
+  local comment="${1:-$RULE_COMMENT}" numbers n
+  mapfile -t numbers < <(ufw status numbered | grep -F "# $comment" | sed -E 's/^\[ *([0-9]+)\].*/\1/' | sort -rn)
   for n in "${numbers[@]}"; do
     [[ -n $n ]] && ufw --force delete "$n" >/dev/null
   done
@@ -227,6 +247,7 @@ case "${1:-}" in
   check-cidrs) check_cidrs ;;
   install) install_host ;;
   firewall) firewall ;;
+  secrets) apply_secrets ;;
   uninstall) uninstall ;;
-  *) fail "usage: prod-host.sh check-cidrs|install|firewall|uninstall" ;;
+  *) fail "usage: prod-host.sh check-cidrs|install|firewall|secrets|uninstall" ;;
 esac

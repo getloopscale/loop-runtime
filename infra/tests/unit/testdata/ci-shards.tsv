@@ -945,7 +945,7 @@
 2	TestProdHostCIDRsStayOutOfEveryStagingRange	1.00
 2	TestProdHostInstallRunsK3sWithItsOwnStateAndLeavesDockerAlone	1.00
 2	TestProdHostInstallRefusesABinaryThatIsNotThePinnedRelease	1.00
-2	TestProdHostFirewallOpensHTTPSToCloudflareAndTheProbeOnly	1.00
+2	TestProdHostFirewallOpensHTTPSToCloudflareOnly	1.00
 2	TestProdHostUninstallRemovesOnlyWhatItInstalled	1.00
 2	TestStagingTeardownRemovesOnlyTheEmulatorsLabelledObjects	1.00
 2	TestNoStagingScriptReachesProductionOrPrunesDocker	1.00
@@ -958,3 +958,8 @@
 1	TestBackupRefreshWritesTheSessionToTheSecretOnly	0.20
 1	TestAFailedControllerInstallStopsTheKindCellByName	1.05
 1	TestControllerInstallsThatAllPassLetTheKindCellGoOn	0.02
+1	TestProdHostSecretsWritesEverySecretTheReleasesReadAndPrintsNoValue	1.00
+1	TestProdHostSecretsKeepsWhatItGeneratedAndTouchesNoOwnerFile	1.00
+1	TestProdHostSecretsRefusesAFileOthersCanRead	1.00
+1	TestProdHostSecretsRefusesADirectoryOthersCanList	1.00
+1	TestProdHostSecretsNamesTheOwnerFilesThatAreMissing	1.00

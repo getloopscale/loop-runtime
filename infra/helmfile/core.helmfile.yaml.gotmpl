@@ -143,6 +143,11 @@ repositories:
        here, instead of each environment overlay restating the address and each
        drill or heal patching it into the running objects. */}}
 {{- $giteaNamespace := "loop-runtime-system" }}
+{{- /* Whether the install builds and delivers apps (profile.deliveryPlane). Without a delivery
+       plane (prod-host, #1912) there is no Gitea, no Argo CD and no operator, and
+       loop-runtime-api runs with LOOP_RUNTIME_DELIVERY_PLANE=none. An environment that does
+       not say has one. */}}
+{{- $deliveryPlane := .Values | get "profile.deliveryPlane" true }}
 {{- $giteaURL := printf "http://gitea-http.%s.svc.cluster.local:3000" $giteaNamespace }}
 {{- /* The OTLP gRPC address of the otel-collector release, where the control plane sends its traces. */ -}}
 {{- $otelCollector := "otel-collector-opentelemetry-collector.monitoring.svc.cluster.local:4317" }}
@@ -338,6 +343,10 @@ releases:
 {{- if .Values.profile.awsLoadBalancerController }}
       - ../helm/traefik/values-alb.yaml.gotmpl
 {{- end }}
+{{- if .Values | get "traefik.hostNetwork" false }}
+      # One node, no load balancer: Traefik binds the host's 443 and accepts Cloudflare alone.
+      - ../helm/traefik/values-host-network.yaml.gotmpl
+{{- end }}
 {{- if .Values | get "tenantPostgres.publicEntry" false }}
       # The entry point customers reach their databases on (tenantPostgres.clusters[].pooler.publicHost).
       - ../helm/traefik/values-postgres-entry.yaml
@@ -398,7 +407,7 @@ releases:
     # parity, CTO Golden Rule #0). In-cluster bitnami redis remains for
     # standalone/local k3d (no DO managed access). Drill bootstrap exports
     # GITEA_REDIS_HOST/PORT/PASSWORD from Pulumi outputs.
-    installed: {{ not .Values.profile.managedRedis }}
+    installed: {{ and $deliveryPlane (not .Values.profile.managedRedis) }}
     values:
       - ../helm/redis/values.yaml
 
@@ -435,7 +444,7 @@ releases:
   - name: gitea-storage
     namespace: loop-runtime-system
     chart: ../helm/gitea-storage
-    installed: {{ not (empty (.Values | get "giteaVolume" dict)) }}
+    installed: {{ and $deliveryPlane (not (empty (.Values | get "giteaVolume" dict))) }}
 {{- if .Values | get "giteaVolume.driverFromChart" false }}
     needs:
       - kube-system/aws-ebs-csi-driver
@@ -449,6 +458,7 @@ releases:
       profile: dashboard-only
     namespace: {{ $giteaNamespace }}
     chart: gitea-charts/gitea
+    installed: {{ $deliveryPlane }}
     version: 10.6.0{{ dig "chartDigests" "gitea" "10.6.0" "" $.Values }}
     needs:
 {{- if .Values.profile.highAvailability }}
@@ -575,6 +585,9 @@ releases:
         value: "loop-runtime-dev-password"
 {{- end }}
 
+{{- /* An environment with no Velero bucket has no Velero (prod-host, whose platform-postgres
+       backs up to its own bucket). */}}
+{{- if hasKey .Values "velero" }}
   # velero-backup-dr-plan v1.0 / T1.2 — Velero server (Wave -1, infra
   # backup component). Bucket/region/s3Url come from environment values
   # (T0.2). MinIO bucket pre-created in standalone (EC-4 in minio values).
@@ -634,6 +647,7 @@ releases:
       - name: velero.configuration.backupStorageLocation[0].config.s3Url
         value: {{ .Values.velero.s3Url | quote }}
 {{- end }}
+{{- end }}
 
   # Wave 0: Platform services
   - name: argocd
@@ -641,6 +655,7 @@ releases:
       profile: dashboard-only
     namespace: argocd
     chart: argo/argo-cd
+    installed: {{ $deliveryPlane }}
     version: 7.3.11{{ dig "chartDigests" "argo-cd" "7.3.11" "" $.Values }}
     needs:
       - cert-manager/cert-manager
@@ -860,7 +875,7 @@ releases:
 {{- if .Values.inClusterPostgres }}
     needs:
       - loop-runtime-system/postgresql
-{{- else if .Values.profile.awsSecretsManager }}
+{{- else if or .Values.profile.awsSecretsManager (.Values | get "databaseBootstrap.enabled" false) }}
     # Its database exists and its credentials Secret is written.
     needs:
       - loop-runtime-system/database-bootstrap
@@ -920,12 +935,14 @@ releases:
     # closure of [[feedback_task_setup_chain_gap_helm_timeout]].
     wait: false
     needs:
+{{- if $deliveryPlane }}
       - argocd/argocd
       - loop-runtime-system/gitea
+{{- end }}
 {{- if .Values.profile.inClusterObjectStore }}
       - loop-runtime-system/minio
 {{- end }}
-{{- if .Values.profile.awsSecretsManager }}
+{{- if or .Values.profile.awsSecretsManager (.Values | get "databaseBootstrap.enabled" false) }}
       # The schema at the latest migration and the loop_runtime_api role it connects as.
       - loop-runtime-system/database-bootstrap
 {{- end }}
@@ -1023,7 +1040,7 @@ releases:
     chart: ../../charts/loop-runtime-tenant-operator
     # STANDALONE: tilt owns operators (infra/tilt/*-operator-deployment.yaml).
     # Same dual-ownership reason as loop-runtime-api. See finding-2026-05-22-pg-password-divergence.
-    installed: {{ ne (.Values | get "clusterRole" "dev") "standalone" }}
+    installed: {{ and $deliveryPlane (ne (.Values | get "clusterRole" "dev") "standalone") }}
     # CANONICAL FIX 2026-06-15 dev-public Cleanroom chain-gap (same family
     # as loop-runtime-api at line 482): operator requires ClusterCredentials which
     # are provisioned by LATER task bootstrap:standalone. wait: false lets
@@ -1062,7 +1079,7 @@ releases:
     namespace: loop-runtime-system
     chart: ../../charts/loop-runtime-app-operator
     # STANDALONE: tilt owns operators. See finding-2026-05-22-pg-password-divergence.
-    installed: {{ ne (.Values | get "clusterRole" "dev") "standalone" }}
+    installed: {{ and $deliveryPlane (ne (.Values | get "clusterRole" "dev") "standalone") }}
     # CANONICAL FIX 2026-06-15 dev-public chain-gap (see loop-runtime-api at line 482).
     wait: false
     needs:
@@ -1082,7 +1099,7 @@ releases:
     namespace: loop-runtime-system
     chart: ../../charts/loop-runtime-preview-operator
     # STANDALONE: tilt owns operators. See finding-2026-05-22-pg-password-divergence.
-    installed: {{ ne (.Values | get "clusterRole" "dev") "standalone" }}
+    installed: {{ and $deliveryPlane (ne (.Values | get "clusterRole" "dev") "standalone") }}
     # CANONICAL FIX 2026-06-15 dev-public chain-gap (see loop-runtime-api at line 482).
     wait: false
     needs:
@@ -1102,7 +1119,7 @@ releases:
     namespace: loop-runtime-system
     chart: ../../charts/loop-runtime-platform-operator
     # STANDALONE: tilt owns operators. See finding-2026-05-22-pg-password-divergence.
-    installed: {{ ne (.Values | get "clusterRole" "dev") "standalone" }}
+    installed: {{ and $deliveryPlane (ne (.Values | get "clusterRole" "dev") "standalone") }}
     # CANONICAL FIX 2026-06-15 dev-public chain-gap (see loop-runtime-api at line 482).
     wait: false
     needs:
@@ -1392,16 +1409,30 @@ releases:
         parameters: {{ .Values | get "platformPostgres.parameters" dict | toJson }}
         {{- $backup := .Values | get "platformPostgres.backup" dict }}
         {{- $backupPurpose := $backup | get "bucketPurpose" "" }}
-        # The bucket and the role are infra-live's (storage/s3, identity/core-platform-postgres),
-        # named from the environment's prefix and account as every bucket and role is.
         backup:
+{{- if hasKey $backup "bucket" }}
+          # Off AWS (prod-host): the bucket by name, reached with the session that
+          # infra/prod-host/backup-credentials.sh keeps in credentialsSecret.
+          bucket: {{ $backup.bucket | quote }}
+          credentialsSecret: {{ $backup | get "credentialsSecret" "" | quote }}
+          region: {{ $backup | get "region" "" | quote }}
+          path: {{ $backup | get "path" "" | quote }}
+{{- else }}
+          # The bucket and the role are infra-live's (storage/s3, identity/core-platform-postgres),
+          # named from the environment's prefix and account as every bucket and role is.
           bucket: {{ ternary (printf "%s-%s-%s" (.Values | get "aws.namePrefix" "") $backupPurpose (.Values | get "aws.accountId" "")) "" (ne $backupPurpose "") | quote }}
           roleArn: {{ ternary (printf "arn:aws:iam::%s:role/%s-core-platform-postgres" (.Values | get "aws.accountId" "") (.Values | get "aws.namePrefix" "")) "" (ne $backupPurpose "") | quote }}
+{{- end }}
           serverName: {{ $backup | get "serverName" "" | quote }}
           retention: {{ $backup | get "retention" "30d" | quote }}
           schedule: {{ $backup | get "schedule" "0 0 3 * * *" | quote }}
         recovery: {{ .Values | get "platformPostgres.recovery" (dict "serverName" "" "targetTime" "") | toJson }}
         databases: {{ .Values | get "platformPostgres.databases" list | toJson }}
+{{- with .Values | get "platformPostgres.directClients" list }}
+        # Clients outside loop-runtime-data-plane that connect to the cluster directly.
+        network:
+          directClients: {{ . | toJson }}
+{{- end }}
 
   # A data-plane service with a cluster of its own (servicePostgres.clusters), the layout of
   # production (docs/decisions/2026-12-01-data-plane-postgres-clusters.md): its load, its
@@ -1757,17 +1788,30 @@ releases:
           namespaces: [loop-runtime-system, loop-runtime-data-plane, loop-runtime-tenant-databases]
 {{- end }}
 
+{{- end }}
+{{- if or .Values.profile.awsSecretsManager (.Values | get "databaseBootstrap.enabled" false) }}
+
   # The managed database brought to what loop-runtime-api boots against: identity and Gitea
-  # databases, the non-owner roles, the schema at the latest migration.
+  # databases, the non-owner roles, the schema at the latest migration. Where the control
+  # plane's database is platform-postgres (databaseBootstrap.enabled, prod-host), the operator
+  # creates the databases and their owners, and the credentials Secret is written before
+  # the sync (infra/prod-host/prod-host.sh secrets).
   - name: database-bootstrap
     namespace: loop-runtime-system
     chart: ../helm/database-bootstrap
     needs:
+{{- if .Values.profile.awsSecretsManager }}
       - external-secrets/aws-secrets-manager
+{{- else }}
+      - loop-runtime-data-plane/platform-postgres
+{{- end }}
     values:
       - rolesSql: {{ readFile "../scripts/production/provision-db-roles.sql" | toJson }}
         images:
           migrate: "{{ .Values.platformImages.registry }}loopruntime-api:{{ index .Values.platformImages.tags "loopruntime-api" }}"
+{{- with .Values | get "databaseBootstrap.databases" nil }}
+        databases: {{ . | toJson }}
+{{- end }}
 {{- end }}
 {{- if .Values.profile.awsLoadBalancerController }}
 
@@ -1836,7 +1880,7 @@ releases:
     # same gate dogfood and chaos use). Matches the standalone reasoning.
     # PROD keeps smoke-test installed (no bootstrap chain race: prod Secrets
     # exist at sync time via External Secrets Operator + manual seeded SOPS).
-    installed: {{ and .Values.profile.smokeTest (ne (.Values | get "clusterRole" "dev") "standalone") }}
+    installed: {{ and $deliveryPlane .Values.profile.smokeTest (ne (.Values | get "clusterRole" "dev") "standalone") }}
     needs:
       - loop-runtime-system/loop-runtime-api
 {{- if .Values.profile.loopRuntimeCloud }}

@@ -155,8 +155,8 @@ func localReleaseEnvironments(t *testing.T) map[string][]string {
 	t.Helper()
 	return map[string][]string{
 		"core.helmfile.yaml.gotmpl":    helmfileEnvironments(t),
-		"build.helmfile.yaml.gotmpl":   helmfileEnvironments(t),
-		"cell.helmfile.yaml.gotmpl":    helmfileEnvironments(t),
+		"build.helmfile.yaml.gotmpl":   deliveryEnvironments(t),
+		"cell.helmfile.yaml.gotmpl":    deliveryEnvironments(t),
 		"secrets.helmfile.yaml.gotmpl": {"preprod", "prod", "staging", "vault-local"},
 	}
 }

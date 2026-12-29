@@ -53,3 +53,10 @@ environments:
       - environments/preprod.yaml
       # The digest of every chart in its mirror, written by chart-mirror.sh digests (#664).
       - environments/preprod.charts.digests.yaml
+  prod-host:
+    # The first production (#1910): one k3s node on the second staging host, apart from
+    # staging's Docker engine (infra/prod-host/prod-host.sh). It runs the console, the
+    # identity services, the API without a delivery plane (#1912) and the data-plane
+    # services the factory uses, on CloudNativePG. No build cluster and no cell.
+    values:
+      - environments/prod-host.yaml

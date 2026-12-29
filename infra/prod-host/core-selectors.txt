@@ -1,0 +1,20 @@
+# The core.helmfile releases prod-host syncs, one name per line (helmfile -l name=<name>).
+# The control plane, its identity, the console, platform-postgres and LoopTrace: no
+# delivery plane (#1912), no monitoring stack. Every release these need is listed too
+# (TestProdHostSelectsEveryReleaseItNeeds).
+traefik-crds
+cert-manager
+traefik
+loop-runtime-crds
+admission-policies-mgmt
+cloudnative-pg
+plugin-barman-cloud
+platform-postgres
+database-bootstrap
+ory-kratos
+ory-hydra
+loop-runtime-api
+loop-console
+loop-console-dashboard
+looptrace
+public-routes

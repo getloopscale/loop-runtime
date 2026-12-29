@@ -108,6 +108,9 @@ func TestEveryEnvironmentEvaluatesEveryDeclaredAlert(t *testing.T) {
 					t.Errorf("%s (%s) is declared and the store does not load it", name, source)
 				}
 			}
+			if !hasDeliveryPlane(t, env) {
+				return
+			}
 			policies := helmfileValues(t, "cell.helmfile.yaml.gotmpl", env, "admission-policies", environmentOutputs(env)...)
 			if dig(policies, "alerts", "sigstoreEnabled") == true {
 				t.Error("the environment turns the self-hosted Sigstore alerts on and its store does not load them")

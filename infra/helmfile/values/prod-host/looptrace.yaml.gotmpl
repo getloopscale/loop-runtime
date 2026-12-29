@@ -1,0 +1,51 @@
+# prod-host overlay for looptrace, the LoopTrace the factory sends its traces to, behind
+# /v1/lens on the app host with loop-console's forward-auth (public-routes). Its Secret
+# `looptrace` and the role Secrets platform-postgres reads are written before the sync by
+# infra/prod-host/prod-host.sh secrets (infra/prod-host/secrets.json): there is no secret
+# store, so no ExternalSecret.
+image:
+  repository: {{ required "platformImages.registry is not set" .Values.platformImages.registry }}looptrace
+  tag: {{ required "platformImages.tags.looptrace is not set" (index .Values.platformImages.tags "looptrace") | quote }}
+
+port: 4318
+healthPath: /v1/healthz
+runAsUser: 1000
+
+# One replica on one node: no metrics-server scales it.
+autoscaling:
+  enabled: false
+replicaCount: 1
+
+existingSecret: looptrace
+env:
+  LOOPTRACE_PORT: "4318"
+  NODE_ENV: production
+  LOOPTRACE_REQUIRE_CREDENTIAL: "true"
+  DISABLE_ERROR_REPORTING: "1"
+  LOOPTRACE_JUDGE_BASE_URL: "https://api.openai.com/v1"
+  LOOPTRACE_JUDGE_MODEL: "gpt-6-luna"
+  LOOPTRACE_RETENTION_DAYS: "30"
+  # The factory's evaluators score each span as it arrives.
+  LOOPTRACE_AUTO_EVAL: "1"
+  # Its decisions evaluators ask OpenAI's Decisions API, with the factory's own key.
+  LOOPTRACE_DECISIONS_BASE_URL: "https://api.openai.com/v1"
+  # The factory's workspace alone may spend the factory's key (loop-trace#114).
+  LOOPTRACE_JUDGE_KEY_LOOPFACTORY_WORKSPACES: "loopfactory"
+  # Webhook evaluators call the factory and nothing else.
+  LOOPTRACE_WEBHOOK_ALLOWED_HOSTS: "factory.getloopscale.com"
+secretEnv:
+  - { name: LOOPTRACE_PLATFORM_ADMIN_BOOTSTRAP, key: admin-bootstrap-token }
+  - { name: LOOPTRACE_JUDGE_API_KEY, key: openai-api-key }
+  - { name: LOOPTRACE_JUDGE_KEY_LOOPFACTORY, key: openai-api-key }
+
+postgres:
+  image: mirror.gcr.io/library/postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+  database: looptrace
+  user: looptrace
+  uriEnv: LOOPTRACE_PG_URI
+  roles:
+    - { name: looptrace_worker, uriEnv: LOOPTRACE_WORKER_PG_URI, passwordKey: worker-role-password }
+  external:
+    host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local
+    port: 5432
+    caSecret: platform-postgres-ca

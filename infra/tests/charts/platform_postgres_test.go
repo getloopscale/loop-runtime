@@ -386,3 +386,62 @@ func TestPlatformPostgres_MakesARoleAMemberOfTheRolesItDeclares(t *testing.T) {
 		t.Errorf("loopmem_app inRoles = %v, want none", got)
 	}
 }
+
+const platformPostgresSessionBackupValues = platformPostgresBase + `
+backup:
+  bucket: loop-runtime-test-postgres-backups
+  path: platform-postgres
+  region: us-east-1
+  retention: ""
+  credentialsSecret: platform-postgres-backup-credentials
+`
+
+// Off AWS the instances have no role to assume (prod-host): they reach the bucket with the
+// short-lived session another process keeps writing into a Secret, under the one prefix that
+// session may write, and leave deletes to the bucket's own lifecycle.
+func TestPlatformPostgres_ReachesTheBucketWithASessionFromASecret(t *testing.T) {
+	out := renderPlatformPostgres(t, platformPostgresSessionBackupValues)
+
+	store := renderedObject(t, out, "ObjectStore", "platform-postgres")
+	if store == nil {
+		t.Fatal("the chart renders no ObjectStore")
+	}
+	if got := dig(store, "spec", "configuration", "destinationPath"); got != "s3://loop-runtime-test-postgres-backups/platform-postgres/" {
+		t.Errorf("destinationPath = %v, want the platform-postgres/ prefix", got)
+	}
+	if got := dig(store, "spec", "configuration", "endpointURL"); got != "https://s3.us-east-1.amazonaws.com" {
+		t.Errorf("endpointURL = %v, want the regional S3 endpoint", got)
+	}
+	if got, ok := dig(store, "spec").(map[string]any)["retentionPolicy"]; ok {
+		t.Errorf("retentionPolicy = %v, want none: the session may delete nothing", got)
+	}
+	credentials, _ := dig(store, "spec", "configuration", "s3Credentials").(map[string]any)
+	for field, key := range map[string]string{
+		"accessKeyId":     "ACCESS_KEY_ID",
+		"secretAccessKey": "ACCESS_SECRET_KEY",
+		"sessionToken":    "ACCESS_SESSION_TOKEN",
+	} {
+		if dig(credentials, field, "name") != "platform-postgres-backup-credentials" || dig(credentials, field, "key") != key {
+			t.Errorf("s3Credentials.%s = %v, want key %s of platform-postgres-backup-credentials", field, credentials[field], key)
+		}
+	}
+	if _, ok := credentials["inheritFromIAMRole"]; ok {
+		t.Error("s3Credentials inherits an IAM role, and the instances have none")
+	}
+	cluster := renderedObject(t, out, "Cluster", "platform-postgres")
+	if dig(cluster, "spec", "serviceAccountTemplate") != nil {
+		t.Error("the instances' service account names a role, with no role to assume")
+	}
+}
+
+func TestPlatformPostgres_ARoleAndASessionSecretTogetherAreRefused(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "values.yaml")
+	values := platformPostgresBackupValues + "  credentialsSecret: platform-postgres-backup-credentials\n"
+	if err := os.WriteFile(f, []byte(values), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := renderChartE(t, uniqueChart(t, "platform-postgres"), "platform-postgres", nil, f)
+	if err == nil || !strings.Contains(err.Error(), "backup.credentialsSecret") {
+		t.Errorf("render with a role and a session Secret: err = %v, want one naming backup.credentialsSecret", err)
+	}
+}

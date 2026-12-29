@@ -151,6 +151,9 @@ func TestNoConsumerQueriesAPrometheusAgent(t *testing.T) {
 				"GITEA_PASSWORD=render-test", "GITEA_REDIS_HOST=gitea-redis.render-test.example", "GITEA_REDIS_PORT=6379",
 				"GITEA_REDIS_PASSWORD=render-test", "HYDRA_DSN=postgres://render-test/hydra", "KRATOS_DSN=postgres://render-test/kratos")
 			for _, helmfile := range []string{"core.helmfile.yaml.gotmpl", "build.helmfile.yaml.gotmpl", "cell.helmfile.yaml.gotmpl"} {
+				if !installsHelmfile(t, env, helmfile) {
+					continue
+				}
 				releases := installedReleaseValues(t, helmfile, env, outputs)
 
 				// No release names the Service of an agent of its own cluster.

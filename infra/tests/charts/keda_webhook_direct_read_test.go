@@ -28,7 +28,7 @@ func TestKEDAWebhookReadsTheAPIServerOnACacheMiss(t *testing.T) {
 	const want = "--cache-miss-to-direct-client=true"
 	const helmfile = "cell.helmfile.yaml.gotmpl"
 	judged := map[string]bool{}
-	for _, env := range helmfileEnvironments(t) {
+	for _, env := range deliveryEnvironments(t) {
 		extraEnv := uniqueEnvOutputs(env)
 		installed := slices.ContainsFunc(listReleases(t, helmfile, env, extraEnv), func(r listedRelease) bool {
 			return r.Name == "keda" && r.Installed

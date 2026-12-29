@@ -244,8 +244,8 @@ func (s *releaseScan) walkFiles(t *testing.T, dir string) {
 func TestEveryReleaseNeedsTheServicesItCalls(t *testing.T) {
 	environments := map[string][]string{
 		"core.helmfile.yaml.gotmpl":    helmfileEnvironments(t),
-		"build.helmfile.yaml.gotmpl":   helmfileEnvironments(t),
-		"cell.helmfile.yaml.gotmpl":    helmfileEnvironments(t),
+		"build.helmfile.yaml.gotmpl":   deliveryEnvironments(t),
+		"cell.helmfile.yaml.gotmpl":    deliveryEnvironments(t),
 		"secrets.helmfile.yaml.gotmpl": {"preprod", "prod", "staging", "vault-local"},
 	}
 	for helmfile, envs := range environments {
