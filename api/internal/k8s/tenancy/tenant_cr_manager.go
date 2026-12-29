@@ -250,18 +250,18 @@ func (m *TenantCRManager) addEnvironmentEntry(ctx context.Context, tenantID, pro
 	})
 }
 
-// AuthorizeDeliveryHosts adds hosts to the delivery record of the environment's entry, the
-// hosts the tenant controller projects into the cell's registration and that the cell admits
-// routes and certificates for. Hosts already there stay. It reports whether the entry has a
-// delivery record: an environment of a GitOps cell has none, and nothing is written. The
-// entry must exist.
-func (m *TenantCRManager) AuthorizeDeliveryHosts(ctx context.Context, tenantID, project, envName string, hosts []string) (bool, error) {
+// AuthorizeDeliveryRoutes adds hosts and Secrets to the delivery record of the environment's
+// entry, which the tenant controller projects into the cell's registration: the cell admits
+// routes and certificates only for those hosts, naming only those Secrets. What is already
+// there stays. It reports whether the entry has a delivery record: an environment of a GitOps
+// cell has none, and nothing is written. The entry must exist.
+func (m *TenantCRManager) AuthorizeDeliveryRoutes(ctx context.Context, tenantID, project, envName string, hosts, secrets []string) (bool, error) {
 	delivered := false
 	err := retry.RetryOnConflict(tenantWriteBackoff, func() error {
 		delivered = false
 		var t apiv1.Tenant
 		if err := m.Client.Get(ctx, tenantKey(tenantID), &t); err != nil {
-			return fmt.Errorf("k8s: get tenant CR %q for AuthorizeDeliveryHosts: %w", tenantID, err)
+			return fmt.Errorf("k8s: get tenant CR %q for AuthorizeDeliveryRoutes: %w", tenantID, err)
 		}
 		for i := range t.Spec.Environments {
 			e := &t.Spec.Environments[i]
@@ -272,20 +272,22 @@ func (m *TenantCRManager) AuthorizeDeliveryHosts(ctx context.Context, tenantID, 
 				return nil
 			}
 			delivered = true
-			merged := mergeHosts(e.Delivery.Hosts, hosts)
-			if len(merged) == len(e.Delivery.Hosts) {
+			mergedHosts := mergeSorted(e.Delivery.Hosts, hosts)
+			mergedSecrets := mergeSorted(e.Delivery.References.Secrets, secrets)
+			if len(mergedHosts) == len(e.Delivery.Hosts) && len(mergedSecrets) == len(e.Delivery.References.Secrets) {
 				return nil
 			}
-			e.Delivery.Hosts = merged
+			e.Delivery.Hosts = mergedHosts
+			e.Delivery.References.Secrets = mergedSecrets
 			return m.Client.Update(ctx, &t)
 		}
-		return fmt.Errorf("k8s: AuthorizeDeliveryHosts(%q, %q, %q): %w", tenantID, project, envName, ports.ErrEnvironmentNotFound)
+		return fmt.Errorf("k8s: AuthorizeDeliveryRoutes(%q, %q, %q): %w", tenantID, project, envName, ports.ErrEnvironmentNotFound)
 	})
 	return delivered, err
 }
 
-// mergeHosts is have with every host of add it lacks, sorted.
-func mergeHosts(have, add []string) []string {
+// mergeSorted is have with every name of add it lacks, sorted.
+func mergeSorted(have, add []string) []string {
 	set := make(map[string]struct{}, len(have)+len(add))
 	for _, h := range have {
 		set[h] = struct{}{}
