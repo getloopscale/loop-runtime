@@ -103,6 +103,7 @@ WHERE release_id = $4 AND app_name = $5;
 SELECT DISTINCT ON (raa.app_name)
        raa.app_name,
        raa.image_digest,
+       b.project_ref,
        raa.image_signature,
        raa.signed_at,
        raa.sbom_s3_key,
@@ -115,6 +116,10 @@ WHERE raa.tenant_id = $1
   AND b.project_id = $2
   AND b.commit_sha = $3
   AND b.source_digest = sqlc.arg(source_digest)::text
+  -- Only builds of the project row of that name now: their images are in that project
+  -- id's repositories. A project deleted and made again under the same name has another
+  -- id, and the deletion emptied the old one's repositories (#1251).
+  AND b.project_ref = (SELECT p.id FROM projects p WHERE p.tenant_id = $1 AND p.name = $2)
   AND raa.image_signature IS NOT NULL
   AND raa.signed_at IS NOT NULL
 ORDER BY raa.app_name, raa.created_at DESC;
