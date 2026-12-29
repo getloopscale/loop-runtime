@@ -251,22 +251,44 @@ jobs:
             fetch-depth: 1
             cache-scope: infra
             cache-save: true
-          # infra/tests/unit, split by measured time: it reached go test's 10 minute timeout
-          # in the infra shard (#1899). Each shard runs the tests infra/tests/unit/testdata/ci-shards.tsv
-          # gives it (unit.TestEveryUnitTestRunsInExactlyOneCIShard). They restore the infra
-          # shard's Go cache and save none, so the repository's cache gets no new entry.
+          # infra/tests/unit and infra/tests/charts, each split by measured time: unit reached
+          # go test's 10 minute timeout in the infra shard (#1899), and charts took 376 s of it.
+          # Each shard runs the tests <test-package>/testdata/ci-shards.tsv gives it
+          # (infra/tests/internal/cishards). They restore the infra shard's Go cache and save
+          # none, so the repository's cache gets no new entry.
           - shard: infra-unit-0
-            unit-shard: 0
+            test-package: unit
+            package-shard: 0
             fetch-depth: 1
             cache-scope: infra
             cache-save: false
           - shard: infra-unit-1
-            unit-shard: 1
+            test-package: unit
+            package-shard: 1
             fetch-depth: 1
             cache-scope: infra
             cache-save: false
           - shard: infra-unit-2
-            unit-shard: 2
+            test-package: unit
+            package-shard: 2
+            fetch-depth: 1
+            cache-scope: infra
+            cache-save: false
+          - shard: infra-charts-0
+            test-package: charts
+            package-shard: 0
+            fetch-depth: 1
+            cache-scope: infra
+            cache-save: false
+          - shard: infra-charts-1
+            test-package: charts
+            package-shard: 1
+            fetch-depth: 1
+            cache-scope: infra
+            cache-save: false
+          - shard: infra-charts-2
+            test-package: charts
+            package-shard: 2
             fetch-depth: 1
             cache-scope: infra
             cache-save: false
@@ -349,11 +371,8 @@ jobs:
         working-directory: loop-runtime
         run: |
           set -euo pipefail
-          for tag in live helm_render kind envtest awsemulator matrixissues; do
-            echo "::group::go vet -tags ${tag}"
-            go vet -tags "${tag}" ./pkg/... ./api/... ./operators/... ./cmd/loop-runtime-ops/... ./infra/scripts/... ./infra/tests/...
-            echo "::endgroup::"
-          done
+          bash .github/scripts/vet_tags.sh live,helm_render,kind,envtest,awsemulator,matrixissues \
+            ./pkg/... ./api/... ./operators/... ./cmd/loop-runtime-ops/... ./infra/scripts/... ./infra/tests/...
 
       # On a pull request into develop, only the packages the change can break; every package
       # everywhere else (.github/scripts/affected_packages.py).
@@ -618,14 +637,14 @@ jobs:
       # Every package of infra/tests with tests runs in a go test line of a workflow, or is in
       # infraPackagesOutsideCI with the reason it stays out (infra_packages_in_ci_test.go).
       # 27 packages ran nowhere and drifted behind what they test (#1516). The unit package
-      # runs in the infra-unit shards below.
-      - name: Test the charts, the load clients and the journeys' offline tests
+      # and the charts package run in the infra-unit and infra-charts shards below.
+      - name: Test the load clients, the journeys' offline tests and the other infra packages
         if: matrix.shard == 'infra'
         working-directory: loop-runtime/infra/tests
         run: |
           set -euo pipefail
           export LOOP_RUNTIME_CHART_CACHE="${HOME}/.cache/third-party-charts"
-          go test -count=1 ./charts/ ./testimages/ ./config/ ./e2e/ ./scripts/ ./secrets/ ./livetest/alertsignals/ ./livetest/chaos/ ./livetest/cleanroom/ ./livetest/counterproof/ ./livetest/dogfood/ ./livetest/platformcapacity/ ./performance/load/ ./performance/capacity/
+          go test -count=1 ./internal/... ./testimages/ ./config/ ./e2e/ ./scripts/ ./secrets/ ./livetest/alertsignals/ ./livetest/chaos/ ./livetest/cleanroom/ ./livetest/counterproof/ ./livetest/dogfood/ ./livetest/platformcapacity/ ./performance/load/ ./performance/capacity/
 
       # The render tests of the charts, behind the helm_render build tag (taskfiles/helm.yml,
       # helm:test). No workflow ran them, and a chart change that broke one merged green
@@ -637,28 +656,35 @@ jobs:
         run: go test -tags helm_render -count=1 -p 1 ./helm/...
 
       # -v prints each top-level test's time, which -update-ci-shards reads to split the list
-      # again; the slowest are listed after the run.
-      # awk, not head, takes the first 15: head stops reading, sort dies of SIGPIPE, and
-      # pipefail fails a green shard (run 52503817298, infra-unit-0).
-      - name: Test this shard of the infra unit tests
-        if: startsWith(matrix.shard, 'infra-unit-')
+      # again (.github/scripts/package_shard.sh). One step per package, so each go test line
+      # names its package (infra_packages_in_ci_test.go).
+      - name: Test this shard of infra/tests/unit
+        if: matrix.test-package == 'unit'
         working-directory: loop-runtime/infra/tests
         env:
-          UNIT_SHARD: ${{ matrix.unit-shard }}
+          PACKAGE_SHARD: ${{ matrix.package-shard }}
         run: |
           set -euo pipefail
           export LOOP_RUNTIME_CHART_CACHE="${HOME}/.cache/third-party-charts"
-          tests="$(awk -F '\t' -v shard="${UNIT_SHARD}" '!/^#/ && $1 == shard { printf "%s%s", sep, $2; sep = "|" }' unit/testdata/ci-shards.tsv)"
-          if [ -z "${tests}" ]; then
-            echo "::error::unit/testdata/ci-shards.tsv gives shard ${UNIT_SHARD} no test"
-            exit 1
-          fi
-          log="${RUNNER_TEMP}/unit-shard.log"
+          tests="$(bash ../../.github/scripts/package_shard.sh tests unit/testdata/ci-shards.tsv "${PACKAGE_SHARD}")"
+          log="${RUNNER_TEMP}/package-shard.log"
           rc=0
-          go test -count=1 -v -run "^(${tests})\$" ./unit/ >"${log}" 2>&1 || rc=$?
-          grep -vE '^(=== (RUN|PAUSE|CONT)|    --- PASS: )' "${log}"
-          echo "The slowest tests of shard ${UNIT_SHARD}:"
-          sed -nE 's/^--- (PASS|FAIL): (Test[^/ ]+) \(([0-9.]+)s\)$/\3 \2/p' "${log}" | sort -rn | awk 'NR <= 15'
+          go test -count=1 -v -run "${tests}" ./unit/ >"${log}" 2>&1 || rc=$?
+          bash ../../.github/scripts/package_shard.sh report "${log}" "unit shard ${PACKAGE_SHARD}"
+          exit "${rc}"
+      - name: Test this shard of infra/tests/charts
+        if: matrix.test-package == 'charts'
+        working-directory: loop-runtime/infra/tests
+        env:
+          PACKAGE_SHARD: ${{ matrix.package-shard }}
+        run: |
+          set -euo pipefail
+          export LOOP_RUNTIME_CHART_CACHE="${HOME}/.cache/third-party-charts"
+          tests="$(bash ../../.github/scripts/package_shard.sh tests charts/testdata/ci-shards.tsv "${PACKAGE_SHARD}")"
+          log="${RUNNER_TEMP}/package-shard.log"
+          rc=0
+          go test -count=1 -v -run "${tests}" ./charts/ >"${log}" 2>&1 || rc=$?
+          bash ../../.github/scripts/package_shard.sh report "${log}" "charts shard ${PACKAGE_SHARD}"
           exit "${rc}"
 
       - name: Save the third-party charts
