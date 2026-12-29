@@ -72,7 +72,8 @@ SELECT raa.app_name,
        raa.sbom_component_count,
        raa.sbom_status,
        raa.sbom_failure,
-       raa.created_at
+       raa.created_at,
+       raa.updated_at
 FROM release_app_attestations raa
 INNER JOIN releases r ON r.id = raa.release_id
 WHERE r.build_id = $1

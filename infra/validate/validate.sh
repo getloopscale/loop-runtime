@@ -229,7 +229,10 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     second is not reused (its source is new), imports that cache, and answers every step of
 #     the build stage after FROM from it (WORKDIR, COPY . . and the install, each named at its
 #     position) in BuildKit's last attempt, read from BuildKit's progress through the API's admin
-#     log route (#1251). Deletes the project. About two builds.
+#     log route (#1251). The first build's SBOM is pending as soon as its release is written,
+#     so the build did not wait for it, and after the second build it is ready and downloads
+#     as a CycloneDX document with as many components as the API reports (#1904). Deletes the
+#     project. About two builds.
 #   tenant-registry-isolation: asks core for a token of the API's service account, assumes the
 #     API's AWS role with it and from there the tenant-registry role for two tenants of its
 #     own, A and B. Each creates its repository with the API's request and A pushes an image

@@ -208,9 +208,10 @@ func (s *AppAttestationStoreSqlc) GetBuildAppAttestations(
 		if r.SbomComponentCount != nil {
 			info.SBOMComponentCount = int(*r.SbomComponentCount)
 		}
-		// SBOMGeneratedAt mirrors created_at when SBOM key is present.
-		if r.SbomS3Key != nil && r.CreatedAt.Valid {
-			info.SBOMGeneratedAt = r.CreatedAt.Time.UTC().Format(time.RFC3339Nano)
+		// An SBOM is written with its row, or later by the SBOM reconciler: the row's last
+		// write is when it was recorded.
+		if r.SbomS3Key != nil && r.UpdatedAt.Valid {
+			info.SBOMGeneratedAt = r.UpdatedAt.Time.UTC().Format(time.RFC3339Nano)
 		}
 		out = append(out, info)
 	}

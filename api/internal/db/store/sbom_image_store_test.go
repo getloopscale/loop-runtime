@@ -188,6 +188,15 @@ func TestSBOMImageStoreMovesOnlyThePendingRowsOfTheImage(t *testing.T) {
 	if n, err := s.MarkFailed(ctx, other, "image no longer in the registry"); err != nil || n != 1 {
 		t.Fatalf("MarkFailed = %d, %v; want 1 row", n, err)
 	}
+	// The SBOM is reported as made when the reconciler recorded it, not when the row was
+	// written at 09:00.
+	infos, err := NewAppAttestationStoreSqlc(&db.PgxTxAdapter{Tx: tx}).GetBuildAppAttestations(ctx, "tn-sbom-move", "sbom-move-b0")
+	if err != nil || len(infos) != 1 {
+		t.Fatalf("the attestations of build sbom-move-b0 = %+v, %v", infos, err)
+	}
+	if generated, err := time.Parse(time.RFC3339Nano, infos[0].SBOMGeneratedAt); err != nil || !generated.After(time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)) {
+		t.Errorf("the SBOM recorded by MarkReady is reported generated at %q, the time its row was written", infos[0].SBOMGeneratedAt)
+	}
 	got := sbomStatuses(t, ctx, tx, ids)
 	want := []string{"ready/0/sbom/a.cdx.json", "ready/1/sbom/a.cdx.json", "failed/0", "pending/0", "pending/0", "pending/0", "failed/0"}
 	for i := range want {

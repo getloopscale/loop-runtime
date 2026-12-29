@@ -74,7 +74,8 @@ SELECT raa.app_name,
        raa.sbom_component_count,
        raa.sbom_status,
        raa.sbom_failure,
-       raa.created_at
+       raa.created_at,
+       raa.updated_at
 FROM release_app_attestations raa
 INNER JOIN releases r ON r.id = raa.release_id
 WHERE r.build_id = $1
@@ -102,6 +103,7 @@ type GetBuildAppAttestationsForTenantRow struct {
 	SbomStatus         string             `json:"sbom_status"`
 	SbomFailure        *string            `json:"sbom_failure"`
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
 }
 
 // Returns all per-app attestations for the MOST RECENT release of the
@@ -130,6 +132,7 @@ func (q *Queries) GetBuildAppAttestationsForTenant(ctx context.Context, db DBTX,
 			&i.SbomStatus,
 			&i.SbomFailure,
 			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

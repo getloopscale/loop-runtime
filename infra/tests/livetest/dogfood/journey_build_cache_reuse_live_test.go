@@ -17,6 +17,11 @@
 //     tag, and answers every step of the build stage after FROM from it: WORKDIR, COPY . .
 //     and the dependency install.
 //
+// The first build also proves that a build completes before its image has an SBOM
+// (getloopscale/loop-runtime#1904): as soon as its release is written, its app's SBOM is
+// pending; then, in spec 3, after the second build has run, the SBOM the reconciler made is
+// ready and downloads as a CycloneDX document with as many components as the API reports.
+//
 // The steps are read from BuildKit's progress in the build's log, through the API's admin
 // route: the public route keeps only the pipeline's milestones. At the end the journey
 // deletes its project.
@@ -28,7 +33,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -45,6 +52,10 @@ import (
 // source would be reused instead of built.
 const cacheReuseProjectPrefix = "cache-reuse-"
 
+// sbomReadyTimeout bounds the wait for an SBOM once spec 2 has run: a reconciler pass every
+// 15 s and a scan of about a minute, with room for a retry of the scan.
+const sbomReadyTimeout = 5 * time.Minute
+
 var _ = Describe("Build cache reuse", Label("live", "dogfood", "build-cache-reuse"), Ordered, func() {
 	var (
 		ctx         context.Context
@@ -58,10 +69,50 @@ var _ = Describe("Build cache reuse", Label("live", "dogfood", "build-cache-reus
 		registry    RegistryReader
 		repo        string
 		firstSource string
+		firstBuild  string
 	)
 
-	// build uploads bundle, submits a build of it and waits for it to succeed.
-	build := func(step string, bundle []byte) (string, string) {
+	// sbomAtRelease reads the SBOM of the probe app of build id from the moment its release is
+	// written, every second, and returns the first answer. The build's workflow is done once
+	// the build leaves RUNNING, and its release app rows are written with the release, while
+	// the build is RELEASING: the first read comes within a second or two of that write, and
+	// no scan ends that fast (a reconciler pass every 15 s, then a pod that pulls the scanner
+	// and reads the image).
+	sbomAtRelease := func(step, id string) AppSBOM {
+		GinkgoHelper()
+		var first AppSBOM
+		Expect(WaitFor(ctx, step+": build "+id+" has its release", buildTimeout, time.Second, func(ctx context.Context) (bool, string) {
+			got, err := engine.GetBuild(ctx, id)
+			if err != nil {
+				return false, err.Error()
+			}
+			if BuildOutcome(got.Status) == "failed" {
+				Fail(fmt.Sprintf("%s: build %s ended %s: %s", step, id, got.Status, got.Error))
+			}
+			status := strings.ToUpper(got.Status)
+			if status != "RELEASING" && status != "SUCCEEDED" {
+				return false, "build status " + got.Status
+			}
+			sboms, err := engine.BuildSBOMs(ctx, id)
+			var refusal *EngineRefusal
+			if errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && status == "RELEASING" {
+				return false, "the release of build " + id + " is not written yet"
+			}
+			if err != nil {
+				Fail(fmt.Sprintf("%s: read the SBOM of build %s (status %s): %v", step, id, got.Status, err))
+			}
+			var ok bool
+			if first, ok = SBOMOfApp(sboms, ProbeApp); !ok {
+				Fail(fmt.Sprintf("%s: build %s lists no SBOM for %s: %+v", step, id, ProbeApp, sboms))
+			}
+			return true, ""
+		})).To(Succeed())
+		return first
+	}
+
+	// build uploads bundle, submits a build of it and waits for it to succeed. With atRelease
+	// it calls it once the build's release is written.
+	build := func(step string, bundle []byte, atRelease func(id string)) (string, string) {
 		GinkgoHelper()
 		manifest, err := ProbeAppManifest(target.Name)
 		Expect(err).ToNot(HaveOccurred())
@@ -75,6 +126,9 @@ var _ = Describe("Build cache reuse", Label("live", "dogfood", "build-cache-reus
 		})
 		Expect(err).ToNot(HaveOccurred(), "%s: submit the build", step)
 		By(fmt.Sprintf("%s: build %s of source %s submitted", step, id, sourceID))
+		if atRelease != nil {
+			atRelease(id)
+		}
 		Expect(WaitFor(ctx, step+": build "+id+" succeeds", buildTimeout, pollInterval, func(ctx context.Context) (bool, string) {
 			got, err := engine.GetBuild(ctx, id)
 			if err != nil {
@@ -132,7 +186,13 @@ var _ = Describe("Build cache reuse", Label("live", "dogfood", "build-cache-reus
 		bundle, err := ProbeAppBundleWithIgnoredNote(target.Name, "first build")
 		Expect(err).ToNot(HaveOccurred())
 		var id string
-		id, firstSource = build("spec 1", bundle)
+		id, firstSource = build("spec 1", bundle, func(id string) {
+			sbom := sbomAtRelease("spec 1", id)
+			Expect(sbom.Status).To(Equal("pending"),
+				"spec 1: the SBOM of build %s was %s as soon as its release was written; the build waited for it", id, sbom.Status)
+			Expect(sbom.DownloadPath).To(BeEmpty(), "spec 1: a pending SBOM has a download path")
+		})
+		firstBuild = id
 
 		built, err := engine.GetBuild(ctx, id)
 		Expect(err).ToNot(HaveOccurred())
@@ -148,7 +208,7 @@ var _ = Describe("Build cache reuse", Label("live", "dogfood", "build-cache-reus
 		Expect(repo).ToNot(BeEmpty(), "spec 2 needs the build of spec 1")
 		bundle, err := ProbeAppBundleWithIgnoredNote(target.Name, "second build")
 		Expect(err).ToNot(HaveOccurred())
-		id, source := build("spec 2", bundle)
+		id, source := build("spec 2", bundle, nil)
 		Expect(source).ToNot(Equal(firstSource), "spec 2: the second source has the first one's id, so the API would reuse its image")
 
 		lines, err := AdminBuildLog(ctx, env.HTTPClient, apiBase, operator, target.TenantID, id)
@@ -179,5 +239,34 @@ var _ = Describe("Build cache reuse", Label("live", "dogfood", "build-cache-reus
 			Expect(step.Cached).To(BeTrue(), "spec 2: build %s ran %q, which its context did not change", id, step.Name)
 		}
 		Expect(cached).To(Equal(buildStage), "spec 2: build %s ran build stage steps its context did not change", id)
+	})
+
+	It("spec 3: the SBOM of the first build becomes ready and downloads as a CycloneDX document", func() {
+		Expect(firstBuild).ToNot(BeEmpty(), "spec 3 needs the build of spec 1")
+		var ready AppSBOM
+		Expect(WaitFor(ctx, "spec 3: the SBOM of build "+firstBuild+" is ready", sbomReadyTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			sboms, err := engine.BuildSBOMs(ctx, firstBuild)
+			if err != nil {
+				return false, err.Error()
+			}
+			got, ok := SBOMOfApp(sboms, ProbeApp)
+			if !ok {
+				return false, fmt.Sprintf("no SBOM for %s: %+v", ProbeApp, sboms)
+			}
+			if got.Status == "failed" {
+				Fail(fmt.Sprintf("spec 3: the SBOM of build %s failed: %s", firstBuild, got.Failure))
+			}
+			ready = got
+			return got.Status == "ready", "sbom_status " + got.Status
+		})).To(Succeed())
+		Expect(ready.Format).To(Equal("cyclonedx-json"))
+		Expect(ready.ComponentCount).To(BeNumerically(">", 0), "spec 3: the SBOM of build %s lists no component", firstBuild)
+		Expect(ready.DownloadPath).ToNot(BeEmpty(), "spec 3: a ready SBOM has no download path")
+
+		bom, err := engine.DownloadSBOM(ctx, ready.DownloadPath)
+		Expect(err).ToNot(HaveOccurred(), "spec 3: download %s", ready.DownloadPath)
+		Expect(bom.BOMFormat).To(Equal("CycloneDX"))
+		Expect(bom.Components).To(HaveLen(ready.ComponentCount),
+			"spec 3: the downloaded SBOM of build %s has %d components, the API reports %d", firstBuild, len(bom.Components), ready.ComponentCount)
 	})
 })
