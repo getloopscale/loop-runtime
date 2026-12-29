@@ -51,12 +51,17 @@ jobs:
     runs-on: ubuntu-latest
     # A long run gets the hosted runner's 360 minutes; the go test timeout below bounds it.
     timeout-minutes: ${{ (inputs.sequences || inputs.seed) && 360 || 30 }}
-    # Two cells, each with its own share of the tests. `sequences` runs the release sequence
-    # property, ok-fail-fail-ok and their mutants; `cell` skips exactly those, so every test runs
-    # in one shard (releaseprop.TestKindShardsSplitTheTestsOnce).
+    # Five cells, each with its own share of the tests. `sequences` runs the release sequence
+    # property, ok-fail-fail-ok and their mutants; the `cell-<part>` shards skip exactly those,
+    # and each runs every `parts`-th of the other tests and that share of the mutants of
+    # TestMutationsAreCaught (infra/tests/kind/operator-apply/part-pattern.sh and
+    # MUTATIONTEST_SHARD), so every test runs in one shard
+    # (releaseprop.TestKindShardsSplitTheTestsOnce). One `cell` shard took 15.8 min p50, 630 s of
+    # them in go test, and held the merge queue's wall clock (10 of 10 merge groups,
+    # 2026-12-28 and 29).
     #
-    # `cell`: about twice the longest time its tests took (587 s in run 51763596638).
-    # `sequences`: its tests took 68 s in that run, but 14m is the floor, not a margin to trim.
+    # `cell-<part>`: about twice a quarter of the 630 s, with room for one hung mutant (4m).
+    # `sequences`: its tests took 68 s in run 51763596638, but 14m is the floor, not a margin to trim.
     # TestReleaseSequenceMutationsAreCaught runs its three mutants one after another, each
     # under a MutantTimeout of 4m, so a hung mutant fails alone, as hung, only if the package
     # timeout is above 3 x 4m = 12m. Below that, one hung mutant times the whole package out.
@@ -64,9 +69,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - shard: cell
+          - shard: cell-0
+            part: 0
+            parts: 4
             skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
-            timeout: 19m
+            timeout: 10m
+          - shard: cell-1
+            part: 1
+            parts: 4
+            skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
+            timeout: 10m
+          - shard: cell-2
+            part: 2
+            parts: 4
+            skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
+            timeout: 10m
+          - shard: cell-3
+            part: 3
+            parts: 4
+            skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
+            timeout: 10m
           - shard: sequences
             run: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
             timeout: 14m
@@ -140,6 +162,8 @@ jobs:
           KIND_AUDIT_LOG: /tmp/loop-runtime-kind-audit/audit.log
           RUN: ${{ matrix.run }}
           SKIP: ${{ matrix.skip }}
+          PART: ${{ matrix.part }}
+          PARTS: ${{ matrix.parts }}
           TIMEOUT: ${{ matrix.timeout }}
           # The long run's knobs, for the sequences shard only (releaseprop.SequencesEnv,
           # FirstSeedEnv and SeedEnv). Empty: the test runs its own seeds.
@@ -159,6 +183,13 @@ jobs:
             echo "long run: ${RELEASEPROP_SEQUENCES} sequences from seed ${RELEASEPROP_FIRST_SEED}, go test -timeout ${TIMEOUT}; replay one with the dispatch input seed"
           elif [ -n "${RELEASEPROP_SEED}" ]; then
             echo "replaying seed ${RELEASEPROP_SEED}"
+          fi
+          if [ -n "${PARTS}" ]; then
+            # The names from the sources: `go test -list` would run TestMain, which sets up the cell.
+            RUN="$(sed -nE 's/^func (Test[A-Za-z0-9_]*)\(t \*testing\.T\).*/\1/p' internal/kindtest/*_test.go \
+              | bash ../infra/tests/kind/operator-apply/part-pattern.sh "${PART}" "${PARTS}" "${SKIP}")"
+            export MUTATIONTEST_SHARD="${PART}/${PARTS}"
+            echo "part ${PART} of ${PARTS}: ${RUN}, mutants ${MUTATIONTEST_SHARD}"
           fi
           go test -tags kind -count=1 -timeout "${TIMEOUT}" -v ${RUN:+-run "${RUN}"} ${SKIP:+-skip "${SKIP}"} ./internal/kindtest/...
 
