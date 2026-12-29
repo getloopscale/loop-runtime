@@ -51,6 +51,7 @@ quick runs-late runs-late WorkflowRun pass 10 auto -
 quick runs-late runs-late-outputs WorkflowRun pass 10 auto -
 quick runs-live-dark runs-live-dark WorkflowRun pass 10 auto -
 quick runs-live-outside runs-live-outside-alone WorkflowRun pass 10 auto -
+quick runs-live-outside runs-live-creates-outside WorkflowRun pass 10 auto -
 quick runs-live-late runs-live-late WorkflowRun pass 15 auto -
 quick runs-outputs deadline-without-fresh-check RunDeadline invariant:CreditIsObserved 10 auto -
 quick runs-outputs deadline-without-gap-resets RunDeadline invariant:CreditIsObserved 10 auto -
@@ -79,7 +80,6 @@ deep - runs-live-pods-dark WorkflowRun pass 600 auto -
 deep - runs-live-pods-outside WorkflowRun pass 600 auto -
 deep - runs-live-pods-late WorkflowRun pass 600 auto -
 deep - runs-live-creates-dark WorkflowRun pass 600 auto -
-deep - runs-live-creates-outside WorkflowRun pass 600 auto -
 deep - runs-live-dark-outside WorkflowRun pass 600 auto -
 deep - runs-live-dark-late WorkflowRun pass 600 auto -
 deep - runs-live-outside-late WorkflowRun pass 600 auto -

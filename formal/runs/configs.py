@@ -114,6 +114,9 @@ cfg("runs-live-retry", "Liveness, every guard on: one pod with no outputs and a 
     ["p1"], attempts=2, outputs=False, outside=False, props=liveness)
 LIVE_PAIRS = []
 names = [n for n in LIVE_FEATURES if n != "retry"]
+# The pairs CI checks, in the runs-live-outside job next to runs-live-outside-alone: creates and
+# outside took 125s of TLC on 3 CPUs of the test runner host (66,244 distinct states).
+QUICK_PAIRS = {"runs-live-creates-outside"}
 for i, a in enumerate(names):
     for b in names[i + 1:]:
         if (a, b) in LIVE_PAIRS_ELSEWHERE:
@@ -123,7 +126,8 @@ for i, a in enumerate(names):
         kw.update(LIVE_FEATURES[b])
         pods = kw.pop("pods")
         name = f"runs-live-{a}-{b}"
-        cfg(name, f"Liveness, every guard on, with {a} and {b} and every other feature off (deep profile only).",
+        where = "quick profile" if name in QUICK_PAIRS else "deep profile only"
+        cfg(name, f"Liveness, every guard on, with {a} and {b} and every other feature off ({where}).",
             pods, props=liveness, **kw)
         LIVE_PAIRS.append(name)
 # Outputs with two pods do not fit with a third feature: the pair alone took 6 hours (5.2 million
@@ -345,6 +349,7 @@ CHECKS += [
     ("quick", "runs-late-outputs", "WorkflowRun", "pass", 10),
     ("quick", "runs-live-dark", "WorkflowRun", "pass", 10),
     ("quick", "runs-live-outside-alone", "WorkflowRun", "pass", 10),
+    ("quick", "runs-live-creates-outside", "WorkflowRun", "pass", 10),
     ("quick", "runs-live-late", "WorkflowRun", "pass", 15),
     ("quick", "deadline-without-fresh-check", "RunDeadline", "invariant:CreditIsObserved", 10),
     ("quick", "deadline-without-gap-resets", "RunDeadline", "invariant:CreditIsObserved", 10),
@@ -364,7 +369,8 @@ CHECKS += [
     ("deep", "runs-live", "WorkflowRun", "pass", 600),
     ("deep", "runs-simulate", "WorkflowRun", "simulate:100000", 150),
     ("deep", "runs-simulate-live", "WorkflowRun", "simulate:5000", 150),
-] + [("deep", name, "WorkflowRun", "pass", 600) for name in ["runs-live-retry"] + LIVE_PAIRS + LIVE_TRIPLES]
+] + [("deep", name, "WorkflowRun", "pass", 600) for name in ["runs-live-retry"] + LIVE_PAIRS + LIVE_TRIPLES
+       if name not in QUICK_PAIRS]
 for scope, config, module, expected, minutes in CHECKS:
     if expected == "pass" and config in constrained:
         sys.exit(f"{config} expects a pass under a state constraint, which would hide behaviors")
@@ -384,7 +390,7 @@ def group_of(scope, config, module):
         return "runs-core"
     if config in ("runs-late", "runs-late-outputs"):
         return "runs-late"
-    if config == "runs-live-outside-alone":
+    if config in ("runs-live-outside-alone", "runs-live-creates-outside"):
         return "runs-live-outside"
     if config.startswith("runs-live-"):
         return config
