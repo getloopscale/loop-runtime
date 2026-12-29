@@ -32,8 +32,9 @@
 //	        build, and the outbox gets no new revision, operation or command
 //	step 8  a second deploy, with a new marker, makes a second release ACTIVE, so the
 //	        environment has a release to roll back to
-//	step 9  a rollback is refused with 409 ROLLBACK_NOT_SUPPORTED: the outbox carries no
-//	        rollback before slice 1, and the refusal says so instead of a 500 (#1658)
+//	step 9  a rollback is refused with 409 ROLLBACK_NOT_SUPPORTED before any release moves:
+//	        the outbox carries no rollback before slice 1, and the second release stays
+//	        ACTIVE (#1658)
 //
 // The outbox, the operations and the events are read as the platform's background role, in
 // read-only transactions (OpenDeliveryReader): no API route serves them to a tenant.
@@ -466,5 +467,11 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 		must("step 9: POST the rollback", err)
 		Expect(status).To(Equal(http.StatusConflict), "step 9: the rollback answered %d %v", status, body)
 		Expect(body["code"]).To(Equal("ROLLBACK_NOT_SUPPORTED"), "step 9: the refusal %v", body)
+		// Refused before any release moved: the second release is still the active one.
+		after, err := engine.Status(ctx, cellOperatorDeployProject, ProbeEnvironment)
+		must("step 9: read the environment after the refusal", err)
+		Expect(after.ActiveRelease).ToNot(BeNil(), "step 9: no active release after the refusal")
+		Expect(after.ActiveRelease.ID).To(Equal(secondReleaseID), "step 9: the active release after the refusal")
+		Expect(strings.EqualFold(after.ActiveRelease.Status, "ACTIVE")).To(BeTrue(), "step 9: release %s is %s after the refusal", secondReleaseID, after.ActiveRelease.Status)
 	})
 })

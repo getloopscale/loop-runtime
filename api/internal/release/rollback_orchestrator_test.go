@@ -314,6 +314,7 @@ func TestRollback_WithDeliveryActivator(t *testing.T) {
 type fakeDeliveryActivator struct {
 	rollbackCalled bool
 	rollbackErr    error
+	refuseRollback error  // what the delivery answers for a rollback it cannot carry
 	onRollback     func() // runs during delivery, to simulate a concurrent change
 	lastReq        deploycontracts.RollbackDeliveryRequest
 }
@@ -328,6 +329,9 @@ func (f *fakeDeliveryActivator) Rollback(_ context.Context, req deploycontracts.
 		f.onRollback()
 	}
 	return f.rollbackErr
+}
+func (f *fakeDeliveryActivator) RefuseRollback(context.Context, string, string, string) error {
+	return f.refuseRollback
 }
 func (f *fakeDeliveryActivator) AwaitRollback(context.Context, deploycontracts.RollbackDeliveryRequest) error {
 	return nil

@@ -265,6 +265,11 @@ func (r *DeliveryRouter) rollbackPath(ctx context.Context, req deploycontracts.R
 	return nil
 }
 
+// RefuseRollback refuses a rollback of an environment registered for delivery.
+func (r *DeliveryRouter) RefuseRollback(ctx context.Context, tenantID, projectID, environment string) error {
+	return r.rollbackPath(ctx, deploycontracts.RollbackDeliveryRequest{TenantID: tenantID, ProjectID: projectID, Environment: environment})
+}
+
 // Rollback re-delivers a previous release through GitOps.
 func (r *DeliveryRouter) Rollback(ctx context.Context, req deploycontracts.RollbackDeliveryRequest) error {
 	if err := r.rollbackPath(ctx, req); err != nil {
