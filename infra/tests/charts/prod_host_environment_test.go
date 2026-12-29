@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"os"
@@ -504,14 +505,33 @@ func TestProdHostPostgresClientsMountTheServerAuthority(t *testing.T) {
 	}
 }
 
+// The version of the Kratos and Hydra charts whose render showed that the values below reach
+// every pod that connects to the database.
+const prodHostAuthChartVersion = "0.61.0"
+
 // Kratos and Hydra are remote charts, so their values are judged, not their render. Both
-// charts (0.61.0) put deployment.extraVolumes and deployment.extraVolumeMounts in every pod
-// that reaches the database: the server, its migration init container and Job, and
-// Kratos's courier unless statefulSet.extraVolumes replaces them.
+// charts (prodHostAuthChartVersion) put deployment.extraVolumes and
+// deployment.extraVolumeMounts in every pod that reaches the database: the server, its
+// migration init container and Job, and Kratos's courier unless statefulSet.extraVolumes
+// replaces them. A new version is refused until its render is checked again.
 func TestProdHostAuthServersMountTheServerAuthority(t *testing.T) {
 	outputs := environmentOutputs(prodHost)
+	var listed []struct{ Name, Chart, Version string }
+	if err := json.Unmarshal([]byte(helmfileRun(t, outputs, "-f", "infra/helmfile/core.helmfile.yaml.gotmpl", "-e", prodHost,
+		"--selector", "name=ory-kratos", "--selector", "name=ory-hydra", "list", "--output=json")), &listed); err != nil {
+		t.Fatalf("decode helmfile list: %v", err)
+	}
+	versions := map[string]string{}
+	for _, release := range listed {
+		versions[release.Name] = release.Version
+	}
 	for _, release := range []string{"ory-kratos", "ory-hydra"} {
 		t.Run(release, func(t *testing.T) {
+			if got := versions[release]; got != prodHostAuthChartVersion {
+				t.Errorf("%s is chart version %q, and only %s was rendered to show that deployment.extraVolumes and extraVolumeMounts reach every pod that connects to platform-postgres. "+
+					"Render the new version with the ory Helm repository (helmfile -e %s --selector name=%s template), check that every Deployment, StatefulSet and Job that connects to the database, and each of their containers, mounts %s at %s, then set prodHostAuthChartVersion to it",
+					release, got, prodHostAuthChartVersion, prodHost, release, prodHostPostgresCAConfigMap, filepath.Dir(prodHostPostgresCAPath))
+			}
 			values := helmfileValues(t, "core.helmfile.yaml.gotmpl", prodHost, release, outputs...)
 			key := strings.TrimPrefix(release, "ory-")
 			deployment := dig(values, key, "deployment")
