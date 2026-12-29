@@ -32,7 +32,6 @@ package dogfood
 import (
 	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -45,12 +44,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
-
-// cacheReuseProjectPrefix starts the name of the journey's own project; it is deleted at the
-// end. Each run adds a random suffix, so a project and signed images an interrupted run left
-// behind are never this run's: the bundles name the project, and an image of a leftover
-// source would be reused instead of built.
-const cacheReuseProjectPrefix = "cache-reuse-"
 
 // sbomReadyTimeout bounds the wait for an SBOM once spec 2 has run: a reconciler pass every
 // 15 s and a scan of about a minute, with room for a retry of the scan.
@@ -177,7 +170,7 @@ var _ = Describe("Build cache reuse", Label("live", "dogfood", "build-cache-reus
 		run := make([]byte, 4)
 		_, err := rand.Read(run)
 		Expect(err).ToNot(HaveOccurred())
-		project := cacheReuseProjectPrefix + hex.EncodeToString(run)
+		project := CacheReuseProjectName(run)
 		target, err = engine.EnsureProject(ctx, project)
 		Expect(err).ToNot(HaveOccurred(), "spec 1: create the project %s", project)
 		Expect(target.Reused).To(BeFalse(), "spec 1: the plan refused the project %s; the journey builds only in its own", project)
