@@ -37,6 +37,7 @@ quick apply-design-mutant-updateproof invariant:NoStaleMutation
 quick apply-design-mutant-resolvecas invariant:NoResurrection
 quick apply-design-mutant-drainpending invariant:NoFalseDeletion
 quick apply-design-mutant-no5xxproof invariant:NoResurrection
+quick apply-design-mutant-admissionshape invariant:NoResurrection
 quick apply-design-mutant-verifyabsence invariant:NoFalseDeletion
 quick apply-design-mutant-exclusivenamespace invariant:NoForeignMutation
 quick apply-design-mutant-exclusiveissuer invariant:NoForeignMutation
@@ -108,4 +109,7 @@ quick apply-design-progress-deletion-without-evidence property:DeletionCompletes
 quick apply-design-progress-handoff pass
 quick apply-design-progress-handoff-without-rename-back property:HeldReleased
 quick apply-design-progress-handoff-without-recovery property:HeldReleased
+quick apply-design-progress-admission-refusal pass
+quick apply-design-progress-admission-refusal-without-answer property:AdmissionRefusalEnds
+quick apply-design-progress-admission-refusal-without-tombstone property:AdmissionRefusalEnds
 quick apply-design-pending-without-evidence pass

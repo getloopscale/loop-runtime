@@ -96,6 +96,9 @@ var (
 	faults sync.Map // namespace -> faultKind
 	// holdExpired names the last object whose hold ran out before its test released it.
 	holdExpired atomic.Value
+	// breaks are the objects whose next write the holding webhook fails at the transport,
+	// after the barrier saw it, by name (breakWrite).
+	breaks sync.Map // name -> struct{}
 )
 
 func TestMain(m *testing.M) {
@@ -457,6 +460,14 @@ func holdCreate(t *testing.T, name string) (reached <-chan struct{}, release fun
 	return both, release
 }
 
+// breakWrite makes the holding webhook fail the next write of name at the transport, so the
+// admission chain refuses it after the barrier has recorded it.
+func breakWrite(t *testing.T, name string) {
+	t.Helper()
+	breaks.Store(name, struct{}{})
+	t.Cleanup(func() { breaks.Delete(name) })
+}
+
 // cleanupDecisions holds, by object name, a channel closed once the cleanup admission has
 // answered the first CREATE of that name (holdCreate).
 var cleanupDecisions sync.Map
@@ -490,6 +501,13 @@ func serveHold(w http.ResponseWriter, r *http.Request) {
 		Metadata metav1.ObjectMeta `json:"metadata"`
 	}
 	_ = json.Unmarshal(review.Request.Object.Raw, &obj)
+	if _, ok := breaks.LoadAndDelete(obj.Metadata.Name); ok {
+		// The request ends with no answer: the API server fails the call to this webhook
+		// (failure policy Fail) as it does a webhook that times out or dies. ErrAbortHandler
+		// resets the stream over HTTP/2, which the API server speaks to webhooks, and closes
+		// the connection over HTTP/1, with nothing logged.
+		panic(http.ErrAbortHandler)
+	}
 	if v, ok := holds.Load(obj.Metadata.Name); ok {
 		// Only the first CREATE of the name is held: a retry goes through at once.
 		h, first := v.(*hold), false

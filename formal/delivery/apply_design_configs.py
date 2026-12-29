@@ -16,7 +16,8 @@ GAnalysisBarrier GRecoverInitial GResultBound GCreatePaused GProtectClosure
 GProtectedCheck GDecisionVersion GScaleObserved GPreserveBoth GRequery GRestoreWorker GRestore
 GScaleAdmit GAttemptRV GDeleteAdmit GDeleteCollection GLastFinalizer GScaleBounds GNoWriterExemption
 GRenameBack GRecoverHeld
-GRouteAfterTable GMinAfterRoute GDropAfterRoute GNoHttpScaledObject GWakeFirst GFenceFresh GStatusFenced""".split()
+GRouteAfterTable GMinAfterRoute GDropAfterRoute GNoHttpScaledObject GWakeFirst GFenceFresh GStatusFenced
+GAdmissionAnswer GAdmissionShape GTombstone""".split()
 SAFETY = """TypeOK NoForeignMutation NoResurrection NoStaleMutation NoFalseDeletion RetirementIsMonotonic
 NoLiveChildDeleted SingleScaleChain InterceptorRoutesItsHosts ScaleCapacity ScaleTransitionSafe StablePathAvailable NoTrafficCut
 WeightsFollowCertification CompensationRestoresContent ActiveContentKept""".split()
@@ -126,6 +127,7 @@ MUTANTS = [
  ('GResolveCAS', 'barrier', 'inv', 'NoResurrection', 'conclusion written without a conditional update'),
  ('GDrainPending', 'barrier', 'inv', 'NoFalseDeletion', 'Deleted with a pending admission'),
  ('GNo5xxProof', 'barrier', 'inv', 'NoResurrection', 'a 5xx taken as proof'),
+ ('GAdmissionShape', 'barrier', 'inv', 'NoResurrection', 'a 5xx known by its code, the 504 of a handler still running among them, taken as an admission refusal'),
  ('GVerifyAbsence', 'barrier', 'inv', 'NoFalseDeletion', 'finalization after a partial listing'),
  ('GExclusiveNamespace', 'barrier', 'inv', 'NoForeignMutation', 'namespace shared with another owner'),
  ('GExclusiveIssuer', 'issuance', 'inv', 'NoForeignMutation', 'one Secret for two Certificates'),
@@ -228,6 +230,15 @@ def emit_all():
     cfg('progress-handoff-without-recovery', 'progress-handoff', spec='FairSpec', off=('GRecoverHeld',),
         props=['HeldReleased'], expect='property:HeldReleased',
         comment='Negative control: an entry the old leader left held is never handed back.')
+    cfg('progress-admission-refusal', 'progress-deletion', spec='FairSpec', evidence=False,
+        props=['AdmissionRefusalEnds'],
+        comment='No audit log: an attempt of the operator the admission chain refused after the barrier recorded it ends on its answer.')
+    cfg('progress-admission-refusal-without-answer', 'progress-deletion', spec='FairSpec', evidence=False,
+        off=('GAdmissionAnswer',), props=['AdmissionRefusalEnds'], expect='property:AdmissionRefusalEnds',
+        comment='Negative control, the code before #1246: no 5xx is an answer, and with no audit log the attempt never ends.')
+    cfg('progress-admission-refusal-without-tombstone', 'progress-deletion', spec='FairSpec', evidence=False,
+        off=('GTombstone',), props=['AdmissionRefusalEnds'], expect='property:AdmissionRefusalEnds',
+        comment='Negative control: the barrier records the attempt after the operator settled its answer, and nothing ends it.')
     cfg('pending-without-evidence', 'progress-deletion', spec='FairSpec', evidence=False,
         props=['LostStaysPending'], comment='Without evidence the deletion stays pending, reserve kept, no ACK.')
 
