@@ -6,7 +6,7 @@
     "strict": false,
     "noImplicitAny": false,
     "module": "es2020",
-    "moduleResolution": "node",
+    "moduleResolution": "bundler",
     "target": "es2020",
     "lib": ["es2020"],
     "types": ["k6"]

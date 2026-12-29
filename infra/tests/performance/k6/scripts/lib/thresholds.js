@@ -82,7 +82,7 @@ export const perLevel = {
 /**
  * Returns the thresholds for a load level, for a script's options.thresholds.
  *
- * @param {keyof perLevel} level
+ * @param {keyof typeof perLevel} level
  * @returns {object} threshold map
  */
 export function thresholdsFor(level) {
