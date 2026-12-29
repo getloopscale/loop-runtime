@@ -15,6 +15,7 @@
 #   api            release loop-runtime-api (loop-runtime-system, core), image.tag
 #   cell-operator  release admission-policies (cosign-system, cell-1): the release operator, the
 #                  barrier and the delivery agent, which run one build (#1247, #1466)
+#   tenant-operator release loop-runtime-tenant-operator (loop-runtime-system, core), image.tag
 #
 # Locks. deploy.sh, the official validate and the rebuild hold
 # /run/loop-runtime-staging-platform.lock exclusively. A round holds it shared, so rounds on
@@ -59,12 +60,12 @@ kenv="${DEV_LOOP_KENV:-/root/kenv.sh}"
 # Its one line is "<image ref> <sha> <UTC time the swap started>".
 left_dir="${DEV_LOOP_LEFT_DIR:-/var/lib/loop-runtime-staging/dev-images-left}"
 
-declare -A release=([api]=loop-runtime-api [cell-operator]=admission-policies)
-declare -A namespace=([api]=loop-runtime-system [cell-operator]=cosign-system)
-declare -A context=([api]=core [cell-operator]=cell-1)
-declare -A image=([api]=loopruntime-api [cell-operator]=loopruntime-cell-operator)
-declare -A lock_fd=([api]=7 [cell-operator]=8)
-declare -A keys=([api]="image.tag" [cell-operator]="cellDelivery.operator.image.tag cellBarrier.image.tag cellDelivery.agent.image.tag")
+declare -A release=([api]=loop-runtime-api [cell-operator]=admission-policies [tenant-operator]=loop-runtime-tenant-operator)
+declare -A namespace=([api]=loop-runtime-system [cell-operator]=cosign-system [tenant-operator]=loop-runtime-system)
+declare -A context=([api]=core [cell-operator]=cell-1 [tenant-operator]=core)
+declare -A image=([api]=loopruntime-api [cell-operator]=loopruntime-cell-operator [tenant-operator]=loopruntime-tenant-operator)
+declare -A lock_fd=([api]=7 [cell-operator]=8 [tenant-operator]=6)
+declare -A keys=([api]="image.tag" [tenant-operator]="image.tag" [cell-operator]="cellDelivery.operator.image.tag cellBarrier.image.tag cellDelivery.agent.image.tag")
 for c in "${components[@]}"; do
   [[ -n "${release[$c]:-}" ]] || { echo "dev-loop: unknown component '$c' (${!release[*]})" >&2; exit 2; }
 done
@@ -77,7 +78,7 @@ change() {
   if $dry; then
     printf 'dry-run:'; printf ' %q' "$@"; printf '\n'
   else
-    "$@" 7>&- 8>&- 9>&-
+    "$@" 6>&- 7>&- 8>&- 9>&-
   fi
 }
 helm_c() { local c="$1"; shift; helm --kube-context "${context[$c]}" -n "${namespace[$c]}" "$@"; }
@@ -216,7 +217,7 @@ done
 mark "rolled out"
 
 # The journey, from the commit under test, with validate's status calls answered by the stub.
-git clone --quiet --shared "$checkout" "$work/src"
+git clone --quiet --no-checkout --shared "$checkout" "$work/src"
 git -C "$work/src" fetch --quiet "$repo_url" "$sha"
 git -C "$work/src" -c advice.detachedHead=false checkout --quiet "$sha"
 mkdir -p "$work/state/logs"
@@ -234,7 +235,7 @@ class Stub(http.server.BaseHTTPRequestHandler):
         self.send_response(404); self.end_headers()
     def log_message(self, *args): pass
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Stub).serve_forever()
-' "$stub_port" "$work/state/status-calls.log" 7>&- 8>&- 9>&- &
+' "$stub_port" "$work/state/status-calls.log" 6>&- 7>&- 8>&- 9>&- &
   stub=$!
 fi
 journey_status=0
