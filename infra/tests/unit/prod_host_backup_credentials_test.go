@@ -114,14 +114,17 @@ func TestBackupEnrollKeepsTheClientKeyAndDestroysTheCAKey(t *testing.T) {
 			t.Errorf("enroll left %s: the CA's key must not survive", e.Name())
 		}
 	}
-	subject, err := exec.Command("openssl", "x509", "-in", filepath.Join(pki, "client.crt"), "-noout", "-subject", "-issuer").Output()
+	subject, err := exec.Command("openssl", "x509", "-in", filepath.Join(pki, "client.crt"), "-noout", "-subject", "-issuer", "-nameopt", "RFC2253").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The role trusts this CN, issued by <CN>-ca (infra-modules security/s3-prefix-writer).
-	if !strings.Contains(string(subject), "CN = loop-runtime-prod-host-postgres-backup\n") ||
-		!strings.Contains(string(subject), "CN = loop-runtime-prod-host-postgres-backup-ca") {
-		t.Errorf("client certificate subject and issuer:\n%s", subject)
+	// OpenSSL's default name format changes between releases ("CN = x" in 3.0, "CN=x" on the
+	// CI runner), so the names are printed in RFC 2253, which is fixed.
+	want := "subject=CN=loop-runtime-prod-host-postgres-backup,O=LoopScale\n" +
+		"issuer=CN=loop-runtime-prod-host-postgres-backup-ca,O=LoopScale\n"
+	if string(subject) != want {
+		t.Errorf("client certificate subject and issuer:\n%s\nwant:\n%s", subject, want)
 	}
 	if out, err := exec.Command("openssl", "verify", "-CAfile", filepath.Join(pki, "ca.crt"), filepath.Join(pki, "client.crt")).CombinedOutput(); err != nil {
 		t.Errorf("the client certificate does not chain to the printed CA: %v\n%s", err, out)
