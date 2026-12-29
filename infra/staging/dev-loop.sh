@@ -54,6 +54,10 @@ repo_url="${DEV_LOOP_REPO:-https://github.com/getloopscale/loop-runtime.git}"
 registry="${DEV_LOOP_REGISTRY:-ghcr.io/getloopscale}"
 stub_port="${DEV_LOOP_STUB_PORT:-18999}"
 kenv="${DEV_LOOP_KENV:-/root/kenv.sh}"
+# One file per component whose dev image may still run, written before the swap and removed
+# only after the rollback succeeded: the official validate refuses to run while one is there.
+# Its one line is "<image ref> <sha> <UTC time the swap started>".
+left_dir="${DEV_LOOP_LEFT_DIR:-/var/lib/loop-runtime-staging/dev-images-left}"
 
 declare -A release=([api]=loop-runtime-api [cell-operator]=admission-policies)
 declare -A namespace=([api]=loop-runtime-system [cell-operator]=cosign-system)
@@ -99,6 +103,40 @@ image_exists() {
     "https://ghcr.io/v2/${repo}/manifests/${tag}"
 }
 
+# Whether a deploy, a validate or a rebuild waits for the platform lock: an exclusive request in
+# /proc/locks ("-> FLOCK ADVISORY WRITE") on the lock file's inode.
+exclusive_waiting() {
+  local major minor inode id
+  read -r major minor inode < <(stat -c '%Hd %Ld %i' "$platform_lock")
+  # The kernel writes the file as <major>:<minor>:<inode>, major and minor in two hex digits.
+  id=$(printf '%02x:%02x:%s' "$major" "$minor" "$inode")
+  awk -v id="$id" '$2 == "->" && $3 == "FLOCK" && $5 == "WRITE" && $7 == id { found = 1 } END { exit !found }' /proc/locks
+}
+
+# flock(2) wakes its waiters in no order, so a shared holder that queues beside an exclusive
+# waiter can starve it: a round takes the shared lock only when nobody waits for it exclusively,
+# and polls until then.
+take_platform_lock_shared() {
+  local deadline=$(( $(date +%s) + lock_wait ))
+  while :; do
+    if ! exclusive_waiting && flock -s --nonblock 9; then
+      return 0
+    fi
+    (( $(date +%s) < deadline )) || { echo "dev-loop: $platform_lock not free within ${lock_wait}s" >&2; exit 75; }
+    sleep 2
+  done
+}
+
+# The dev images every cluster runs, for the round's report: rounds on different components see
+# each other's images.
+live_dev_images() {
+  local ctx
+  for ctx in core cell-0 cell-1; do
+    kubectl --context "$ctx" get pods -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.containers[*].image}{"\n"}{end}' |
+      awk -v ctx="$ctx" '$0 ~ /:dev-[0-9a-f]+/ { print "dev-loop:   " ctx " " $0 }'
+  done
+}
+
 # shellcheck disable=SC1090
 [[ -r "$kenv" ]] && . "$kenv" >/dev/null 2>&1
 window_check
@@ -111,7 +149,8 @@ if $dry; then
   echo "dry-run: flock -s --wait $lock_wait $platform_lock, then flock --wait $lock_wait /run/loop-runtime-staging-dev-<component>.lock for ${components[*]}"
 else
   exec 9>"$platform_lock"
-  flock -s --wait "$lock_wait" 9 || { echo "dev-loop: $platform_lock not free within ${lock_wait}s" >&2; exit 75; }
+  take_platform_lock_shared
+
   window_check
   for c in "${components[@]}"; do
     eval "exec ${lock_fd[$c]}>/run/loop-runtime-staging-dev-${c}.lock"
@@ -119,6 +158,8 @@ else
   done
   mark "locks held"
 fi
+mark "dev images live at the start:"
+live_dev_images
 
 work="$(mktemp -d /var/tmp/dev-loop.XXXXXX)"
 declare -A before=()
@@ -130,10 +171,17 @@ restore() {
   [[ -n "$stub" ]] && kill "$stub" 2>/dev/null
   if ! $keep; then
     for c in "${swapped[@]}"; do
-      change helm_c "$c" rollback "${release[$c]}" "${before[$c]}" --wait --timeout 240s || status=1
-      mark "$c back at revision ${before[$c]}"
+      if change helm_c "$c" rollback "${release[$c]}" "${before[$c]}" --wait --timeout 240s; then
+        change rm -f "$left_dir/$c"
+        mark "$c back at revision ${before[$c]}"
+      else
+        status=1
+        mark "$c NOT rolled back: $left_dir/$c stays, and the official validate refuses to run"
+      fi
     done
   fi
+  mark "dev images live at the end:"
+  live_dev_images || true
   mark "round done, exit $status; work in $work"
   exit "$status"
 }
@@ -151,6 +199,10 @@ for c in "${components[@]}"; do
   sets=()
   for k in ${keys[$c]}; do sets+=(--set "$k=$tag"); done
   swapped+=("$c")
+  change mkdir -p "$left_dir"
+  if ! $dry; then
+    echo "${registry}/${image[$c]}:${tag} ${sha} $(date -u +%FT%TZ)" >"$left_dir/$c"
+  fi
   change helm_c "$c" upgrade "${release[$c]}" "$chart" --reuse-values "${sets[@]}" --timeout 240s
   mark "$c: ${release[$c]} upgraded to $tag from revision ${before[$c]}"
 done
