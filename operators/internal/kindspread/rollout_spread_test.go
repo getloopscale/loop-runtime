@@ -38,8 +38,9 @@ import (
 const (
 	namespace = "loop-runtime-system"
 	zoneLabel = "topology.kubernetes.io/zone"
-	// pauseImage runs in place of the servers: it serves nothing and needs nothing.
-	pauseImage = "registry.k8s.io/pause:3.10"
+	// pauseImage runs in place of the servers: it serves nothing and needs nothing. Pinned by
+	// the index digest registry.k8s.io served for 3.10 on 2026-12-29.
+	pauseImage = "registry.k8s.io/pause:3.10@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a"
 	// rolloutTimeout bounds one rollout: three pods that start at once take seconds, so a
 	// rollout still going after it is one that cannot finish.
 	rolloutTimeout = 3 * time.Minute
