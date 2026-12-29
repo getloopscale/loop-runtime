@@ -344,6 +344,7 @@ func TestMutationsAreCaught(t *testing.T) {
 			CaughtBy: []string{"TestTheRegistryWriterWritesOnlyTheAppServiceAccount", "TestTheTenantControllerCreatesTheServiceAccountThePodsRunAs"},
 			Cause:    "cannot create resource \"serviceaccounts\""},
 		{Name: "the release policy reads a deleted release's metadata", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: "        request.operation == 'DELETE' ? 0 :\n", To: ""},
 			{File: releasePolicyTemplate, From: "    - name: metadataChanged\n      expression: >-\n        request.operation == 'CREATE' ||", To: "    - name: metadataChanged\n      expression: >-\n        true ||"}},
 			CaughtBy: []string{"TestPoliciesThatReadObjectAdmitADelete"},
 			Cause:    "composited variable \"metadataBytes\" fails to evaluate"},
