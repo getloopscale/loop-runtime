@@ -1102,6 +1102,12 @@ run_screens() {
 # stays on the zone host. A zone host that cannot be reached fails the pass: it never runs on
 # this host instead. The pressure gate above still reads this host, where the API and Kratos
 # answer the pass, and where every 5xx it met came with memory and IO stalls (#1113).
+# A SIGKILL (systemd past its stop timeout) runs no trap, so every container of the pass carries
+# SCREENS_LABEL, and the containers an earlier killed pass left are removed before this one is
+# created.
+# It exports DOCKER_HOST and sets traps, so it runs only in the subshell of the screen pass: in
+# the main shell, it would send the journeys' containers to the zone host too.
+SCREENS_LABEL=loop-runtime.screens=1
 run_screens_on_zone_host() {
   local run=$1 image=$2 pass=$3 docker_host code=0
   shift 3
@@ -1118,7 +1124,16 @@ run_screens_on_zone_host() {
   }
   trap remove_screens_container EXIT
   trap 'exit 143' TERM INT
-  docker create --name "$SCREENS_CONTAINER" --init --ipc=host --network host "$@" -w /work "$image" bash -c "$pass" >/dev/null ||
+  local stale
+  stale=$(docker ps -aq --filter "label=$SCREENS_LABEL") ||
+    { echo "the containers earlier screen passes left on $DOCKER_HOST could not be listed" >&2; return 1; }
+  if [[ -n "$stale" ]]; then
+    # shellcheck disable=SC2086 # one container id per word
+    docker rm -f $stale >/dev/null ||
+      { echo "the containers earlier screen passes left on $DOCKER_HOST could not be removed" >&2; return 1; }
+    echo "removed $(wc -w <<<"$stale") container(s) an earlier screen pass left on $DOCKER_HOST"
+  fi
+  docker create --name "$SCREENS_CONTAINER" --label "$SCREENS_LABEL" --init --ipc=host --network host "$@" -w /work "$image" bash -c "$pass" >/dev/null ||
     { echo "the screen pass's container could not be created on $DOCKER_HOST (zone $SCREENS_DOCKER_ZONE)" >&2; return 1; }
   docker cp -q "$CHECKOUT/infra/staging/screens/." "$SCREENS_CONTAINER:/screens" &&
     docker cp -q "$CHECKOUT/infra/tests/livetest/dogfood/fixtures/env-probe/." "$SCREENS_CONTAINER:/probe" &&

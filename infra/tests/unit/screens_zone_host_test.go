@@ -23,6 +23,7 @@ case "$1" in
       [[ -z "${NO_REPORT:-}" ]] || exit 1
       echo '{}' >"$dest" ;;
   start) exit "${START_EXIT:-0}" ;;
+  ps) [[ -z "${STALE:-}" ]] || echo "$STALE" ;;
 esac
 exit 0
 `
@@ -78,10 +79,10 @@ func TestStagingRunsTheScreenPassOnTheZoneHost(t *testing.T) {
 		}
 		verbs = append(verbs, strings.Fields(line)[1])
 	}
-	if got, want := strings.Join(verbs, " "), "create cp cp cp start cp rm"; got != want {
+	if got, want := strings.Join(verbs, " "), "ps create cp cp cp start cp rm"; got != want {
 		t.Errorf("the docker calls were %q, want %q", got, want)
 	}
-	for _, want := range []string{":/screens", ":/probe", ":/session", "-e SCREENS_RUN="} {
+	for _, want := range []string{":/screens", ":/probe", ":/session", "-e SCREENS_RUN=", "--label loop-runtime.screens=1"} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("no call carries %q:\n%s", want, calls)
 		}
@@ -121,5 +122,22 @@ func TestAZoneHostWithNoDockerFailsThePass(t *testing.T) {
 	}
 	if !strings.Contains(run.stagingLog, "no Docker host is recorded for zone us-east-1b") {
 		t.Errorf("the log does not say why the pass did not run:\n%s", run.stagingLog)
+	}
+}
+
+// A pass killed by SIGKILL runs no trap and leaves its container, with the session, on the zone
+// host: the next pass removes it before it creates its own.
+func TestTheNextPassRemovesTheContainerAKilledPassLeft(t *testing.T) {
+	run, calls := zoneHostRun(t, "STALE=c0ffee1 c0ffee2")
+	if run.err != nil {
+		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	removed := strings.Index(calls, " rm -f c0ffee1 c0ffee2")
+	created := strings.Index(calls, " create ")
+	if removed < 0 || created < 0 || removed > created {
+		t.Errorf("the containers a killed pass left were not removed before the create:\n%s", calls)
+	}
+	if !strings.Contains(run.stagingLog, "removed 2 container(s) an earlier screen pass left") {
+		t.Errorf("the log does not count the containers removed:\n%s", run.stagingLog)
 	}
 }
