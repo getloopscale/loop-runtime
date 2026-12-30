@@ -48,9 +48,12 @@ platformImages:
     # develop 915a7b1, the merge of #1908: the first build that boots with
     # LOOP_RUNTIME_DELIVERY_PLANE=none (#1912).
     loopruntime-api: "develop-915a7b1@sha256:f105eb3cb7c41c3f627cecdc4de63e56a0b26c51fa51ff3ed064d65136b61de2"
-    # loop-console develop 7f11972 (#968), the first build its publish copied into the ECR
-    # (run 52638568438, the same digest on GHCR and on ECR).
-    loopconsole: "develop-7f11972@sha256:f56ef0074b7309c7cc34d29441cf1de407eeaababf2f81aea7daad7ee869e802"
+    # loop-console develop 857541f: it waits for its database and checks its role at start
+    # (loop-console#972), and the Lens asks for the scope of the caller's method
+    # (loop-console#976). Publish run 52843700197 copied it into the ECR.
+    loopconsole: "develop-857541f@sha256:dc660f6f20986d74b924f5bf9b299aecf8c8f4131028dc43f0c8a09fc5c145d9"
+    # The dashboard stays on develop 7f11972, the first build copied into the ECR
+    # (loop-console#968, run 52638568438).
     loopconsole-dashboard: "develop-7f11972@sha256:3b0a93e89b2b51d2f69141629920aeb86ec861a5c569276eb59d87c30bb7aa42"
     # develop fff0776 of loop-trace: the decisions API and the per-workspace judge keys.
     looptrace: "develop-fff0776@sha256:a84e2f28fc1afa513e29f4a688ef1c49a8834c98fb33bf649d86983587dc8af8"
