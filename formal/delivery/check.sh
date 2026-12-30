@@ -133,14 +133,19 @@ group_of() {
     # took 409s of the 703s their group with the progress checks and mutants ran on pull request run 52753490577
     # before its 12 minute step stopped it, and are two groups led by the two slowest:
     # held-deadline (183s) with the status that reports the hold, 240s; held-converge (141s)
-    # with its mutant, 169s. The progress checks and the mutants that are left are a group
+    # with its mutant, 169s. On pull request run 52764444163 apply-design took 584s of its 588s
+    # step budget, recovery-safety 396s of them, and apply-design-handoff 545s, handoff-safety
+    # 269s: recovery-safety and each check of the handoff have a group of their own now. The progress checks and the mutants that are left are a group
     # each: with the checks of #1715 and #1719 the progress checks took 464s and the mutants
     # 369s on 2 CPUs of the test runner host (commit 563f1098a).
     ApplyDesign)
       case "$2" in
         apply-design-scale-safety) echo apply-design-scale ;;
         apply-design-scale-pause-two-safety) echo apply-design-scale-pause-two ;;
-        apply-design-handoff-safety|apply-design-progress-handoff|apply-design-progress-handoff-without-recovery) echo apply-design-handoff ;;
+        apply-design-handoff-safety) echo apply-design-handoff ;;
+        apply-design-progress-handoff) echo apply-design-handoff-progress ;;
+        apply-design-progress-handoff-without-recovery) echo apply-design-handoff-progress-without-recovery ;;
+        apply-design-recovery-safety) echo apply-design-recovery ;;
         apply-design-scale-alternate-safety) echo apply-design-alternate ;;
         apply-design-scale-alternate-traffic-safety|apply-design-scale-objects-safety|apply-design-barrier-safety) echo apply-design-alternate-traffic ;;
         apply-design-progress-converge|apply-design-witness-10) echo apply-design-converge ;;
@@ -401,7 +406,7 @@ while read -r scope config expected; do
     # The configurations with a job of their own (group_of) take most of it:
     # 292s and 339s on ubuntu-latest (run 51251074762).
     case "$(group_of ApplyDesign "$config")" in
-      apply-design|apply-design-handoff|apply-design-alternate) minutes=20 ;;
+      apply-design|apply-design-handoff|apply-design-alternate|apply-design-recovery) minutes=20 ;;
       *) minutes=10 ;;
     esac
     check "$config" ApplyDesign "$expected" "$minutes"

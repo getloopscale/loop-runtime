@@ -115,10 +115,14 @@ func TestTheSlowestDeliveryChecksRunInDifferentGroups(t *testing.T) {
 // where with the other progress checks and the mutants they ran that group past its 12 minute
 // step. Each leads a group of its own, and so do the slowest of the other progress checks
 // (converge-without-content-protection, 130s on 2 CPUs of the test runner host) and a mutant.
+// On pull request run 52764444163 apply-design took 584s of its 588s budget, 396s of them
+// recovery-safety, and apply-design-handoff 545s of 546s: recovery-safety, the next slowest of
+// apply-design (issuance-deletion-safety, 33s) and each check of the handoff run apart.
 func TestTheSlowestApplyDesignChecksRunInDifferentGroups(t *testing.T) {
 	groupOf := deliveryChecks(t)
 	byGroup := map[string][]string{}
 	for _, config := range []string{"apply-design-handoff-safety", "apply-design-scale-alternate-safety", "apply-design-recovery-safety",
+		"apply-design-progress-handoff", "apply-design-progress-handoff-without-recovery", "apply-design-issuance-deletion-safety",
 		"apply-design-progress-held-deadline", "apply-design-progress-held-converge",
 		"apply-design-progress-converge-without-content-protection", "apply-design-mutant-certifydeferred"} {
 		group, ok := groupOf[config]

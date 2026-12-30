@@ -50,6 +50,22 @@ jobs:
             script: formal/delivery/check.sh
             minutes: 13
             job-minutes: 16
+          # On pull request run 52764444163 recovery-safety took 396s of the 584s of apply-design,
+          # and the progress checks of the handoff 84s and 67s of the 545s of
+          # apply-design-handoff, both within seconds of their limits. Each has a group of its
+          # own now; the limits are those times times 1.6 plus four minutes.
+          - group: apply-design-recovery
+            script: formal/delivery/check.sh
+            minutes: 15
+            job-minutes: 18
+          - group: apply-design-handoff-progress
+            script: formal/delivery/check.sh
+            minutes: 7
+            job-minutes: 10
+          - group: apply-design-handoff-progress-without-recovery
+            script: formal/delivery/check.sh
+            minutes: 6
+            job-minutes: 9
           - group: status-version-certification-drops
             script: formal/delivery/check.sh
             minutes: 16
