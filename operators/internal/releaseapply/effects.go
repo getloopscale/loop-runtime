@@ -564,8 +564,16 @@ func (a *Applier) Settle(ctx context.Context, release *loopruntimev1.Environment
 	if !ok {
 		return reconcile.Result{}, false, nil
 	}
+	if owners := foreignRevisionOwners(release); len(owners) > 0 {
+		return a.refuseForeignRevisions(ctx, release, owners)
+	}
 	if restatesRecord(release, rec) != nil {
 		return a.publishRevisions(ctx, release, rec)
+	}
+	// A release being deleted confirms and gives up nothing: its status still restates the
+	// record above, so its last status names what the record holds.
+	if release.DeletionTimestamp != nil {
+		return reconcile.Result{}, false, nil
 	}
 	candidate := rec.Candidate
 	if candidate == 0 {
@@ -594,6 +602,60 @@ func (a *Applier) Settle(ctx context.Context, release *loopruntimev1.Environment
 	// The agent records the outcome of the revision it replaces before it writes the next
 	// one, and the update that records it queues the release again (ReleaseChanged).
 	return reconcile.Result{}, candidate != release.Spec.Revision, nil
+}
+
+// ErrRevisionFieldsOwned is a pass over a release whose status.confirmedRevision or
+// status.candidateRevision another field manager owns: the operator cannot restate the record
+// over it, so it writes nothing else and fails, and the controller's backoff spaces the
+// passes until that manager's fields are gone.
+var ErrRevisionFieldsOwned = errors.New("another field manager owns a revision the status restates from the roots record")
+
+// ReasonRevisionFieldsOwned is the reason of the Ready condition of such a release; its
+// message names the managers.
+const ReasonRevisionFieldsOwned = "RevisionFieldsOwned"
+
+// foreignRevisionOwners are the managers of the release's status, other than the operator's
+// status manager and its attempts, that own confirmedRevision or candidateRevision.
+func foreignRevisionOwners(release *loopruntimev1.EnvironmentRelease) []string {
+	var owners []string
+	for _, e := range release.ManagedFields {
+		if e.Subresource != "status" || e.FieldsV1 == nil || e.Manager == FieldManagerStatus ||
+			barrier.HeldByAttempts(&metav1.ObjectMeta{ManagedFields: []metav1.ManagedFieldsEntry{e}}, "status") {
+			continue
+		}
+		var fields struct {
+			Status map[string]json.RawMessage `json:"f:status"`
+		}
+		if err := json.Unmarshal(e.FieldsV1.Raw, &fields); err != nil {
+			// An entry the API server wrote is valid JSON; one that is not owns nothing readable.
+			continue
+		}
+		_, confirmed := fields.Status["f:confirmedRevision"]
+		_, candidate := fields.Status["f:candidateRevision"]
+		if confirmed || candidate {
+			owners = append(owners, e.Manager)
+		}
+	}
+	return owners
+}
+
+// refuseForeignRevisions says on the release's Ready condition which managers own its
+// restated revisions, and fails the pass with ErrRevisionFieldsOwned. The condition's write
+// leaves the two fields to those managers (it sends neither), so it cannot conflict with
+// them, and it is skipped once the condition already says so: a pass that repeats writes
+// nothing.
+func (a *Applier) refuseForeignRevisions(ctx context.Context, release *loopruntimev1.EnvironmentRelease, owners []string) (reconcile.Result, bool, error) {
+	msg := fmt.Sprintf("status.confirmedRevision and status.candidateRevision restate the roots record and only %s writes them; "+
+		"%s owns one of them: remove that manager's write", FieldManagerStatus, strings.Join(owners, ", "))
+	st := *release.Status.DeepCopy()
+	st.ConfirmedRevision, st.CandidateRevision = 0, 0
+	if setCondition(&st, release.Generation, loopruntimev1.TypeReady, metav1.ConditionFalse, ReasonRevisionFieldsOwned, msg) {
+		if err := a.RecordStatus(ctx, release, st); err != nil {
+			return reconcile.Result{}, true, fmt.Errorf("record that %s own the restated revisions of release %s/%s: %w",
+				strings.Join(owners, ", "), release.Namespace, release.Name, err)
+		}
+	}
+	return reconcile.Result{}, true, fmt.Errorf("release %s/%s: %w: %s", release.Namespace, release.Name, ErrRevisionFieldsOwned, msg)
 }
 
 // restatesRecord is why the release's status does not restate the revisions of the

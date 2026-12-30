@@ -838,7 +838,7 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "return reconcile.Result{}, candidate != release.Spec.Revision, nil", To: "return reconcile.Result{}, false, nil"}},
 		CaughtBy: []string{"TestACandidateTheSpecMovedPastHoldsTheRecord"}, Cause: "settle let a new revision go on"},
 	{Name: "the reconciler admits before it settles", Edits: []mutationtest.Edit{
-		{File: "reconciler.go", From: "	if release.DeletionTimestamp == nil {\n\t\tif res, done, err := r.Effects.Settle(ctx, release); err != nil || done {", To: "	if release.DeletionTimestamp == nil && release.Status.Intent != nil && release.Status.Intent.Revision == release.Spec.Revision {\n\t\tif res, done, err := r.Effects.Settle(ctx, release); err != nil || done {"}},
+		{File: "reconciler.go", From: "\tif res, done, err := r.Effects.Settle(ctx, release); err != nil || done {\n\t\treturn res, err\n\t}\n", To: "\tif release.Status.Intent != nil && release.Status.Intent.Revision == release.Spec.Revision {\n\t\tif res, done, err := r.Effects.Settle(ctx, release); err != nil || done {\n\t\t\treturn res, err\n\t\t}\n\t}\n"}},
 		CaughtBy: []string{"TestTheReconcilerSettlesBeforeItAdmitsTheNextRevision"}, Cause: "want revision 1 given up before revision 2 is admitted"},
 	{Name: "an ended revision is applied", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "	} else if why != \"\" {\n", To: "	} else if why != \"\" && false {\n"}},
@@ -873,6 +873,21 @@ var mutants = []mutationtest.Mutant{
 	{Name: "a restatement that waits for an open attempt fails the pass", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tcase errors.Is(err, barrier.ErrAttemptPending), errors.Is(err, barrier.ErrHandBackIncomplete):\n\t\t// An attempt of a pass before", To: "\tcase false:\n\t\t// An attempt of a pass before"}},
 		CaughtBy: []string{"TestRestatingTheRecordWaitsForAnOpenAttemptWithoutAnError"}, Cause: "want a wait"},
+	{Name: "a revision another manager owns is restated over and over", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif owners := foreignRevisionOwners(release); len(owners) > 0 {", To: "\tif owners := foreignRevisionOwners(release); false && len(owners) > 0 {"}},
+		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "for the controller's backoff"},
+	{Name: "the managers of the revisions are not read", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\tif confirmed || candidate {\n\t\t\towners = append(owners, e.Manager)", To: "\t\tif false && (confirmed || candidate) {\n\t\t\towners = append(owners, e.Manager)"}},
+		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "for the controller's backoff"},
+	{Name: "the refusal asks for the next pass at once", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\treturn reconcile.Result{}, true, fmt.Errorf(\"release %s/%s: %w: %s\"", To: "\treturn reconcile.Result{RequeueAfter: nextStep}, true, fmt.Errorf(\"release %s/%s: %w: %s\""}},
+		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "want the backoff of its error alone"},
+	{Name: "a release being deleted is not restated", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\tif res, done, err := r.Effects.Settle(ctx, release); err != nil || done {\n\t\treturn res, err\n\t}\n", To: "\tif release.DeletionTimestamp == nil {\n\t\tif res, done, err := r.Effects.Settle(ctx, release); err != nil || done {\n\t\t\treturn res, err\n\t\t}\n\t}\n"}},
+		CaughtBy: []string{"TestAReleaseBeingDeletedRestatesTheRecord"}, Cause: "on the release being deleted"},
+	{Name: "a release being deleted settles its candidate", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif release.DeletionTimestamp != nil {\n\t\treturn reconcile.Result{}, false, nil\n\t}\n\tcandidate := rec.Candidate", To: "\tcandidate := rec.Candidate"}},
+		CaughtBy: []string{"TestAReleaseBeingDeletedSettlesNothing"}, Cause: "after the outcome of a release being deleted"},
 	{Name: "the record's revisions count toward the status schema", Edits: []mutationtest.Edit{
 		{File: "reconciler.go", From: "\tprojected := withoutProjections(st)\n", To: "\tprojected := map[string]any{}\n"}},
 		CaughtBy: []string{"TestTheRecordsRevisionsCountTowardNoSchema"}, Cause: "under schema 1"},

@@ -10,10 +10,13 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -451,5 +454,142 @@ func TestRestatingTheRecordWaitsForAnOpenAttemptWithoutAnError(t *testing.T) {
 	}
 	if c, k := revisionsOnTheWire(t, f.key()); c != 0 || k != 0 {
 		t.Fatalf("status confirmedRevision %d candidateRevision %d written while an attempt is open, want none yet", c, k)
+	}
+}
+
+// revisionOwners are the managers of the release's status that own confirmedRevision or
+// candidateRevision.
+func revisionOwners(t *testing.T, r *loopruntimev1.EnvironmentRelease) []string {
+	t.Helper()
+	var owners []string
+	for _, e := range r.ManagedFields {
+		if e.Subresource != "status" || e.FieldsV1 == nil {
+			continue
+		}
+		var fields map[string]map[string]any
+		if err := json.Unmarshal(e.FieldsV1.Raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		_, confirmed := fields["f:status"]["f:confirmedRevision"]
+		_, candidate := fields["f:status"]["f:candidateRevision"]
+		if confirmed || candidate {
+			owners = append(owners, e.Manager)
+		}
+	}
+	return owners
+}
+
+// Another manager that writes one of the restated revisions owns a field only the operator
+// may write: the operator cannot restate the record over it. The pass fails with a typed
+// error, so the controller backs off instead of repeating it at once, and the release says on
+// its Ready condition which manager owns the field. Nothing else is written.
+func TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt(t *testing.T) {
+	f := effectsFor(t, faults{snapshot: func(ns string) []byte { return imageSnapshot(t, ns, strings.Repeat("a", 64)) }})
+	p := reconcilerFor(t, f)
+	p.created()
+	f.recordOutcome(t, loopruntimev1.CandidateSucceeded)
+	p.event()
+	if c, k := revisionsOnTheWire(t, p.key); c != 1 || k != 0 {
+		t.Fatalf("status confirmedRevision %d candidateRevision %d, want revision 1 confirmed", c, k)
+	}
+	r := read(t, p.key)
+	patch := client.MergeFrom(r.DeepCopy())
+	r.Status.CandidateRevision = 7
+	if err := admin.Status().Patch(context.Background(), r, patch, client.FieldOwner("someone-else")); err != nil {
+		t.Fatal(err)
+	}
+	if owners := revisionOwners(t, read(t, p.key)); !slices.Contains(owners, "someone-else") {
+		t.Fatalf("managers of the revisions %v, want someone-else among them", owners)
+	}
+	before := len(f.sink.all())
+	var afterFirst int
+	for pass := 1; pass <= 2; pass++ {
+		if pass == 2 {
+			afterFirst = len(f.sink.all())
+		}
+		res, err := p.r.Reconcile(context.Background(), reconcile.Request{NamespacedName: p.key})
+		if !errors.Is(err, releaseapply.ErrRevisionFieldsOwned) {
+			t.Fatalf("pass %d over a revision field someone-else owns: %+v, %v; want %v, for the controller's backoff", pass, res, err, releaseapply.ErrRevisionFieldsOwned)
+		}
+		if res.RequeueAfter != 0 || res.Requeue {
+			t.Fatalf("pass %d over a revision field someone-else owns asked for another pass (%+v), want the backoff of its error alone", pass, res)
+		}
+	}
+	got := read(t, p.key)
+	ready := meta.FindStatusCondition(got.Status.Conditions, loopruntimev1.TypeReady)
+	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != releaseapply.ReasonRevisionFieldsOwned || !strings.Contains(ready.Message, "someone-else") {
+		t.Fatalf("Ready %+v, want False with reason %s naming someone-else", ready, releaseapply.ReasonRevisionFieldsOwned)
+	}
+	for _, e := range f.inNamespace(before) {
+		if e.Resource.Resource != "environmentreleases" {
+			t.Fatalf("a pass over a revision field someone-else owns wrote %s %s %s", e.Verb, e.Resource.Resource, e.Name)
+		}
+	}
+	if again := f.inNamespace(afterFirst); len(again) != 0 {
+		t.Fatalf("the second pass over a revision field someone-else owns wrote %+v, want nothing: the condition already says so", again)
+	}
+}
+
+// deleteRelease deletes the release; its finalizer keeps it.
+func deleteRelease(t *testing.T, key types.NamespacedName) {
+	t.Helper()
+	if err := admin.Delete(context.Background(), read(t, key)); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, key); got.DeletionTimestamp == nil {
+		t.Fatal("the release has no deletion timestamp after its DELETE")
+	}
+}
+
+// A release being deleted keeps restating the record: the Deleting status is the last one a
+// reader sees, and it names the revisions the record holds, not the ones from before the
+// pass whose status write failed.
+func TestAReleaseBeingDeletedRestatesTheRecord(t *testing.T) {
+	var refuseStatus atomic.Bool
+	f := effectsFor(t, faults{
+		snapshot: func(ns string) []byte { return imageSnapshot(t, ns, strings.Repeat("a", 64)) },
+		refuse: func(req *http.Request) error {
+			if refuseStatus.Load() && req.Method != http.MethodGet && strings.Contains(req.URL.Path, "/environmentreleases/environment") {
+				return errors.New("the release write was refused")
+			}
+			return nil
+		},
+	})
+	p := reconcilerFor(t, f)
+	p.created()
+	f.recordOutcome(t, loopruntimev1.CandidateSucceeded)
+	refuseStatus.Store(true)
+	if err := p.once(); err == nil {
+		t.Fatal("the pass that confirmed revision 1 wrote its status through a refused connection")
+	}
+	refuseStatus.Store(false)
+	if rec := f.record(t); rec.Confirmed != 1 || rec.Candidate != 0 {
+		t.Fatalf("record confirmed %d candidate %d, want revision 1 confirmed before its status write", rec.Confirmed, rec.Candidate)
+	}
+	deleteRelease(t, p.key)
+	p.event()
+	got := read(t, p.key)
+	if got.Status.Phase != loopruntimev1.ReleaseDeleting {
+		t.Fatalf("phase %s after the deletion, want %s", got.Status.Phase, loopruntimev1.ReleaseDeleting)
+	}
+	if c, k := revisionsOnTheWire(t, p.key); c != 1 || k != 0 {
+		t.Fatalf("status confirmedRevision %d candidateRevision %d on the release being deleted, want the record's 1 and none", c, k)
+	}
+}
+
+// A release being deleted confirms and gives up nothing: the outcome the agent recorded for
+// its candidate does not move the record once the release is going away.
+func TestAReleaseBeingDeletedSettlesNothing(t *testing.T) {
+	f := effectsFor(t, faults{snapshot: func(ns string) []byte { return imageSnapshot(t, ns, strings.Repeat("a", 64)) }})
+	p := reconcilerFor(t, f)
+	p.created()
+	deleteRelease(t, p.key)
+	f.recordOutcome(t, loopruntimev1.CandidateSucceeded)
+	p.event()
+	if rec := f.record(t); rec.Confirmed != 0 || rec.Candidate != 1 {
+		t.Fatalf("record confirmed %d candidate %d after the outcome of a release being deleted, want revision 1 still the candidate", rec.Confirmed, rec.Candidate)
+	}
+	if c, k := revisionsOnTheWire(t, p.key); c != 0 || k != 1 {
+		t.Fatalf("status confirmedRevision %d candidateRevision %d, want the record's 0 and 1", c, k)
 	}
 }

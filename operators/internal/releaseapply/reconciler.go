@@ -310,10 +310,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		// The hand back moved the release and the watch drops that update.
 		return reconcile.Result{RequeueAfter: nextStep}, nil
 	}
-	if release.DeletionTimestamp == nil {
-		if res, done, err := r.Effects.Settle(ctx, release); err != nil || done {
-			return res, err
-		}
+	// Settle runs on a release being deleted too: it confirms and gives up nothing there, and
+	// restates the record before the Deleting status.
+	if res, done, err := r.Effects.Settle(ctx, release); err != nil || done {
+		return res, err
 	}
 	d := Admit(release)
 	if d.Persist && !equality.Semantic.DeepEqual(d.Status, release.Status) {
