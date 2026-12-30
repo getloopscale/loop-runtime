@@ -479,54 +479,158 @@ func revisionOwners(t *testing.T, r *loopruntimev1.EnvironmentRelease) []string 
 	return owners
 }
 
+// ownsStatusField reports whether manager owns field of the release's status.
+func ownsStatusField(t *testing.T, r *loopruntimev1.EnvironmentRelease, manager, field string) bool {
+	t.Helper()
+	for _, e := range r.ManagedFields {
+		if e.Subresource != "status" || e.FieldsV1 == nil || e.Manager != manager {
+			continue
+		}
+		var fields map[string]map[string]any
+		if err := json.Unmarshal(e.FieldsV1.Raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := fields["f:status"]["f:"+field]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// writeRevisionAs writes one restated revision of the release's status as manager, with a
+// merge patch: the field is that manager's from then on.
+func writeRevisionAs(t *testing.T, key types.NamespacedName, manager, field string, value int64) {
+	t.Helper()
+	r := read(t, key)
+	patch := client.MergeFrom(r.DeepCopy())
+	switch field {
+	case "confirmedRevision":
+		r.Status.ConfirmedRevision = value
+	case "candidateRevision":
+		r.Status.CandidateRevision = value
+	default:
+		t.Fatalf("no restated revision %s", field)
+	}
+	if err := admin.Status().Patch(context.Background(), r, patch, client.FieldOwner(manager)); err != nil {
+		t.Fatal(err)
+	}
+	if owners := revisionOwners(t, read(t, key)); !slices.Contains(owners, manager) {
+		t.Fatalf("managers of the revisions %v, want %s among them", owners, manager)
+	}
+}
+
+// dropManager removes manager's entries from the release's managed fields, as an
+// administrator who undoes that manager's write does: the fields it owned are left to the
+// others, or to none.
+func dropManager(t *testing.T, key types.NamespacedName, manager string) {
+	t.Helper()
+	r := read(t, key)
+	kept := r.ManagedFields[:0]
+	for _, e := range r.ManagedFields {
+		if e.Manager != manager {
+			kept = append(kept, e)
+		}
+	}
+	r.ManagedFields = kept
+	if err := admin.Update(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if owners := revisionOwners(t, read(t, key)); slices.Contains(owners, manager) {
+		t.Fatalf("managers of the revisions %v after dropping %s", owners, manager)
+	}
+}
+
 // Another manager that writes one of the restated revisions owns a field only the operator
 // may write: the operator cannot restate the record over it. The pass fails with a typed
 // error, so the controller backs off instead of repeating it at once, and the release says on
-// its Ready condition which manager owns the field. Nothing else is written.
+// its RevisionFieldsOwned condition which manager owns which field. The revision the operator
+// still owns alone stays as it is, and a pass that repeats writes nothing. Once that manager's
+// fields are gone, the next pass restates the record and ends the condition.
 func TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt(t *testing.T) {
+	for _, tc := range []struct {
+		name, field                  string
+		values                       []int64
+		keptConfirmed, keptCandidate int64
+	}{
+		{name: "candidateRevision", field: "candidateRevision", values: []int64{7}, keptConfirmed: 1, keptCandidate: 7},
+		{name: "confirmedRevision", field: "confirmedRevision", values: []int64{5}, keptConfirmed: 5, keptCandidate: 0},
+		// The other manager ends on the record's own value: once it is gone, the status already
+		// restates the record, and only the condition is left to end.
+		{name: "confirmedRevision at the record's value", field: "confirmedRevision", values: []int64{5, 1}, keptConfirmed: 1, keptCandidate: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := effectsFor(t, faults{snapshot: func(ns string) []byte { return imageSnapshot(t, ns, strings.Repeat("a", 64)) }})
+			p := reconcilerFor(t, f)
+			p.created()
+			f.recordOutcome(t, loopruntimev1.CandidateSucceeded)
+			p.event()
+			if c, k := revisionsOnTheWire(t, p.key); c != 1 || k != 0 {
+				t.Fatalf("status confirmedRevision %d candidateRevision %d, want revision 1 confirmed", c, k)
+			}
+			for _, v := range tc.values {
+				writeRevisionAs(t, p.key, "someone-else", tc.field, v)
+			}
+			before := len(f.sink.all())
+			var afterFirst int
+			for pass := 1; pass <= 2; pass++ {
+				if pass == 2 {
+					afterFirst = len(f.sink.all())
+				}
+				res, err := p.r.Reconcile(context.Background(), reconcile.Request{NamespacedName: p.key})
+				if !errors.Is(err, releaseapply.ErrRevisionFieldsOwned) {
+					t.Fatalf("pass %d over %s someone-else owns: %+v, %v; want %v, for the controller's backoff", pass, tc.field, res, err, releaseapply.ErrRevisionFieldsOwned)
+				}
+				if res.RequeueAfter != 0 || res.Requeue {
+					t.Fatalf("pass %d over %s someone-else owns asked for another pass (%+v), want the backoff of its error alone", pass, tc.field, res)
+				}
+			}
+			got := read(t, p.key)
+			owned := meta.FindStatusCondition(got.Status.Conditions, releaseapply.TypeRevisionFieldsOwned)
+			if owned == nil || owned.Status != metav1.ConditionTrue || owned.Reason != releaseapply.ReasonForeignFieldManager ||
+				!strings.Contains(owned.Message, "someone-else") || !strings.Contains(owned.Message, "status."+tc.field) {
+				t.Fatalf("condition %s %+v, want True naming someone-else and status.%s", releaseapply.TypeRevisionFieldsOwned, owned, tc.field)
+			}
+			if c, k := revisionsOnTheWire(t, p.key); c != tc.keptConfirmed || k != tc.keptCandidate {
+				t.Fatalf("status confirmedRevision %d candidateRevision %d after the refusal, want %d and %d: the operator's own revision kept, the other manager's left to it",
+					c, k, tc.keptConfirmed, tc.keptCandidate)
+			}
+			if ownsStatusField(t, read(t, p.key), releaseapply.FieldManagerStatus, tc.field) {
+				t.Fatalf("%s owns status.%s after the refusal, want it left to someone-else alone: the refusal sends no field another manager owns",
+					releaseapply.FieldManagerStatus, tc.field)
+			}
+			for _, e := range f.inNamespace(before) {
+				if e.Resource.Resource != "environmentreleases" {
+					t.Fatalf("a pass over %s someone-else owns wrote %s %s %s", tc.field, e.Verb, e.Resource.Resource, e.Name)
+				}
+			}
+			if again := f.inNamespace(afterFirst); len(again) != 0 {
+				t.Fatalf("the second pass over %s someone-else owns wrote %+v, want nothing: the condition already says so", tc.field, again)
+			}
+
+			dropManager(t, p.key, "someone-else")
+			p.event()
+			got = read(t, p.key)
+			if c := meta.FindStatusCondition(got.Status.Conditions, releaseapply.TypeRevisionFieldsOwned); c != nil {
+				t.Fatalf("condition %+v once that manager's fields are gone, want it ended", c)
+			}
+			if c, k := revisionsOnTheWire(t, p.key); c != 1 || k != 0 {
+				t.Fatalf("status confirmedRevision %d candidateRevision %d once that manager's fields are gone, want the record's 1 and none", c, k)
+			}
+		})
+	}
+}
+
+// A release being deleted is not held for another manager's revision: its Deleting status goes
+// out, and the operator does not restate the record over that manager's field.
+func TestAReleaseBeingDeletedGoesOnPastAnotherManagersRevision(t *testing.T) {
 	f := effectsFor(t, faults{snapshot: func(ns string) []byte { return imageSnapshot(t, ns, strings.Repeat("a", 64)) }})
 	p := reconcilerFor(t, f)
 	p.created()
-	f.recordOutcome(t, loopruntimev1.CandidateSucceeded)
+	writeRevisionAs(t, p.key, "someone-else", "candidateRevision", 7)
+	deleteRelease(t, p.key)
 	p.event()
-	if c, k := revisionsOnTheWire(t, p.key); c != 1 || k != 0 {
-		t.Fatalf("status confirmedRevision %d candidateRevision %d, want revision 1 confirmed", c, k)
-	}
-	r := read(t, p.key)
-	patch := client.MergeFrom(r.DeepCopy())
-	r.Status.CandidateRevision = 7
-	if err := admin.Status().Patch(context.Background(), r, patch, client.FieldOwner("someone-else")); err != nil {
-		t.Fatal(err)
-	}
-	if owners := revisionOwners(t, read(t, p.key)); !slices.Contains(owners, "someone-else") {
-		t.Fatalf("managers of the revisions %v, want someone-else among them", owners)
-	}
-	before := len(f.sink.all())
-	var afterFirst int
-	for pass := 1; pass <= 2; pass++ {
-		if pass == 2 {
-			afterFirst = len(f.sink.all())
-		}
-		res, err := p.r.Reconcile(context.Background(), reconcile.Request{NamespacedName: p.key})
-		if !errors.Is(err, releaseapply.ErrRevisionFieldsOwned) {
-			t.Fatalf("pass %d over a revision field someone-else owns: %+v, %v; want %v, for the controller's backoff", pass, res, err, releaseapply.ErrRevisionFieldsOwned)
-		}
-		if res.RequeueAfter != 0 || res.Requeue {
-			t.Fatalf("pass %d over a revision field someone-else owns asked for another pass (%+v), want the backoff of its error alone", pass, res)
-		}
-	}
-	got := read(t, p.key)
-	ready := meta.FindStatusCondition(got.Status.Conditions, loopruntimev1.TypeReady)
-	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != releaseapply.ReasonRevisionFieldsOwned || !strings.Contains(ready.Message, "someone-else") {
-		t.Fatalf("Ready %+v, want False with reason %s naming someone-else", ready, releaseapply.ReasonRevisionFieldsOwned)
-	}
-	for _, e := range f.inNamespace(before) {
-		if e.Resource.Resource != "environmentreleases" {
-			t.Fatalf("a pass over a revision field someone-else owns wrote %s %s %s", e.Verb, e.Resource.Resource, e.Name)
-		}
-	}
-	if again := f.inNamespace(afterFirst); len(again) != 0 {
-		t.Fatalf("the second pass over a revision field someone-else owns wrote %+v, want nothing: the condition already says so", again)
+	if got := read(t, p.key); got.Status.Phase != loopruntimev1.ReleaseDeleting {
+		t.Fatalf("phase %s of a release being deleted with a revision someone-else owns, want %s", got.Status.Phase, loopruntimev1.ReleaseDeleting)
 	}
 }
 
