@@ -612,7 +612,13 @@ func restatesRecord(release *loopruntimev1.EnvironmentRelease, rec roots.Record)
 func (a *Applier) publishRevisions(ctx context.Context, release *loopruntimev1.EnvironmentRelease, rec roots.Record) (reconcile.Result, bool, error) {
 	st := *release.Status.DeepCopy()
 	st.ConfirmedRevision, st.CandidateRevision = rec.Confirmed, rec.Candidate
-	if err := a.RecordStatus(ctx, release, st); err != nil {
+	err := a.RecordStatus(ctx, release, st)
+	switch {
+	case errors.Is(err, barrier.ErrAttemptPending), errors.Is(err, barrier.ErrHandBackIncomplete):
+		// An attempt of a pass before still holds the namespace: the restatement waits for it
+		// to end, as an effect does, and nothing else goes out meanwhile.
+		return reconcile.Result{RequeueAfter: pendingRetry}, true, nil
+	case err != nil:
 		return reconcile.Result{}, true, fmt.Errorf("restate the record's revisions on the status (confirmed %d, candidate %d): %w", rec.Confirmed, rec.Candidate, err)
 	}
 	return reconcile.Result{RequeueAfter: nextStep}, true, nil
