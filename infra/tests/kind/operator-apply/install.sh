@@ -9,6 +9,7 @@
 # it, and every controller image against the digest images.lock pins.
 #
 # Usage: install.sh <cluster name>
+# KIND_ENV_FILE names a file to append KIND_BACKEND_IMAGE to, as Actions' GITHUB_ENV is.
 set -euo pipefail
 
 cluster=${1:?usage: install.sh <cluster name>}
@@ -18,6 +19,8 @@ helmfile=$repo/infra/helmfile/cell.helmfile.yaml.gotmpl
 lock=$repo/infra/helmfile/environments/preprod.charts.lock
 work=$(mktemp -d)
 node="$cluster-control-plane"
+# shellcheck source-path=SCRIPTDIR source=host.sh
+. "$here/host.sh"
 
 # The version the cell helmfile pins on the line after `chart: <ref>`.
 chart_version() {
@@ -58,12 +61,12 @@ if clusters="$(kind get clusters)" && grep -qxF -- "$cluster" <<<"$clusters"; th
   echo "kind cluster $cluster already exists: delete it first, its audit log is in $audit_dir" >&2
   exit 1
 fi
-sudo rm -rf "$audit_dir"
+as_root rm -rf "$audit_dir"
 mkdir -p "$audit_dir"
 # The policy the API server starts with: kind.yaml mounts this directory into the node and passes
 # the audit flags to kubeadm, so the first API server already writes the log and none restarts.
 policy_dir=/tmp/loop-runtime-kind-audit-policy
-sudo rm -rf "$policy_dir"
+as_root rm -rf "$policy_dir"
 mkdir -p "$policy_dir"
 cp "$here/audit-policy.yaml" "$policy_dir/policy.yaml"
 # phase <name>: the seconds since the script started, so a slow step shows in the CI log.
@@ -112,7 +115,7 @@ prepull() {
 node_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$node")
 pod_cidr=$(kubectl get node "$node" -o jsonpath='{.spec.podCIDR}')
 [ -n "$node_ip" ] && [ -n "$pod_cidr" ] || { echo "no address or pod range for $node" >&2; exit 1; }
-sudo ip route add "$pod_cidr" via "$node_ip"
+route_pod_range "$pod_cidr" "$node_ip" "$node"
 
 # Audit log: kind.yaml starts the API server with the policy and the log, so the log exists once
 # the API server answers.
@@ -263,8 +266,7 @@ printf 'FROM scratch\nCOPY backend /backend\nUSER 65532\nENTRYPOINT ["/backend"]
 backend_image="localhost/loop-runtime-kind-backend:$(sha256sum "$work/backend-image/backend" | cut -c1-16)"
 docker build -q -t "$backend_image" "$work/backend-image"
 kind load docker-image "$backend_image" --name "$cluster"
-echo "KIND_BACKEND_IMAGE=$backend_image"
-if [ -n "${GITHUB_ENV:-}" ]; then echo "KIND_BACKEND_IMAGE=$backend_image" >>"$GITHUB_ENV"; fi
+kind_env KIND_BACKEND_IMAGE "$backend_image"
 
 # Every controller container, init containers included, runs one of the pinned images, by the
 # digest the node pulled, and every pinned image runs. The containers come from each pod's
