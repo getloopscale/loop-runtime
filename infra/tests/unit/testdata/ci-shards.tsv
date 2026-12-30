@@ -906,6 +906,7 @@
 2	TestPlatformIssuedKeysReplaceThePlaceholders	0.03
 2	TestPostCoreGivesEachOperatorCellARegistryWriter	0.11
 2	TestPostCoreWaitsForAPortForwardWhoseLogAppearsLate	4.10
+2	TestPostCoreReadsALogThatGoesAwayBetweenTwoLooksAsEmpty	1.20
 2	TestPreprodCapacity_KeepsTheDeployPathsLogsOfTheRun	0.20
 2	TestPreprodCapacity_RefusesAnythingButACommit	0.01
 2	TestPreprodCapacity_RunsTheSuiteAgainstPreprodWithWhatItNeeds	0.12
