@@ -891,6 +891,7 @@
 2	TestKindNodeImageChoiceFallsBackWhenTheRegistryDoesNotServeIt	1.00
 2	TestMetricsStoreRefusesTheRulesWhenItCannotListThem	1.00
 2	TestMetricsStoreReplacesOnlyItsRules	0.05
+2	TestMirrorProdImageCopiesByDigestAndRefusesAnotherDigest	0.40
 2	TestMonitoringAddressesExportsTheCoreAPISecretFetchALB	0.01
 2	TestMonitoringAddressesPrintsTheNamesWithoutEscapes	0.03
 2	TestMonitoringAddressesWaitFailsNamingTheIngress	0.02
