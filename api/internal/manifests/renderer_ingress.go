@@ -8,6 +8,7 @@ import (
 
 	"strings"
 
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
@@ -281,7 +282,7 @@ func buildIngressResources(ri renderScope, app AppManifestInput, port int) ([]st
 			Labels:    labels,
 		},
 		Spec: traefikIngressRouteSpec{
-			EntryPoints: []string{"web", "websecure"},
+			EntryPoints: cellapi.IngressEntryPoints(),
 			Routes: []traefikRoute{
 				{
 					Match:       fmt.Sprintf("Host(`%s`)", hostname),
@@ -366,7 +367,7 @@ func buildIngressResources(ri renderScope, app AppManifestInput, port int) ([]st
 				},
 			},
 			Spec: traefikIngressRouteSpec{
-				EntryPoints: []string{"web", "websecure"},
+				EntryPoints: cellapi.IngressEntryPoints(),
 				Routes: []traefikRoute{
 					{
 						Match:       fmt.Sprintf("Host(`%s`)", cd.Domain),

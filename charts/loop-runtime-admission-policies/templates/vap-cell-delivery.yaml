@@ -377,6 +377,15 @@ spec:
           (has(object.spec.tap) && has(object.spec.tap.response) && (has(object.spec.tap.response.service) && has(object.spec.tap.response.service.name) && (object.spec.tap.response.service.name == 'interceptor' || (object.spec.tap.response.service.name == 'keda-add-ons-http-interceptor-proxy' && has(object.spec.tap.response.service.namespace) && object.spec.tap.response.service.namespace == 'keda')))))
       message: "Only an IngressRoute route leads to the KEDA HTTP interceptor or the interceptor Service; a TraefikService or Middleware does not."
       reason: Forbidden
+    # Traefik attaches an IngressRoute that names no entry point to every entry point it has,
+    # so a route names its entry points, each one of cellDelivery.ingressEntryPoints: a renderer
+    # regression would otherwise publish it on an entry point nobody chose (#1968).
+    - expression: >-
+        request.resource.resource != 'ingressroutes' || request.operation == 'DELETE' ||
+        (has(object.spec.entryPoints) && size(object.spec.entryPoints) > 0 &&
+          object.spec.entryPoints.all(e, e in {{ required "cellDelivery.ingressEntryPoints names the entry points of a tenant IngressRoute" .Values.cellDelivery.ingressEntryPoints | toJson }}))
+      message: "An IngressRoute names its entry points, each one of {{ join ", " .Values.cellDelivery.ingressEntryPoints }}."
+      reason: Forbidden
     # Traefik serves a route for whatever host its match names, so a route that claims another
     # tenant's host takes that tenant's requests before any header reaches the interceptor. The
     # renderer writes one Host(`<host>`) per route, for a host of the registration (its *.apps

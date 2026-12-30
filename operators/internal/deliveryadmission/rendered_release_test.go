@@ -287,6 +287,7 @@ func refusedVariants(t *testing.T, c *cell, want *unstructured.Unstructured) {
 	case "IngressRoute":
 		routesOf, _, _ := unstructured.NestedSlice(want.Object, "spec", "routes")
 		refusedHostsAndServices(t, c, variant, want)
+		refusedEntryPoints(t, c, variant)
 		refusedReferencesAcrossNamespaces(t, c, variant, want)
 		if _, found, _ := unstructured.NestedString(want.Object, "spec", "tls", "secretName"); found {
 			refusedUnlistedSecrets(t, c, variant, "spec", "tls", "secretName")
@@ -548,6 +549,38 @@ func refusedHostsAndServices(t *testing.T, c *cell, variant func(string, func(*u
 		ts.SetLabels(labels)
 		expectPolicy(t, "operator writes a TraefikService whose "+name+" leads to another environment", c.operator.Create(ctx, ts), writesPolicy, traefikServiceRule)
 	}
+}
+
+// refusedEntryPoints writes copies of an admitted IngressRoute that name no entry point, or one
+// the cell does not serve tenant routes on, and wants each refused by the writes policy:
+// Traefik attaches a route that names none to every entry point it has.
+func refusedEntryPoints(t *testing.T, c *cell, variant func(string, func(*unstructured.Unstructured)) *unstructured.Unstructured) {
+	t.Helper()
+	ctx := context.Background()
+	const entryPointRule = "An IngressRoute names its entry points, each one of web, websecure."
+	for name, eps := range map[string][]any{
+		"no entry point":         nil,
+		"an empty list":          {},
+		"an unknown entry point": {"traefik"},
+		"a known and an unknown": {"websecure", "admin"},
+	} {
+		expectPolicy(t, "operator writes an IngressRoute with "+name,
+			c.operator.Create(ctx, variant("-p", func(o *unstructured.Unstructured) {
+				if eps == nil {
+					unstructured.RemoveNestedField(o.Object, "spec", "entryPoints")
+					return
+				}
+				if err := unstructured.SetNestedSlice(o.Object, eps, "spec", "entryPoints"); err != nil {
+					t.Fatal(err)
+				}
+			})), writesPolicy, entryPointRule)
+	}
+	expectAllowed(t, "operator writes an IngressRoute on websecure alone",
+		c.operator.Create(ctx, variant("-p", func(o *unstructured.Unstructured) {
+			if err := unstructured.SetNestedSlice(o.Object, []any{"websecure"}, "spec", "entryPoints"); err != nil {
+				t.Fatal(err)
+			}
+		}), client.DryRunAll))
 }
 
 // refusedPathsToTheInterceptor writes, in namespace ns and with the labels of a rendered object,

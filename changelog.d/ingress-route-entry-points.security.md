@@ -1,0 +1,1 @@
+A cell now refuses a tenant IngressRoute that names no entry point, or one other than `web` and `websecure`, in both the cell delivery admission policy and the operator's snapshot check. Traefik serves a route that names none on every entry point it has. The chart reads the list from `cellDelivery.ingressEntryPoints`. (#1968)

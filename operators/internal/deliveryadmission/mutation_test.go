@@ -21,6 +21,14 @@ const (
 
 func TestMutationsAreCaught(t *testing.T) {
 	mutationtest.Run(t, []mutationtest.Mutant{
+		{Name: "an IngressRoute may name an entry point beside the known ones", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `object.spec.entryPoints.all(e, e in`, To: `object.spec.entryPoints.exists(e, e in`}},
+			CaughtBy: []string{"TestRenderedReleasesAreAdmittedAfterPreparation"},
+			Cause:    "with a known and an unknown"},
+		{Name: "an IngressRoute may name an empty list of entry points", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `(has(object.spec.entryPoints) && size(object.spec.entryPoints) > 0 &&`, To: `(has(object.spec.entryPoints) &&`}},
+			CaughtBy: []string{"TestRenderedReleasesAreAdmittedAfterPreparation"},
+			Cause:    "with an empty list"},
 		{Name: "the release's restore generation may go down", Edits: []mutationtest.Edit{
 			{File: releasePolicyTemplate, From: `        request.operation != 'UPDATE' ||
         (has(object.spec.restoreGeneration) ? object.spec.restoreGeneration : 1) >=`, To: `        true ||

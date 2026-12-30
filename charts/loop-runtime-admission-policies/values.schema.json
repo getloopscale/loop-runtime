@@ -351,7 +351,8 @@
         "registryWriterServiceAccount",
         "namespaceLabel",
         "appServiceAccount",
-        "routerNamespace"
+        "routerNamespace",
+        "ingressEntryPoints"
       ],
       "properties": {
         "agentServiceAccount": {
@@ -377,6 +378,16 @@
         "routerNamespace": {
           "type": "string",
           "minLength": 1
+        },
+        "ingressEntryPoints": {
+          "type": "array",
+          "description": "The Traefik entry points a tenant IngressRoute may name (cellapi.IngressEntryPoints).",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          }
         },
         "agent": {
           "type": "object",

@@ -13,6 +13,12 @@ import (
 // that names it, for the cause it names.
 func TestMutationsAreCaught(t *testing.T) {
 	mutationtest.Run(t, []mutationtest.Mutant{
+		{Name: "an IngressRoute with an empty list of entry points is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if !ok || !isList || len(list) == 0 {", To: "if !ok || !isList {"}},
+			CaughtBy: []string{"TestSnapshotWithAnIngressRouteOffTheCellsEntryPointsIsRefused"}, Cause: "entryPoints_empty"},
+		{Name: "an IngressRoute on an unknown entry point is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if !isName || !cellapi.IsIngressEntryPoint(name) {", To: "if !isName || name == \"\" {"}},
+			CaughtBy: []string{"TestSnapshotWithAnIngressRouteOffTheCellsEntryPointsIsRefused"}, Cause: "an_unknown_entry_point"},
 		{Name: "a snapshot of another schema version is read", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "if *head.SchemaVersion != SnapshotSchemaVersion {", To: "if *head.SchemaVersion != SnapshotSchemaVersion && false {"}},
 			CaughtBy: []string{"TestSnapshotOfAnotherSchemaVersionIsRefused"}, Cause: "want ErrSnapshotVersion"},
