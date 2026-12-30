@@ -288,6 +288,46 @@ func TestBarrierRecord_FencedByTheCurrentLeader(t *testing.T) {
 	}
 }
 
+// The Services of an instance are those its OwnershipRoot controls; another root's, or an
+// owner that is not the controller, do not count.
+func TestServicesControlledByReadsTheRootsServices(t *testing.T) {
+	got, err := ServicesControlledBy(`{"items":[
+	 {"metadata":{"name":"app-a","ownerReferences":[{"kind":"OwnershipRoot","name":"root-r1","controller":true}]}},
+	 {"metadata":{"name":"app-b","ownerReferences":[{"kind":"OwnershipRoot","name":"root-r2","controller":true}]}},
+	 {"metadata":{"name":"app-c","ownerReferences":[{"kind":"OwnershipRoot","name":"root-r1"}]}},
+	 {"metadata":{"name":"app-d"}}]}`, "root-r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"app-a"}) {
+		t.Fatalf("services %v, want app-a alone", got)
+	}
+	if _, err := ServicesControlledBy("not json", "root-r1"); err == nil {
+		t.Error("a list that is not JSON read as one")
+	}
+}
+
+// A route on the preview entry point alone that leads to a retired Service is named; a stable
+// route that leads to it, a preview route to another Service, and a route on preview with
+// another entry point beside it are not twins of the retired instance.
+func TestPreviewRoutesToFindsTheTwinsThatNameARetiredService(t *testing.T) {
+	raw := `{"items":[
+	 {"metadata":{"name":"app-p-1a2b3c4d"},"spec":{"entryPoints":["preview"],"routes":[{"services":[{"name":"app-old"}]}]}},
+	 {"metadata":{"name":"app"},"spec":{"entryPoints":["websecure"],"routes":[{"services":[{"name":"app-old"}]}]}},
+	 {"metadata":{"name":"app-p-5e6f7a8b"},"spec":{"entryPoints":["preview"],"routes":[{"services":[{"name":"app-new"}]}]}},
+	 {"metadata":{"name":"odd"},"spec":{"entryPoints":["preview","websecure"],"routes":[{"services":[{"name":"app-old"}]}]}}]}`
+	got, err := PreviewRoutesTo(raw, []string{"app-old"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"app-p-1a2b3c4d -> app-old"}) {
+		t.Fatalf("twins %v, want app-p-1a2b3c4d alone", got)
+	}
+	if got, _ := PreviewRoutesTo(raw, nil); len(got) != 0 {
+		t.Errorf("no retired Service named twins %v", got)
+	}
+}
+
 // fakeAppWatch answers the lists and watches of WatchAppRefusals: lists by path prefix, and
 // each start of a watch of a resource with the next of its streams. It records every path.
 type fakeAppWatch struct {
