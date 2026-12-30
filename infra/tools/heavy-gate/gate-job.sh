@@ -25,7 +25,9 @@
 #                 (KUBEBUILDER_ASSETS of the job image), without the mutants, as ci.yml's
 #                 operators job tests its packages
 #   mutants       the packages of operators whose mutants (TestMutationsAreCaught) read a file the
-#                 head changes: GATE-BLIND for each, since the gate does not run them yet (#1976)
+#                 head changes: GATE-BLIND for each the gate gave no job of its own (#1976)
+#   mutants-<n>   one of those jobs: a package's mutants, or one MUTATIONTEST_SHARD of them, as
+#                 node_modules/.gate-mutant-parts names it
 #   ops, secrets  ci.yml's ops and secrets shards: cmd/loop-runtime-ops but its secret scan,
 #                 and the secret scan of the commits after GATE_BASE (SECRET_SCAN_SINCE)
 #   api-db-0..4   ci.yml's tenant-isolation job against PostgreSQL and Gitea, for a job with a
@@ -121,43 +123,43 @@ operators() {
 }
 
 # mutants: the operators suite skips TestMutationsAreCaught, which ci.yml's operators shards run,
-# so the gate cannot say GREEN over a head that changes what a package's mutants read (#1976):
-# the Go source of the package and of what its tests import, or a file outside Go that its tests
-# name by a relative path, as a mutant's Edit names a chart template. heavy-gate.sh writes the
-# files the head changes against the base to node_modules/.gate-changed-files, and none on the
-# base.
+# so the gate cannot say GREEN over a head that changes what a package's mutants read (#1976).
+# gate-mutants.sh names those packages from node_modules/.gate-changed-files, the files the head
+# changes against the base (none on the base). heavy-gate.sh gave each one jobs of its own,
+# listed in node_modules/.gate-mutant-parts (mutant_shard runs them): a package it gave none,
+# because the two lists disagree, is GATE-BLIND. A package whose mutants are behind the kind
+# build tag is DEFERRED-TO-CI, to operator-apply-kind, which the verdict lists.
 mutants() {
-  local list=$root/node_modules/.gate-changed-files pkg dir path f changed=() reads affected=0
-  [ -f "$list" ] || { echo "GATE-BLIND: no list of the files the head changes ($list)"; return 2; }
-  mapfile -t changed < <(grep -v '^$' "$list")
-  [ "${#changed[@]}" -gt 0 ] || return 0
-  cd operators || return 2
-  while read -r pkg; do
-    # Mutants behind the kind build tag run on a kind cluster in operator-apply-kind, which the
-    # gate does not run: it names the package as deferred to that workflow, and the verdict
-    # lists it, so the proof is known to come from the PR's CI.
-    if grep -qx '//go:build kind' "$pkg/mutation_test.go"; then
-      echo "DEFERRED-TO-CI operator-apply-kind operators/$pkg"
-      continue
-    fi
-    reads=$(
-      go list -deps -test -f '{{.Dir}}' "./$pkg" | while read -r dir; do
-        [[ $dir == "$root/"* ]] && echo "${dir#"$root"/}/"
-      done
-      # grep exits 1 when the tests name no such file, which is no error.
-      { grep -ohE '"[^"]+[.](yaml|yml|json|tpl|gotmpl|sh|txt)"' "$pkg"/*_test.go || [ $? = 1 ]; } | tr -d '"' | while read -r path; do
-        f=$(realpath -m "$pkg/$path") && [[ $f == "$root/"* ]] && echo "${f#"$root"/}"
-      done
-    ) || { echo "GATE-BLIND: cannot list what the tests of operators/$pkg read"; return 2; }
-    for f in "${changed[@]}"; do
-      if grep -qxF -- "$f" <<< "$reads" || grep -qxF -- "$(dirname "$f")/" <<< "$reads"; then
-        echo "GATE-BLIND: the head changes $f, which the mutants of operators/$pkg read, and the gate does not run them (#1976)"
+  local parts=$root/node_modules/.gate-mutant-parts reach verb pkg f jobs affected=0
+  [ -f "$root/node_modules/.gate-changed-files" ] || { echo "GATE-BLIND: no list of the files the head changes ($root/node_modules/.gate-changed-files)"; return 2; }
+  reach=$(bash "$(dirname "${BASH_SOURCE[0]}")/gate-mutants.sh" reach "$root") || { echo "GATE-BLIND: gate-mutants.sh cannot tell which mutants the head reaches"; return 2; }
+  while read -r verb pkg f; do
+    case $verb in
+      defer) echo "DEFERRED-TO-CI operator-apply-kind operators/$pkg" ;;
+      run)
         affected=$((affected + 1))
-        break
-      fi
-    done
-  done < <(grep -rlE --include=mutation_test.go '^func TestMutationsAreCaught' . | xargs -r -n 1 dirname | sed 's|^\./||' | sort)
+        jobs=0
+        [ ! -f "$parts" ] || jobs=$(awk -v p="$pkg" '$2 == p' "$parts" | wc -l)
+        if [ "$jobs" -gt 0 ]; then
+          echo "mutants: the head changes $f, which the mutants of operators/$pkg read; $jobs jobs of the gate run them"
+        else
+          echo "GATE-BLIND: the head changes $f, which the mutants of operators/$pkg read, and the gate does not run them (#1976)"
+        fi ;;
+    esac
+  done <<< "$reach"
   echo "mutants: $affected packages whose mutants read a file the head changes"
+}
+
+# mutant_shard <part>: the mutants of one package, or one shard of them, as ci.yml's
+# operator-admission matrix runs them (MUTATIONTEST_SHARD), with the same go test timeout.
+mutant_shard() {
+  local row pkg shard
+  row=$(awk -v j="$1" '$1 == j' "$root/node_modules/.gate-mutant-parts" 2> /dev/null) && [ -n "$row" ] ||
+    { echo "GATE-BLIND: $1 is not in node_modules/.gate-mutant-parts"; return 2; }
+  read -r _ pkg shard <<< "$row"
+  [ "$shard" != - ] || shard=""
+  cd operators || return 2
+  MUTATIONTEST_SHARD=$shard go test -count=1 -v -run '^TestMutationsAreCaught$' "./$pkg/"
 }
 
 # ci.yml's ops shard: every package of cmd/loop-runtime-ops but the secret scan, which the
@@ -328,6 +330,7 @@ for s in ${GATE_SUITES:-infra pkg api}; do
     operators) (operators) > "$root/$s.log" 2>&1 ;;
     ops) (ops) > "$root/$s.log" 2>&1 ;;
     mutants) (mutants) > "$root/$s.log" 2>&1 ;;
+    mutants-[0-9]*) (mutant_shard "$s") > "$root/$s.log" 2>&1 ;;
     # As the pull request the gate stands for: the scan reads a base on that event alone.
     secrets) (cd cmd/loop-runtime-ops && GITHUB_EVENT_NAME=pull_request SECRET_SCAN_SINCE=${GATE_BASE:?the secrets suite needs GATE_BASE} go test -count=1 ./internal/quality/trufflehogscan/) > "$root/$s.log" 2>&1 ;;
     pkg) (cd pkg && go test -count=1 ./...) > "$root/$s.log" 2>&1 ;;

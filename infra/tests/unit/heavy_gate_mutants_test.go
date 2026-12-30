@@ -137,3 +137,75 @@ func TestTheGateDefersTheKindMutantsToCIAndSaysSo(t *testing.T) {
 		t.Errorf("gate-verdict.sh exited %d, want 0 with VERDICT GREEN listing %q:\n%s", vcode, want, vout)
 	}
 }
+
+// gateCIMatrix is a ci.yml whose operator-admission matrix splits the mutants of guard in two,
+// as it splits releaseapply's, and runs plain's whole beside another package.
+const gateCIMatrix = `jobs:
+  operator-admission:
+    strategy:
+      matrix:
+        include:
+          - shard: guard-0
+            packages: ./internal/guard/
+            mutants: 0/2
+          - shard: guard-1
+            packages: ./internal/guard/
+            run: ^TestMutationsAreCaught$
+            mutants: 1/2
+          - shard: workloads
+            packages: ./internal/plain/ ./internal/other/
+`
+
+// The gate gives each reached package the jobs CI gives its mutants: one per MUTATIONTEST_SHARD
+// of a package the matrix splits, and one for a package it runs whole (#1976).
+func TestTheGatePlansTheShardsCIGivesTheMutantsTheHeadReaches(t *testing.T) {
+	g := gateMutantsTree(t, "operators/internal/guard/guard.go", "operators/internal/plain/plain.go")
+	g.write(".github/workflows/ci.yml", gateCIMatrix)
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "tools", "heavy-gate", "gate-mutants.sh"), "plan", g.dir)
+	cmd.Env = append(os.Environ(), "GOWORK=off")
+	out, err := cmd.CombinedOutput()
+	if want := "internal/guard 0/2\ninternal/guard 1/2\ninternal/plain -\n"; err != nil || string(out) != want {
+		t.Errorf("gate-mutants.sh plan = %q (%v), want %q", out, err, want)
+	}
+}
+
+// A reached package the gate gave jobs is not blind: those jobs run its mutants, and a mutant
+// they do not catch fails the head alone, so the verdict is RED.
+func TestTheGateRunsTheMutantsTheHeadReaches(t *testing.T) {
+	g := gateMutantsTree(t, "operators/internal/plain/plain.go")
+	// plain's mutant is caught in shard 0/2 and survives in 1/2.
+	g.write("operators/internal/plain/mutation_test.go", "package plain\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMutationsAreCaught(t *testing.T) {\n\tif os.Getenv(\"MUTATIONTEST_SHARD\") == \"1/2\" {\n\t\tt.Fatal(\"a mutant survived\")\n\t}\n}\n")
+	g.write("node_modules/.gate-mutant-parts", "mutants-1 internal/plain 0/2\nmutants-2 internal/plain 1/2\n")
+	g.commit()
+	out, code := g.job("mutants mutants-1 mutants-2")
+	blind, _ := os.ReadFile(filepath.Join(g.dir, "mutants.blind"))
+	if len(blind) != 0 {
+		t.Errorf("gate-job.sh mutants is blind on a package the gate runs (exit %d):\n%s\n%s", code, blind, out)
+	}
+	for part, fails := range map[string]bool{"mutants-1": false, "mutants-2": true} {
+		got, err := os.ReadFile(filepath.Join(g.dir, part+".fails"))
+		if err != nil || strings.Contains(string(got), "--- FAIL: TestMutationsAreCaught") != fails {
+			t.Errorf("%s.fails = %q (%v), want a TestMutationsAreCaught failure: %v", part, got, err, fails)
+		}
+	}
+	// The verdict reads the jobs joined, against nothing on the base.
+	head, base := t.TempDir(), t.TempDir()
+	for _, f := range []string{"gate.done", "mutants.fails", "mutants.blind"} {
+		for _, d := range []string{head, base} {
+			if err := os.WriteFile(filepath.Join(d, f), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for fails, want := range map[string]string{"": "VERDICT GREEN", "--- FAIL: TestMutationsAreCaught\n": "VERDICT RED"} {
+		if err := os.WriteFile(filepath.Join(head, "mutants-run.fails"), []byte(fails), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(head, "mutants-run.blind"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if vout, _ := verdict(t, head, base); !strings.Contains(vout, want) {
+			t.Errorf("gate-verdict.sh over mutants-run failing %q, want %s:\n%s", fails, want, vout)
+		}
+	}
+}

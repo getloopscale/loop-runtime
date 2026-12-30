@@ -59,7 +59,7 @@ for part in "$@"; do
   # of the ops host their go tests passed timeouts a runner slot passes (2026-12-30), and the
   # verdict depended on the slot drawn. A heavy-run older than HEAVY_RUN_MIN_CPUS ignores it.
   floor=HEAVY_RUN_MIN_CPUS=
-  case $part in operators | api-db-*) floor=HEAVY_RUN_MIN_CPUS=5 ;; esac
+  case $part in operators | api-db-* | mutants-*) floor=HEAVY_RUN_MIN_CPUS=5 ;; esac
   case $part in
     operators) suites="build operators mutants" ;;
     ops) suites="ops secrets" git_env="HEAVY_RUN_GIT=1 HEAVY_RUN_GIT_DEPTH=0 HEAVY_RUN_GIT_BASE=$base" ;;
