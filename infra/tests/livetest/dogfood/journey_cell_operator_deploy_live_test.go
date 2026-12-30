@@ -31,10 +31,10 @@
 //	        every address behind them (#1757)
 //	step 7  the CLI's own build request, sent again with its Idempotency-Key, answers the same
 //	        build, and the outbox gets no new revision, operation or command
-//
-// A second deploy of the environment is not proven here: a server's second revision does not
-// activate on the operator's cell yet, and the step returns with its fix as its acceptance
-// proof (#1967).
+//	step 8  a second deploy, with a new marker and so a new image, makes a second release
+//	        ACTIVE; the public URL answers with the new marker, the first revision's root is
+//	        retired, and no IngressRoute on the preview entry point leads to a Service of the
+//	        retired instance (#1967)
 //
 // The outbox, the operations and the events are read as the platform's background role, in
 // read-only transactions (OpenDeliveryReader): no API route serves them to a tenant.
@@ -103,6 +103,11 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 		identityID string
 		tenantID   string
 		marker     string
+		// What steps 8 and 9 deploy and roll back.
+		secondMarker    string
+		secondReleaseID string
+		// The OwnershipRoot of the Deployment step 4 found: the first revision's instance.
+		firstRoot string
 		// What step 1 created and step 2 deployed.
 		environmentUID string
 		buildID        string
@@ -346,6 +351,7 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 		root, err := ParseOwnershipRoot(out)
 		must("step 4: the Deployment's root", err)
 		must("step 4", deployment.ControlledByRootOf(root, release))
+		firstRoot = deployment.ControllerName
 
 		out, err = HostKubectl(ctx, "--context", cell, "-n", PlatformNamespace, "get", "configmap", leaderGenerationConfigMap, "-o", "json")
 		must("step 4: read the leader generation", err)
@@ -432,4 +438,60 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 			"step 7: the outbox of %s after the repeated request", environmentUID)
 		Expect(slices.Equal(delivered.Revisions, []int64{1})).To(BeTrue(), "step 7: revision 1 alone")
 	})
+
+	It("step 8: a second deploy makes a second release active, served from its own instance", func() {
+		Expect(releaseID).ToNot(BeEmpty(), "step 8 needs the release of step 3")
+		Expect(firstRoot).ToNot(BeEmpty(), "step 8 needs the root of step 4")
+		// The first instance's Services, read while it serves: once it is retired, no twin on
+		// the preview entry point may still lead to one of them.
+		out, err := HostKubectl(ctx, "--context", cell, "-n", namespace, "get", "services", "-o", "json")
+		must("step 8: list the Services of "+namespace, err)
+		retiring, err := ServicesControlledBy(out, firstRoot)
+		must("step 8: the Services of root "+firstRoot, err)
+		Expect(retiring).ToNot(BeEmpty(), "step 8: root %s controls no Service, so the app's route leads to none of its own", firstRoot)
+
+		secondMarker = marker + "-2"
+		must("step 8: write the second marker", WriteCLIProjectVersion(cli.Dir, secondMarker))
+		deployCtx, cancelDeploy := context.WithTimeout(ctx, cliDeployTimeout)
+		defer cancelDeploy()
+		var deployed struct {
+			Status string `json:"status"`
+		}
+		result, err := cli.LoopscaleJSON(deployCtx, &deployed, "deploy", "--env", ProbeEnvironment, "--json")
+		must("step 8: loopscale deploy", err)
+		Expect(deployed.Status).To(Equal("success"), "step 8: the second deploy succeeds\n%s", result.Report())
+		must("", WaitFor(ctx, "step 8: a release other than "+releaseID+" is ACTIVE", releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			status, err := engine.Status(ctx, cellOperatorDeployProject, ProbeEnvironment)
+			if err != nil {
+				return false, err.Error()
+			}
+			r := status.ActiveRelease
+			if r == nil || r.ID == releaseID || !strings.EqualFold(r.Status, "ACTIVE") {
+				return false, fmt.Sprintf("active release %+v", r)
+			}
+			secondReleaseID = r.ID
+			return true, ""
+		}))
+		must("", WaitFor(ctx, "step 8: GET "+appURL+"/version answers 200 with "+secondMarker, cliServeTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			code, version, err := ProbeVersion(ctx, env.HTTPClient, appURL)
+			if err != nil {
+				return false, err.Error()
+			}
+			return code == http.StatusOK && version == secondMarker, fmt.Sprintf("HTTP %d, version %q", code, version)
+		}))
+		must("", WaitFor(ctx, "step 8: root "+firstRoot+" of the first revision is retired", deliveredCellTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			out, err := HostKubectl(ctx, "--context", cell, "-n", namespace, "get", "ownershiproots.runtime.getloopscale.com", firstRoot, "--ignore-not-found", "-o", "name")
+			if err != nil {
+				return false, err.Error()
+			}
+			return strings.TrimSpace(out) == "", "the root is still there"
+		}))
+		out, err = HostKubectl(ctx, "--context", cell, "-n", namespace, "get", "ingressroutes.traefik.io", "-o", "json")
+		must("step 8: list the IngressRoutes of "+namespace, err)
+		stale, err := PreviewRoutesTo(out, retiring)
+		must("step 8: the IngressRoutes of "+namespace, err)
+		Expect(stale).To(BeEmpty(), "step 8: twins on the preview entry point lead to the retired instance's Services %v", retiring)
+		By("step 8: release " + secondReleaseID)
+	})
+
 })
