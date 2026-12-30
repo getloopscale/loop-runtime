@@ -67,9 +67,11 @@ func runCIGate(t *testing.T, env map[string]string) (string, error) {
 		"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_ADMISSION": "passed", "OPERATOR_ADMISSION_DELIVERYADMISSION_0": "passed",
 		"OPERATOR_ADMISSION_DELIVERYADMISSION_1": "passed", "OPERATOR_ADMISSION_DELIVERYADMISSION_2": "passed", "OPERATOR_ADMISSION_BARRIER_0": "passed",
 		"OPERATOR_ADMISSION_BARRIER_1": "passed", "OPERATOR_ADMISSION_BARRIER_2": "passed", "OPERATOR_ADMISSION_BARRIER_3": "passed", "OPERATOR_ADMISSION_WORKLOADS": "passed",
-		"OPERATOR_ADMISSION_WORKLOADS_APPLY": "passed", "OPERATOR_ADMISSION_RELEASEAPPLY_0": "passed",
-		"OPERATOR_ADMISSION_RELEASEAPPLY_1": "passed", "OPERATOR_ADMISSION_RELEASEAPPLY_2": "passed", "OPERATOR_ADMISSION_RELEASEAPPLY_3": "passed", "OPERATOR_ADMISSION_CONTROLLERS_UNITS": "passed",
+		"OPERATOR_ADMISSION_WORKLOADS_APPLY": "passed", "OPERATOR_ADMISSION_CONTROLLERS_UNITS": "passed",
 		"OPERATOR_ADMISSION_CONTROLLERS_TENANT": "passed", "OPERATOR_ADMISSION_CONTROLLERS_ROUTES": "passed", "MATRIX_ISSUES": "success"}
+	for _, name := range releaseapplyShardOutputs() {
+		vars[name] = "passed"
+	}
 	vars["CLONE_RUNNER"], vars["SOURCE_IMAGES"] = "skipped", "skipped"
 	vars["OPERATOR_KIND_CHANGED"], vars["OPERATOR_KIND"] = "false", "skipped"
 	// The changelog check runs on a pull request into develop and nowhere else.

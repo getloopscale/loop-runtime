@@ -1150,7 +1150,8 @@ jobs:
   # releaseapply grew past them: on 2026-12-25 it took 467s to 578s in workloads-apply and
   # 600s, the limit, on #1566, and 756s on the test VPS. Its mutants are split in four like
   # the barrier's, shard 0 with every other test of the package, so each shard stays under
-  # half of the 600s (#1311). deliveryadmission followed: 401s to 407s in the admission shard on
+  # half of the 600s (#1311). In four, with 261 mutants, shard 0 reached the 600s in a merge
+  # group on 2026-12-30 and shards 1 to 3 took 444s to 509s; they are split in sixteen. deliveryadmission followed: 401s to 407s in the admission shard on
   # develop, then 465s to 534s and once past 600s with the delivery namespace controller's
   # tests (#1062). Its mutants are split in three the same way.
   # The controllers shards run every other package of the operators module that has tests:
@@ -1306,6 +1307,18 @@ jobs:
       releaseapply-1: ${{ steps.passed.outputs.releaseapply-1 }}
       releaseapply-2: ${{ steps.passed.outputs.releaseapply-2 }}
       releaseapply-3: ${{ steps.passed.outputs.releaseapply-3 }}
+      releaseapply-4: ${{ steps.passed.outputs.releaseapply-4 }}
+      releaseapply-5: ${{ steps.passed.outputs.releaseapply-5 }}
+      releaseapply-6: ${{ steps.passed.outputs.releaseapply-6 }}
+      releaseapply-7: ${{ steps.passed.outputs.releaseapply-7 }}
+      releaseapply-8: ${{ steps.passed.outputs.releaseapply-8 }}
+      releaseapply-9: ${{ steps.passed.outputs.releaseapply-9 }}
+      releaseapply-10: ${{ steps.passed.outputs.releaseapply-10 }}
+      releaseapply-11: ${{ steps.passed.outputs.releaseapply-11 }}
+      releaseapply-12: ${{ steps.passed.outputs.releaseapply-12 }}
+      releaseapply-13: ${{ steps.passed.outputs.releaseapply-13 }}
+      releaseapply-14: ${{ steps.passed.outputs.releaseapply-14 }}
+      releaseapply-15: ${{ steps.passed.outputs.releaseapply-15 }}
       controllers-units: ${{ steps.passed.outputs.controllers-units }}
       controllers-tenant: ${{ steps.passed.outputs.controllers-tenant }}
       controllers-routes: ${{ steps.passed.outputs.controllers-routes }}
@@ -1347,19 +1360,67 @@ jobs:
             packages: ./internal/health/ ./internal/releaseapply/genpublished/ ./internal/typematrix/
           - shard: releaseapply-0
             packages: ./internal/releaseapply/
-            mutants: 0/4
+            mutants: 0/16
           - shard: releaseapply-1
             packages: ./internal/releaseapply/
             run: ^TestMutationsAreCaught$
-            mutants: 1/4
+            mutants: 1/16
           - shard: releaseapply-2
             packages: ./internal/releaseapply/
             run: ^TestMutationsAreCaught$
-            mutants: 2/4
+            mutants: 2/16
           - shard: releaseapply-3
             packages: ./internal/releaseapply/
             run: ^TestMutationsAreCaught$
-            mutants: 3/4
+            mutants: 3/16
+          - shard: releaseapply-4
+            packages: ./internal/releaseapply/
+            run: ^TestMutationsAreCaught$
+            mutants: 4/16
+          - shard: releaseapply-5
+            packages: ./internal/releaseapply/
+            run: ^TestMutationsAreCaught$
+            mutants: 5/16
+          - shard: releaseapply-6
+            packages: ./internal/releaseapply/
+            run: ^TestMutationsAreCaught$
+            mutants: 6/16
+          - shard: releaseapply-7
+            packages: ./internal/releaseapply/
+            run: ^TestMutationsAreCaught$
+            mutants: 7/16
+          - shard: releaseapply-8
+            packages: ./internal/releaseapply/
+            run: ^TestMutationsAreCaught$
+            mutants: 8/16
+          - shard: releaseapply-9
+            packages: ./internal/releaseapply/
+            run: ^TestMutationsAreCaught$
+            mutants: 9/16
+          - shard: releaseapply-10
+            packages: ./internal/releaseapply/
+            run: ^TestMutationsAreCaught$
+            mutants: 10/16
+          - shard: releaseapply-11
+            packages: ./internal/releaseapply/
+            run: ^TestMutationsAreCaught$
+            mutants: 11/16
+          - shard: releaseapply-12
+            packages: ./internal/releaseapply/
+            run: ^TestMutationsAreCaught$
+            mutants: 12/16
+          - shard: releaseapply-13
+            packages: ./internal/releaseapply/
+            run: ^TestMutationsAreCaught$
+            mutants: 13/16
+          - shard: releaseapply-14
+            packages: ./internal/releaseapply/
+            run: ^TestMutationsAreCaught$
+            mutants: 14/16
+          - shard: releaseapply-15
+            packages: ./internal/releaseapply/
+            run: ^TestMutationsAreCaught$
+            mutants: 15/16
           - shard: controllers-units
             packages: ./internal/preview/ ./cmd/ ./cmd/app-operator/... ./cmd/platform-operator/... ./cmd/preview-operator/... ./cmd/registry-token-minter/... ./cmd/tenant-operator/... ./hack/... ./operatortest/ ./third_party/... ./internal/argocd/ ./internal/conditions/ ./internal/environment/ ./internal/gitea/ ./internal/httpclient/ ./internal/metrics/ ./internal/operatorboot/ ./internal/planentitlements/ ./internal/reconcileloop/ ./internal/registrytoken/ ./internal/tenantpolicy/ ./internal/vault/
           - shard: controllers-tenant
@@ -1983,6 +2044,18 @@ jobs:
           OPERATOR_ADMISSION_RELEASEAPPLY_1: ${{ needs.operator-admission.outputs.releaseapply-1 }}
           OPERATOR_ADMISSION_RELEASEAPPLY_2: ${{ needs.operator-admission.outputs.releaseapply-2 }}
           OPERATOR_ADMISSION_RELEASEAPPLY_3: ${{ needs.operator-admission.outputs.releaseapply-3 }}
+          OPERATOR_ADMISSION_RELEASEAPPLY_4: ${{ needs.operator-admission.outputs.releaseapply-4 }}
+          OPERATOR_ADMISSION_RELEASEAPPLY_5: ${{ needs.operator-admission.outputs.releaseapply-5 }}
+          OPERATOR_ADMISSION_RELEASEAPPLY_6: ${{ needs.operator-admission.outputs.releaseapply-6 }}
+          OPERATOR_ADMISSION_RELEASEAPPLY_7: ${{ needs.operator-admission.outputs.releaseapply-7 }}
+          OPERATOR_ADMISSION_RELEASEAPPLY_8: ${{ needs.operator-admission.outputs.releaseapply-8 }}
+          OPERATOR_ADMISSION_RELEASEAPPLY_9: ${{ needs.operator-admission.outputs.releaseapply-9 }}
+          OPERATOR_ADMISSION_RELEASEAPPLY_10: ${{ needs.operator-admission.outputs.releaseapply-10 }}
+          OPERATOR_ADMISSION_RELEASEAPPLY_11: ${{ needs.operator-admission.outputs.releaseapply-11 }}
+          OPERATOR_ADMISSION_RELEASEAPPLY_12: ${{ needs.operator-admission.outputs.releaseapply-12 }}
+          OPERATOR_ADMISSION_RELEASEAPPLY_13: ${{ needs.operator-admission.outputs.releaseapply-13 }}
+          OPERATOR_ADMISSION_RELEASEAPPLY_14: ${{ needs.operator-admission.outputs.releaseapply-14 }}
+          OPERATOR_ADMISSION_RELEASEAPPLY_15: ${{ needs.operator-admission.outputs.releaseapply-15 }}
           OPERATOR_ADMISSION_CONTROLLERS_UNITS: ${{ needs.operator-admission.outputs.controllers-units }}
           OPERATOR_ADMISSION_CONTROLLERS_TENANT: ${{ needs.operator-admission.outputs.controllers-tenant }}
           OPERATOR_ADMISSION_CONTROLLERS_ROUTES: ${{ needs.operator-admission.outputs.controllers-routes }}
@@ -2097,7 +2170,13 @@ jobs:
               "barrier-3=$OPERATOR_ADMISSION_BARRIER_3" "workloads=$OPERATOR_ADMISSION_WORKLOADS" \
               "workloads-apply=$OPERATOR_ADMISSION_WORKLOADS_APPLY" "releaseapply-0=$OPERATOR_ADMISSION_RELEASEAPPLY_0" \
               "releaseapply-1=$OPERATOR_ADMISSION_RELEASEAPPLY_1" "releaseapply-2=$OPERATOR_ADMISSION_RELEASEAPPLY_2" \
-              "releaseapply-3=$OPERATOR_ADMISSION_RELEASEAPPLY_3" "controllers-units=$OPERATOR_ADMISSION_CONTROLLERS_UNITS" \
+              "releaseapply-3=$OPERATOR_ADMISSION_RELEASEAPPLY_3" "releaseapply-4=$OPERATOR_ADMISSION_RELEASEAPPLY_4" \
+              "releaseapply-5=$OPERATOR_ADMISSION_RELEASEAPPLY_5" "releaseapply-6=$OPERATOR_ADMISSION_RELEASEAPPLY_6" \
+              "releaseapply-7=$OPERATOR_ADMISSION_RELEASEAPPLY_7" "releaseapply-8=$OPERATOR_ADMISSION_RELEASEAPPLY_8" \
+              "releaseapply-9=$OPERATOR_ADMISSION_RELEASEAPPLY_9" "releaseapply-10=$OPERATOR_ADMISSION_RELEASEAPPLY_10" \
+              "releaseapply-11=$OPERATOR_ADMISSION_RELEASEAPPLY_11" "releaseapply-12=$OPERATOR_ADMISSION_RELEASEAPPLY_12" \
+              "releaseapply-13=$OPERATOR_ADMISSION_RELEASEAPPLY_13" "releaseapply-14=$OPERATOR_ADMISSION_RELEASEAPPLY_14" \
+              "releaseapply-15=$OPERATOR_ADMISSION_RELEASEAPPLY_15" "controllers-units=$OPERATOR_ADMISSION_CONTROLLERS_UNITS" \
               "controllers-tenant=$OPERATOR_ADMISSION_CONTROLLERS_TENANT" "controllers-routes=$OPERATOR_ADMISSION_CONTROLLERS_ROUTES"; do
               [ "${shard#*=}" = passed ] || bad "the ${shard%%=*} shard of operator-admission did not report a pass"
             done

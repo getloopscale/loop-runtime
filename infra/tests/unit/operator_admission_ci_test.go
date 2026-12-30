@@ -4,6 +4,7 @@
 package unit
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -43,6 +44,7 @@ func TestCIGateRequiresTheOperatorAdmissionJob(t *testing.T) {
 		{"green with a shard of the barrier mutants silent", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_BARRIER_1": ""}, true},
 		{"green with the first releaseapply shard silent", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_RELEASEAPPLY_0": ""}, true},
 		{"green with a shard of the releaseapply mutants silent", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_RELEASEAPPLY_3": ""}, true},
+		{"green with the last releaseapply shard silent", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_RELEASEAPPLY_15": ""}, true},
 		{"skipped on a pull request into develop", map[string]string{"FULL_TIER": "false", "OPERATOR_ADMISSION": "skipped"}, false},
 		{"ran on a pull request into develop", map[string]string{"FULL_TIER": "false", "OPERATOR_ADMISSION": "success"}, true},
 	}
@@ -187,6 +189,20 @@ func TestCIGateReadsTheOperatorAdmissionResult(t *testing.T) {
 	if len(found) != 1 || found[0] != want {
 		t.Errorf("ci-gate steps set OPERATOR_ADMISSION to %q, want exactly one step setting it to %q", found, want)
 	}
+}
+
+// releaseapplyShards is how many shards of operator-admission run the releaseapply package's
+// mutants: in four, shard 0 reached go test's 600s in a merge group (2026-12-30).
+const releaseapplyShards = 16
+
+// releaseapplyShardOutputs are the variables CI gate reads the releaseapply shards' reports
+// from, one per shard.
+func releaseapplyShardOutputs() []string {
+	names := make([]string, releaseapplyShards)
+	for i := range names {
+		names[i] = fmt.Sprintf("OPERATOR_ADMISSION_RELEASEAPPLY_%d", i)
+	}
+	return names
 }
 
 // executedLines is what a run script executes: its lines, trimmed, without blank lines and
