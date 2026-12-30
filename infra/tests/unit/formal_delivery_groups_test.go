@@ -123,6 +123,7 @@ func TestTheSlowestApplyDesignChecksRunInDifferentGroups(t *testing.T) {
 	byGroup := map[string][]string{}
 	for _, config := range []string{"apply-design-handoff-safety", "apply-design-scale-alternate-safety", "apply-design-recovery-safety",
 		"apply-design-progress-handoff", "apply-design-progress-handoff-without-recovery", "apply-design-issuance-deletion-safety",
+		"apply-design-barrier-safety", "apply-design-scale-alternate-traffic-safety", "apply-design-scale-objects-safety",
 		"apply-design-progress-held-deadline", "apply-design-progress-held-converge",
 		"apply-design-progress-converge-without-content-protection", "apply-design-mutant-certifydeferred"} {
 		group, ok := groupOf[config]

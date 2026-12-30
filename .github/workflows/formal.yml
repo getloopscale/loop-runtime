@@ -144,6 +144,37 @@ jobs:
             script: formal/runs/check.sh
             minutes: 7
             job-minutes: 10
+          # Split on pull request run 52764444163, where these groups took 223s to 561s, close
+          # to 70% of their steps (#1977): runs-commands into the protocol (142s), the mutant of
+          # the ahead report (67s) and the other mutants (15s); runs-late into runs-late (73s)
+          # and runs-late-outputs (198s); runs-live-outside into runs-live-outside-alone (50s)
+          # and runs-live-creates-outside (87s); apply-design-alternate-traffic into
+          # barrier-safety (93s), scale-alternate-traffic-safety (78s) and scale-objects-safety
+          # (52s). Each new limit is its time times 1.6 plus four minutes, at least five.
+          - group: runs-commands-ahead
+            script: formal/runs/check.sh
+            minutes: 6
+            job-minutes: 9
+          - group: runs-commands-mutants
+            script: formal/runs/check.sh
+            minutes: 5
+            job-minutes: 8
+          - group: runs-late-outputs
+            script: formal/runs/check.sh
+            minutes: 10
+            job-minutes: 13
+          - group: runs-live-creates-outside
+            script: formal/runs/check.sh
+            minutes: 7
+            job-minutes: 10
+          - group: apply-design-scale-alternate-traffic
+            script: formal/delivery/check.sh
+            minutes: 7
+            job-minutes: 10
+          - group: apply-design-scale-objects
+            script: formal/delivery/check.sh
+            minutes: 6
+            job-minutes: 9
           - group: runs-mutants
             script: formal/runs/check.sh
             minutes: 12

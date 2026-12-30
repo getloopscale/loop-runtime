@@ -401,15 +401,26 @@ def group_of(scope, config, module):
     before it moved to the deep profile."""
     if scope == "deep":
         return "-"
+    # On pull request run 52764444163 runs-commands took 238s of its 294s budget, 70% of its
+    # 7 minute step: commands-without-ahead-rereported (67s) and the quick mutants have a job each.
+    if config == "commands-without-ahead-rereported":
+        return "runs-commands-ahead"
+    if module == "RunCommands" and config != "runs-commands":
+        return "runs-commands-mutants"
     if module == "RunCommands":
         return "runs-commands"
     if module == "RunDeadline" or config == "runs-outputs":
         return "runs-outputs"
     if config in ("runs-outside", "runs-dark-without-outside", "runs-dark-without-outputs", "runs-retry-without-dark"):
         return "runs-core"
-    if config in ("runs-late", "runs-late-outputs"):
+    # runs-late took 561s on run 52757599459 (runs-late-outputs 198s and runs-late 73s on run
+    # 52764444163), and runs-live-outside 138s of its 210s budget: each check has a job now,
+    # runs-live-creates-outside under its own name like the other liveness checks.
+    if config == "runs-late":
         return "runs-late"
-    if config in ("runs-live-outside-alone", "runs-live-creates-outside"):
+    if config == "runs-late-outputs":
+        return "runs-late-outputs"
+    if config == "runs-live-outside-alone":
         return "runs-live-outside"
     if config.startswith("runs-live-"):
         return config

@@ -1011,6 +1011,7 @@
 2	TestTheSeedRehashesARotatedArgoCDAdminPassword	6.98
 2	TestTheSlowestApplyDesignChecksRunInDifferentGroups	0.18
 2	TestTheSlowestDeliveryChecksRunInDifferentGroups	0.17
+2	TestTheSlowestRunsChecksRunInDifferentGroups	1.00
 2	TestTheSnapshotControllerIsInstalledOnce	0.05
 2	TestTheStagingEdgeServesACustomDomainWhileTheAPIIsDown	4.29
 2	TestTheStagingScreenPassRunsOnAHostWithRoomWhateverItsLoad	1.10
