@@ -33,6 +33,9 @@ func TestProdHostDataPlaneKeysRunsTheSeedJobAfreshAndPrintsItsResult(t *testing.
 		t.Errorf("data-plane-keys applied something other than data-plane-keys.yaml:\n%s", got)
 	}
 	calls := h.stub.calls()
+	if !strings.Contains(calls, "k3s kubectl -n loop-runtime-system logs job/loop-runtime-data-plane-keys --all-containers=true") {
+		t.Errorf("data-plane-keys must print the log of every seed the Job ran, not only its last:\n%s", calls)
+	}
 	del := strings.Index(calls, "k3s kubectl -n loop-runtime-system delete job loop-runtime-data-plane-keys --ignore-not-found --wait=true")
 	apply := strings.Index(calls, "k3s kubectl apply -f -")
 	if del < 0 || apply < 0 || del > apply {

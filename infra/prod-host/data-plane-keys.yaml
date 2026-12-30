@@ -1,17 +1,21 @@
-# The Job `prod-host.sh data-plane-keys` runs after a sync: `loop-runtime-ops seed
-# data-plane-admin-keys`, which gives loop-console the address and platform-admin key of
-# every data-plane service prod-host runs. loopprompt and loopguardrails accept their
+# The Job `prod-host.sh data-plane-keys` runs after a sync, two seeds one after the other.
+# `loop-runtime-ops seed data-plane-admin-keys` gives loop-console the address and
+# platform-admin key of every data-plane service prod-host runs. Then `seed
+# loopprompt-span-export` gives loopprompt looptrace's address and a mint-write key, in the
+# Secret loopprompt-span-export, and rolls loopprompt onto it, so each tenant's prompt spans
+# land in its own looptrace workspace; without that Secret loopprompt runs with tracing off. loopprompt and loopguardrails accept their
 # bootstrap token once, so the key has to be minted by the service and kept; the seed keeps
 # a stored key that still authenticates, mints only where none does, and rolls loop-console
 # once when a key changed. It reaches each service through a port-forward of the API.
 #
-# Its rights are the seed's calls and no more. The Secrets it may read and replace are
-# named one by one: each service's own Secret in loop-runtime-data-plane (its bootstrap
-# token), and <service>-platform-admin in loop-runtime-system. Kubernetes cannot name the
-# object of a create, so the seed may create a Secret in loop-runtime-system, never read
-# one it did not name. Deployments in loop-runtime-data-plane are read by any name: the seed
-# asks for every service it knows, and an absent one is how it learns the service does not
-# run here.
+# Its rights are the seeds' calls and no more. The Secrets they may read and replace are
+# named one by one: each service's own Secret (its bootstrap token) and loopprompt-span-export
+# in loop-runtime-data-plane, and <service>-platform-admin in loop-runtime-system. Kubernetes
+# cannot name the object of a create, so the seeds may create a Secret in either namespace,
+# never read one they did not name. Deployments in loop-runtime-data-plane are read by any
+# name: the seed asks for every service it knows, and an absent one is how it learns the
+# service does not run here. Two Deployments may be patched, by name: loop-console and
+# loopprompt, each rolled onto what the seed wrote.
 #
 # The names are those of the services in dataPlane.services of
 # infra/helmfile/environments/prod-host.yaml, no more and no fewer
@@ -39,10 +43,21 @@ rules:
   - apiGroups: [""]
     resources: ["pods/portforward"]
     verbs: ["create"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["patch"]
+    resourceNames: ["loopprompt"]
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get"]
     resourceNames: ["looptrace", "loopprompt", "loopguardrails"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "update"]
+    resourceNames: ["loopprompt-span-export"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -107,11 +122,34 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
-      containers:
-        - name: seed
+      # The console's keys first, then loopprompt's span export: init containers run in
+      # order, and the Job fails at the first seed that does.
+      initContainers:
+        - name: data-plane-admin-keys
           image: ghcr.io/getloopscale/loopruntime-ops:develop-5c14bdd@sha256:06d2b471d58a50e75ff71d5d0cc8d553b6f6b9e78fc7f1195ee0f21b3d8269e7
           args: ["seed", "data-plane-admin-keys"]
           # The root filesystem is read only; the client's caches go to the scratch volume.
+          env:
+            - name: HOME
+              value: /tmp
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+      containers:
+        - name: loopprompt-span-export
+          image: ghcr.io/getloopscale/loopruntime-ops:develop-5c14bdd@sha256:06d2b471d58a50e75ff71d5d0cc8d553b6f6b9e78fc7f1195ee0f21b3d8269e7
+          args: ["seed", "loopprompt-span-export"]
           env:
             - name: HOME
               value: /tmp

@@ -266,6 +266,7 @@
 1	TestProdHostHasThePreviewTLSOptionBesideItsDefault	0.50
 1	TestProdHostPostgresClientsMountTheServerAuthority	1.00
 1	TestProdHostPostgresDSNsVerifyTheServer	1.00
+1	TestProdHostPromptsSendsItsSpansToLooptrace	6.00
 1	TestProdHostRunsPromptsAndGuardrailsFromItsECR	6.00
 1	TestProdHostServesTheOriginCertificateUnderStrictSNI	1.00
 1	TestProductionKeepsTheUpstreamChartRepositories	0.21

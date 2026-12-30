@@ -8,8 +8,6 @@
 # infra/prod-host/prod-host.sh secrets (infra/prod-host/secrets.json): there is no secret
 # store, so no ExternalSecret. Its admin bootstrap is single use: `prod-host.sh
 # data-plane-keys` spends it on the console's platform-admin key, loopprompt-platform-admin.
-# Its spans go nowhere yet: loop-runtime-ops seed loopprompt-span-export is not run here, so
-# LOOPPROMPT_OTLP_ENDPOINT and its mint key stay unset and tracing is off.
 image:
   repository: {{ required "privateImages.registry is not set" (.Values | get "privateImages.registry" "") }}loopprompt
   tag: {{ required "platformImages.tags.loopprompt is not set" (index .Values.platformImages.tags "loopprompt") | quote }}
@@ -38,6 +36,14 @@ env:
   NODE_ENV: production
 secretEnv:
   - { name: LOOPPROMPT_ADMIN_BOOTSTRAP_TOKEN, key: admin-bootstrap-token }
+  # looptrace's OTLP address and an observability:mint-write key, with which loopprompt mints a
+  # short-lived write key per workspace, so each tenant's prompt spans land in its own
+  # workspace (loop-prompt#67). `prod-host.sh data-plane-keys` writes both with `seed
+  # loopprompt-span-export` and rolls loopprompt. Until then neither is set and tracing is off;
+  # loopprompt refuses to start with the address and no key, which is why both come from one
+  # Secret.
+  - { name: LOOPPROMPT_OTLP_ENDPOINT, secret: loopprompt-span-export, key: otlp-endpoint, optional: true }
+  - { name: LOOPPROMPT_LOOPTRACE_MINT_KEY, secret: loopprompt-span-export, key: mint-key, optional: true }
 
 postgres:
   # The init container that waits for the database; the service's database is external.

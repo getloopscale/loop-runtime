@@ -37,15 +37,19 @@ func TestProdHostSeedRunsThePinnedImage(t *testing.T) {
 	if len(jobs) != 1 {
 		t.Fatalf("data-plane-keys.yaml holds %d Jobs, want 1", len(jobs))
 	}
-	containers, _ := dig(jobs[0], "spec", "template", "spec", "containers").([]any)
-	if len(containers) != 1 {
-		t.Fatalf("the seed Job runs %d containers, want 1", len(containers))
+	// The seeds run one after the other, each step the pinned image: the console's keys
+	// first (an init container), then loopprompt's span export.
+	podSpec := dig(jobs[0], "spec", "template", "spec")
+	steps := append(asList(dig(podSpec, "initContainers")), asList(dig(podSpec, "containers"))...)
+	var seeds [][]string
+	for _, step := range steps {
+		if got, _ := dig(step, "image").(string); got != want {
+			t.Errorf("a seed step runs %q, want the pinned %q", got, want)
+		}
+		seeds = append(seeds, anyStrings(dig(step, "args")))
 	}
-	if got, _ := dig(containers[0], "image").(string); got != want {
-		t.Errorf("the seed Job runs %q, want the pinned %q", got, want)
-	}
-	if got := anyStrings(dig(containers[0], "args")); !slices.Equal(got, []string{"seed", "data-plane-admin-keys"}) {
-		t.Errorf("the seed Job runs %q, want seed data-plane-admin-keys", got)
+	if want := [][]string{{"seed", "data-plane-admin-keys"}, {"seed", "loopprompt-span-export"}}; !slices.EqualFunc(seeds, want, slices.Equal) {
+		t.Errorf("the seed Job runs %q, want %q in that order", seeds, want)
 	}
 	if got := fmt.Sprint(dig(jobs[0], "spec", "backoffLimit")); got != "0" {
 		t.Errorf("the seed Job has backoffLimit %s, want 0: a refused bootstrap would only be refused again", got)
@@ -53,7 +57,10 @@ func TestProdHostSeedRunsThePinnedImage(t *testing.T) {
 }
 
 // The seed may read and replace the Secrets of the services prod-host runs, by name, and
-// no other: each service's own Secret (its bootstrap token) and <service>-platform-admin.
+// no other: each service's own Secret (its bootstrap token), <service>-platform-admin and
+// loopprompt-span-export, the address and key loopprompt sends its spans to looptrace with.
+// It may patch two Deployments, by name: loop-console onto the keys, loopprompt onto the
+// span export.
 func TestProdHostSeedMayTouchTheSecretsOfItsServicesAlone(t *testing.T) {
 	services := environmentStrings(t, prodHost, "dataPlane", "services")
 	var keys []string
@@ -61,9 +68,10 @@ func TestProdHostSeedMayTouchTheSecretsOfItsServicesAlone(t *testing.T) {
 		keys = append(keys, s+"-platform-admin")
 	}
 	want := map[string][]string{
-		"loop-runtime-data-plane": services,
+		"loop-runtime-data-plane": append(slices.Clone(services), "loopprompt-span-export"),
 		"loop-runtime-system":     keys,
 	}
+	patched := map[string][]string{"loop-runtime-data-plane": {"loopprompt"}, "loop-runtime-system": {"loop-console"}}
 	roles := prodHostSeedObjects(t, "Role")
 	if len(roles) != 2 {
 		t.Fatalf("data-plane-keys.yaml holds %d Roles, want one per namespace", len(roles))
@@ -71,8 +79,17 @@ func TestProdHostSeedMayTouchTheSecretsOfItsServicesAlone(t *testing.T) {
 	for _, role := range roles {
 		ns, _ := dig(role, "metadata", "namespace").(string)
 		rules, _ := dig(role, "rules").([]any)
-		var named []string
+		var named, patches []string
 		for _, rule := range rules {
+			if slices.Contains(anyStrings(dig(rule, "resources")), "deployments") {
+				if verbs := anyStrings(dig(rule, "verbs")); slices.ContainsFunc(verbs, func(v string) bool { return v != "get" }) {
+					names := anyStrings(dig(rule, "resourceNames"))
+					if len(names) == 0 {
+						t.Errorf("%s: the seed may %v any Deployment", ns, verbs)
+					}
+					patches = append(patches, names...)
+				}
+			}
 			if !slices.Contains(anyStrings(dig(rule, "resources")), "secrets") {
 				continue
 			}
@@ -81,6 +98,9 @@ func TestProdHostSeedMayTouchTheSecretsOfItsServicesAlone(t *testing.T) {
 				t.Errorf("%s: the seed may %v any Secret", ns, verbs)
 			}
 			named = append(named, names...)
+		}
+		if !slices.Equal(sorted(patches), sorted(patched[ns])) {
+			t.Errorf("%s: the seed may change the Deployments %q, want %q", ns, sorted(patches), sorted(patched[ns]))
 		}
 		if !slices.Equal(sorted(named), sorted(want[ns])) {
 			t.Errorf("%s: the seed may touch the Secrets %q, want those of the services prod-host runs, %q", ns, sorted(named), sorted(want[ns]))

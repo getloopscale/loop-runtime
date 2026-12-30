@@ -140,3 +140,26 @@ func TestProdHostConsoleReadsTheKeysOfPromptsAndGuardrails(t *testing.T) {
 	}
 }
 
+
+// loopprompt sends each tenant's prompt spans to looptrace with the address and mint-write key
+// `seed loopprompt-span-export` writes in loopprompt-span-export (data-plane-keys.yaml). It
+// reads both from that Secret, optional, so the pod starts before the seed has run, and with
+// neither set it refuses nothing and traces nothing.
+func TestProdHostPromptsSendsItsSpansToLooptrace(t *testing.T) {
+	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", prodHost, "loopprompt", environmentOutputs(prodHost)...)
+	want := map[string]string{"LOOPPROMPT_OTLP_ENDPOINT": "otlp-endpoint", "LOOPPROMPT_LOOPTRACE_MINT_KEY": "mint-key"}
+	for _, e := range asList(dig(values, "secretEnv")) {
+		name, _ := dig(e, "name").(string)
+		key, ok := want[name]
+		if !ok {
+			continue
+		}
+		delete(want, name)
+		if secret, _ := dig(e, "secret").(string); secret != "loopprompt-span-export" || dig(e, "key") != key || dig(e, "optional") != true {
+			t.Errorf("%s reads %v/%v (optional %v), want loopprompt-span-export/%s, optional", name, dig(e, "secret"), dig(e, "key"), dig(e, "optional"), key)
+		}
+	}
+	for name := range want {
+		t.Errorf("loopprompt does not read %s", name)
+	}
+}
