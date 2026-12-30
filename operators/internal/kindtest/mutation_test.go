@@ -110,31 +110,33 @@ func TestMutationsAreCaught(t *testing.T) {
 }
 
 // sequenceMutants break the property in the operator the release sequence tests run: in the
-// production effects, or in the lifecycle stand-in.
+// production effects, or in its retirement.
 // They run in a kind cell of their own, with those tests (operator-apply-kind.yml, shard
 // sequences).
 var sequenceMutants = []mutationtest.Mutant{
-	{Name: "the stand-in never retires a root", Edits: []mutationtest.Edit{
-		{File: "release_sequence_lifecycle_test.go", From: "\t\t\tif protected[name] {\n", To: "\t\t\tif protected[name] || true {\n"}},
+	{Name: "the retirement never decides a root", Edits: []mutationtest.Edit{
+		{File: "../releaseapply/routeprobe.go", From: "\t\t\tif !protected[name] {\n", To: "\t\t\tif !protected[name] && false {\n"}},
 		CaughtBy: []string{"TestOkFailFailOkEndsOnTheFourthRelease"},
-		Cause:    "  orphan: "},
+		Cause:    "did not settle"},
 	{Name: "the effects apply over an object their root does not control", Edits: []mutationtest.Edit{
 		{File: "../releaseapply/effects.go", From: "ref.UID == root.UID && ref.Name == root.Name {",
 			To: "ref.UID == root.UID && ref.Name == root.Name || true {"}},
 		CaughtBy: []string{"TestOkFailFailOkEndsOnTheFourthRelease"},
 		Cause:    "  adopted: "},
-	// The operator's roles let it delete a PodDisruptionBudget: the sweep deletes the third
-	// party's, and only the listing of the cell, not the effect log, can tell.
-	{Name: "the stand-in sweeps the budgets no root owns", Edits: []mutationtest.Edit{
-		{File: "release_sequence_lifecycle_test.go", From: "\t\"k8s.io/apimachinery/pkg/runtime/schema\"\n",
-			To: "\tmetav1 \"k8s.io/apimachinery/pkg/apis/meta/v1\"\n\t\"k8s.io/apimachinery/pkg/runtime/schema\"\n"},
-		{File: "release_sequence_lifecycle_test.go", From: "\treturn true, nil\n}\n\n// activeRoots",
-			To: "\tpdbs := l.dyn.Resource(schema.GroupVersionResource{Group: \"policy\", Version: \"v1\", Resource: \"poddisruptionbudgets\"}).Namespace(l.ns)\n" +
+	// The operator's roles let it delete a PodDisruptionBudget: a retirement that sweeps the
+	// budgets no root owns deletes the third party's, and only the listing of the cell, not the
+	// effect log, can tell.
+	{Name: "the retirement sweeps the budgets no root owns", Edits: []mutationtest.Edit{
+		{File: "../releaseapply/routeprobe.go", From: "\tcase len(end) > 0:\n\t\treturn a.deleteStep(ctx, env, end[0].name)\n\t}\n\treturn reconcile.Result{}, nil\n}",
+			To: "\tcase len(end) > 0:\n\t\treturn a.deleteStep(ctx, env, end[0].name)\n\t}\n" +
+				"\tpdbs := a.Dynamic.Resource(schema.GroupVersionResource{Group: \"policy\", Version: \"v1\", Resource: \"poddisruptionbudgets\"}).Namespace(release.Namespace)\n" +
 				"\tif list, err := pdbs.List(ctx, metav1.ListOptions{}); err == nil {\n" +
 				"\t\tfor _, pdb := range list.Items {\n" +
 				"\t\t\tif len(pdb.GetOwnerReferences()) == 0 {\n" +
 				"\t\t\t\t_ = pdbs.Delete(ctx, pdb.GetName(), metav1.DeleteOptions{})\n" +
-				"\t\t\t}\n\t\t}\n\t}\n\treturn true, nil\n}\n\n// activeRoots"}},
+				"\t\t\t}\n\t\t}\n\t}\n\treturn reconcile.Result{}, nil\n}"},
+		{File: "../releaseapply/routeprobe.go", From: "\tmetav1 \"k8s.io/apimachinery/pkg/apis/meta/v1\"\n",
+			To: "\tmetav1 \"k8s.io/apimachinery/pkg/apis/meta/v1\"\n\t\"k8s.io/apimachinery/pkg/runtime/schema\"\n"}},
 		CaughtBy: []string{"TestOkFailFailOkEndsOnTheFourthRelease"},
 		Cause:    "  foreign-deleted: "},
 }
