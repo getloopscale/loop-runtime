@@ -3192,13 +3192,22 @@ BEGIN
 END
 $$;
 
+-- Name: workflow_clock(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_clock() RETURNS timestamp with time zone
+    LANGUAGE sql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+    SELECT clock_timestamp()
+$$;
+
 -- Name: workflow_clock_slot(integer); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.workflow_clock_slot(p_slot_ms integer) RETURNS bigint
     LANGUAGE sql
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
-    SELECT floor(extract(epoch FROM clock_timestamp()) * 1000 / p_slot_ms)::BIGINT
+    SELECT floor(extract(epoch FROM public.workflow_clock()) * 1000 / p_slot_ms)::BIGINT
 $$;
 
 -- Name: workflow_immutable_guard(); Type: FUNCTION; Schema: public; Owner: -
@@ -3388,8 +3397,8 @@ CREATE FUNCTION public.workflow_results_probe() RETURNS void
     AS $$
 BEGIN
     PERFORM public.delivery_worker_call_alone('workflow_results_probe');
-    INSERT INTO public.workflow_results_probes (probed_at) VALUES (clock_timestamp()) ON CONFLICT DO NOTHING;
-    DELETE FROM public.workflow_results_probes p WHERE p.probed_at < clock_timestamp() - interval '1 day';
+    INSERT INTO public.workflow_results_probes (probed_at) VALUES (public.workflow_clock()) ON CONFLICT DO NOTHING;
+    DELETE FROM public.workflow_results_probes p WHERE p.probed_at < public.workflow_clock() - interval '1 day';
 END
 $$;
 
