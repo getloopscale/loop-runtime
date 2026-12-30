@@ -46,8 +46,8 @@ const (
 
 // Serve sets what the routers must serve for c's routes to be proven (Component.serve).
 func (c *Component) Serve(namespace string, snap celldelivery.Snapshot, objects []celldelivery.SnapshotObject, p celldelivery.Placement,
-	rec roots.Record, routeRoots []string) error {
-	return c.serve(namespace, snap, objects, p, rec, routeRoots)
+	rec roots.Record, routeRoots []string, previewPort string) error {
+	return c.serve(namespace, snap, objects, p, rec, routeRoots, previewPort)
 }
 
 // KeepSnapshot writes the release's snapshot to a slot as the effects of a candidate do.
