@@ -246,7 +246,7 @@ const EnvironmentReleaseFinalizer = "runtime.getloopscale.com/environment-releas
 // +kubebuilder:printcolumn:name="Epoch",type=integer,JSONPath=`.spec.epoch`
 // +kubebuilder:printcolumn:name="Revision",type=integer,JSONPath=`.spec.revision`
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.schemaVersion) || (has(self.status) && has(self.status.schemaVersion))",message="status.schemaVersion stays once set: a writer that does not know it may not write or remove the status"
-// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=5"
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=7"
 type EnvironmentRelease struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -324,9 +324,9 @@ const (
 const (
 	// MaxReleaseConditions bounds status.conditions.
 	MaxReleaseConditions = 20
-	// MaxForeignConditions bounds the conditions of other writers, so the three the
-	// operator owns (Ready, Reconciling, Stalled) always fit.
-	MaxForeignConditions = MaxReleaseConditions - 3
+	// MaxForeignConditions bounds the conditions of other writers, so the four the
+	// operator owns (Ready, Reconciling, Stalled, RouteConverged) always fit.
+	MaxForeignConditions = MaxReleaseConditions - 4
 	// MaxStatusMessageLength bounds, in UTF-8 bytes, the message of a condition.
 	MaxStatusMessageLength = 1024
 	// MaxComponentMessageLength bounds, in UTF-8 bytes, the messages of a component and
@@ -500,7 +500,7 @@ type EnvironmentReleaseStatus struct {
 	// +listMapKey=type
 	// +kubebuilder:validation:MaxItems=20
 	// +kubebuilder:validation:XValidation:rule="self.all(c, size(bytes(c.message)) <= 1024)",message="a condition message holds at most 1024 bytes"
-	// +kubebuilder:validation:XValidation:rule="self.filter(c, !(c.type in ['Ready', 'Reconciling', 'Stalled'])).size() <= 17",message="other writers hold at most 17 conditions, so the operator's three always fit"
+	// +kubebuilder:validation:XValidation:rule="self.filter(c, !(c.type in ['Ready', 'Reconciling', 'Stalled', 'RouteConverged'])).size() <= 16",message="other writers hold at most 16 conditions, so the operator's four always fit"
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// CandidateOutcome is how the API ended the operation of a revision the cell holds as
 	// its candidate, as the delivery agent learned it from the API's cell gateway
@@ -509,6 +509,30 @@ type EnvironmentReleaseStatus struct {
 	// writes it.
 	// +optional
 	CandidateOutcome *CandidateOutcome `json:"candidateOutcome,omitempty"`
+	// ConfirmedRevision is the revision the environment's roots record holds confirmed,
+	// absent before the first confirmation. It and CandidateRevision restate that record (the ConfigMap barrier-<environment UID>), and never name a revision
+	// before the record does. The pass that confirms or gives up the candidate writes them
+	// right after the record, and a pass that finds them behind the record writes them before
+	// anything else, so no effect a confirmation allowed goes out while they still name the
+	// confirmed revision as the candidate. A read of the release that names revision R as the
+	// candidate, with an older one confirmed, follows no effect the confirmation of R allowed.
+	// The pass that prepares a candidate writes its objects before the status names it, and
+	// names it at its end.
+	//
+	// They are projections: they count toward no status schema version, so this release
+	// writes them while it writes schema 1 (EnvironmentReleaseStatusWritableSchemaVersion).
+	// An operator that does not know them drops them on its next status write and loses
+	// nothing, since the record holds them; the next operator that knows them writes them
+	// again before any effect.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	ConfirmedRevision int64 `json:"confirmedRevision,omitempty"`
+	// CandidateRevision is the revision the environment's roots record holds as its
+	// candidate, absent when it holds none. The operator writes it as it writes
+	// ConfirmedRevision, in the same status write.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	CandidateRevision int64 `json:"candidateRevision,omitempty"`
 }
 
 // CandidateOutcome is the terminal outcome of the operation of one revision of the

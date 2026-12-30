@@ -27,6 +27,9 @@ type SBOMImage struct {
 	Attempts   int
 	// PendingSince is when its oldest pending row was written.
 	PendingSince time.Time
+	// ProjectDeleting is whether a deletion of the whole project row is under way, which
+	// removes the repositories that hold the image.
+	ProjectDeleting bool
 }
 
 // SBOM is where a finished SBOM is and what it holds.
@@ -57,7 +60,7 @@ func (s *SBOMImageStore) PendingImages(ctx context.Context, maxImages int) ([]SB
 	}
 	images := make([]SBOMImage, 0, len(rows))
 	for _, r := range rows {
-		images = append(images, SBOMImage{TenantID: r.TenantID, ProjectRef: r.ProjectRef, AppName: r.AppName, Digest: r.ImageDigest, Attempts: int(r.Attempts), PendingSince: r.PendingSince.Time})
+		images = append(images, SBOMImage{TenantID: r.TenantID, ProjectRef: r.ProjectRef, AppName: r.AppName, Digest: r.ImageDigest, Attempts: int(r.Attempts), PendingSince: r.PendingSince.Time, ProjectDeleting: r.ProjectDeleting})
 	}
 	return images, nil
 }

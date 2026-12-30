@@ -61,6 +61,9 @@ func (f *fakeDatabasePlatform) record(op string) { f.ops = append(f.ops, op) }
 func (f *fakeDatabasePlatform) Source(context.Context) (Source, error) { return f.source, nil }
 
 func (f *fakeDatabasePlatform) HasCompletedBackup(context.Context) (bool, error) { return true, nil }
+func (f *fakeDatabasePlatform) LatestBackupStart(context.Context) (time.Time, error) {
+	return time.Time{}, nil
+}
 
 func (f *fakeDatabasePlatform) BackupBefore(_ context.Context, t time.Time) (bool, error) {
 	if !t.Equal(restoreTarget) {

@@ -49,6 +49,15 @@ func evictStubs(t *testing.T, runExit int) string {
 			t.Fatal(err)
 		}
 	}
+	// The script reads the Secret with jq, which the run's PATH (the stubs, /usr/bin and /bin)
+	// has only where jq is installed there: the gate's job image has it in /usr/local/bin.
+	jq, err := exec.LookPath("jq")
+	if err != nil {
+		t.Fatalf("tools/admin-evict-tenants.sh needs jq on PATH: %v", err)
+	}
+	if err := os.Symlink(jq, filepath.Join(dir, "jq")); err != nil {
+		t.Fatal(err)
+	}
 	return dir
 }
 

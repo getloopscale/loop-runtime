@@ -153,3 +153,31 @@ func TestTheAgentsClaimsNameGzip(t *testing.T) {
 		t.Fatalf("the agent's client names encodings %v, want gzip", got.SnapshotEncodings)
 	}
 }
+
+// The release operator derives no preview twin unless --router-preview-port names the routers'
+// preview entry point, so routers without one are never sent a twin they would disable, and a
+// port without the TLSOption the twins name is refused at the start instead of stalling every
+// candidate on an invalid snapshot.
+func TestLoadConfigReadsTheReleaseOperatorsPreviewSettings(t *testing.T) {
+	base := []string{"--controller=" + ControllerReleaseOperator, "--operator=system:serviceaccount:loop-runtime-system:cell-operator"}
+	cfg, err := loadConfig(base)
+	if err != nil {
+		t.Fatalf("loadConfig = %v", err)
+	}
+	if cfg.routerPreviewPort != "" || cfg.routerPreviewTLSOption != "preview" {
+		t.Fatalf("preview defaults: port %q, TLSOption %q; want no port and the preview TLSOption", cfg.routerPreviewPort, cfg.routerPreviewTLSOption)
+	}
+	cfg, err = loadConfig(append(base, "--router-preview-port=9002", "--router-preview-tls-option=plain"))
+	if err != nil {
+		t.Fatalf("loadConfig with the preview settings = %v", err)
+	}
+	if cfg.routerPreviewPort != "9002" || cfg.routerPreviewTLSOption != "plain" {
+		t.Fatalf("preview settings: port %q, TLSOption %q; want 9002 and plain", cfg.routerPreviewPort, cfg.routerPreviewTLSOption)
+	}
+	if _, err := loadConfig(append(base, "--router-preview-port=9002", "--router-preview-tls-option=")); !errors.Is(err, errInvalidSetting) || !strings.Contains(err.Error(), "--router-preview-tls-option") {
+		t.Fatalf("loadConfig with a preview port and no TLSOption = %v, want an invalid setting naming --router-preview-tls-option", err)
+	}
+	if _, err := loadConfig(append(base, "--router-preview-tls-option=")); err != nil {
+		t.Fatalf("loadConfig with no preview port and no TLSOption = %v, want it accepted: no twin names one", err)
+	}
+}

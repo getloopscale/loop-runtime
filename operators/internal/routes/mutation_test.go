@@ -32,7 +32,7 @@ var mutants = []mutationtest.Mutant{
 		{File: "probe.go", From: "\tif asked == 0 {\n", To: "\tif asked < 0 {\n"}},
 		CaughtBy: []string{"TestNoRouterToAskProvesNothing"}, Cause: "no router pod"},
 	{Name: "the probe asks one host of the route", Edits: []mutationtest.Edit{
-		{File: "probe.go", From: "\t\tif err := p.servesOn(ctx, pod, way, host, route.Revision); err != nil {\n\t\t\treturn err\n\t\t}\n", To: "\t\tif err := p.servesOn(ctx, pod, way, host, route.Revision); err != nil {\n\t\t\treturn err\n\t\t}\n\t\tbreak\n"}},
+		{File: "probe.go", From: "\t\tif err := p.servesOn(ctx, pod, way, host, route.Revision, route.Instance); err != nil {\n\t\t\treturn err\n\t\t}\n", To: "\t\tif err := p.servesOn(ctx, pod, way, host, route.Revision, route.Instance); err != nil {\n\t\t\treturn err\n\t\t}\n\t\tbreak\n"}},
 		CaughtBy: []string{"TestEveryRouterServingTheInstanceConverges"}, Cause: "want 3 per host"},
 	{Name: "a forward that died is dialed again", Edits: []mutationtest.Edit{
 		{File: "probe.go", From: "\t\t\t// A forward that died refuses the dial: one more forward, for this request.\n\t\t\tway.close()\n", To: "\t\t\t// A forward that died refuses the dial: one more forward, for this request.\n"}},
@@ -211,6 +211,26 @@ var mutants = []mutationtest.Mutant{
 		{File: "weights.go", From: " || r.Rule != rule || !slices.Contains(r.Using, entryPoint) {", To: " || r.Rule != rule {"}},
 		CaughtBy: []string{"TestWeightsNoRouteCarriesAreNotServed"},
 		Cause:    "a weighted route on entry point web"},
+	{Name: "a candidate is asked without its instance header", Edits: []mutationtest.Edit{
+		{File: "probe.go", From: "\tif instance != \"\" {\n\t\treq.Header.Set(InstanceHeader, instance)", To: "\tif instance == \"-\" {\n\t\treq.Header.Set(InstanceHeader, instance)"}},
+		CaughtBy: []string{"TestACandidateIsAskedOnItsPortWithItsInstanceHeader"},
+		Cause:    "want 0a1b2c3d on each"},
+	{Name: "a stable route is asked with an instance header", Edits: []mutationtest.Edit{
+		{File: "probe.go", From: "\tif instance != \"\" {\n\t\treq.Header.Set(InstanceHeader, instance)", To: "\tif true {\n\t\treq.Header.Set(InstanceHeader, \"x\"+instance)"}},
+		CaughtBy: []string{"TestAStableRouteIsAskedWithNoInstanceHeader", "TestACandidateIsAskedOnItsPortWithItsInstanceHeader"},
+		Cause:    "instance headers"},
+	{Name: "a candidate is asked on the Prober's port", Edits: []mutationtest.Edit{
+		{File: "probe.go", From: "\tport := route.Port\n", To: "\tport := \"\"\n"}},
+		CaughtBy: []string{"TestACandidateIsAskedOnItsPortWithItsInstanceHeader"},
+		Cause:    "want 9002 alone"},
+	{Name: "a route is asked on its own port even when it names none", Edits: []mutationtest.Edit{
+		{File: "probe.go", From: "\tif port == \"\" {\n\t\tport = p.Port\n\t}\n", To: ""}},
+		CaughtBy: []string{"TestAStableRouteIsAskedWithNoInstanceHeader"},
+		Cause:    "want 8443"},
+	{Name: "a candidate's failure does not name its instance", Edits: []mutationtest.Edit{
+		{File: "probe.go", From: "\treturn \" for instance \" + instance\n", To: "\treturn \"\"\n"}},
+		CaughtBy: []string{"TestACandidateNotServedNamesItsInstance"},
+		Cause:    "want it to name instance"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

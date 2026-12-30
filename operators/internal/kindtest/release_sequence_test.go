@@ -48,9 +48,8 @@ import (
 // shows them and as the operator's own writes show (releaseprop.Check).
 //
 // The operator is sequenceOperator: the production releaseapply.Reconciler and Applier up to a
-// revision applied or stalled and its confirmation or abandonment on the outcome the release
-// records, and lifecycleStandIn for the retirement of its roots, which no production code does
-// yet. The phase 4 criterion is met once lifecycleStandIn gives way to it.
+// revision applied or stalled, its confirmation or abandonment on the outcome the release
+// records, and the retirement of the roots no revision uses on the passes after it.
 
 // propertySequences is how many sequences TestRandomReleaseSequences runs in CI, from seed
 // firstSeed on. A longer run sets releaseprop.SequencesEnv and releaseprop.FirstSeedEnv (the
@@ -132,7 +131,6 @@ const releaseName = "release"
 // at the first revision, and returns the snapshot as the cell parses it.
 func (e *sequenceEnv) write(t *testing.T, r releaseprop.Release) celldelivery.Snapshot {
 	t.Helper()
-	ctx := context.Background()
 	raw, err := releaseprop.Snapshot(e.params, r)
 	if err != nil {
 		t.Fatal(err)
@@ -141,10 +139,19 @@ func (e *sequenceEnv) write(t *testing.T, r releaseprop.Release) celldelivery.Sn
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.writeSnapshot(t, r.Revision, raw)
+	return s
+}
+
+// writeSnapshot sets the EnvironmentRelease to revision rev with the snapshot raw, as the
+// delivery agent writes it, creating it at the first revision.
+func (e *sequenceEnv) writeSnapshot(t *testing.T, rev int64, raw []byte) {
+	t.Helper()
+	ctx := context.Background()
 	releases := adminDyn.Resource(environmentReleases).Namespace(e.ns)
 	spec := map[string]any{
 		"identity": map[string]any{"tenantID": e.identity.TenantID, "projectID": e.identity.ProjectID, "environmentUID": e.identity.EnvironmentUID},
-		"epoch":    int64(1), "revision": r.Revision, "snapshot": raw,
+		"epoch":    int64(1), "revision": rev, "snapshot": raw,
 	}
 	if e.release == "" {
 		obj := &unstructured.Unstructured{Object: map[string]any{
@@ -156,7 +163,7 @@ func (e *sequenceEnv) write(t *testing.T, r releaseprop.Release) celldelivery.Sn
 			t.Fatalf("the EnvironmentRelease: %v", err)
 		}
 		e.release = created.GetUID()
-		return s
+		return
 	}
 	for {
 		live, err := releases.Get(ctx, releaseName, metav1.GetOptions{})
@@ -165,10 +172,10 @@ func (e *sequenceEnv) write(t *testing.T, r releaseprop.Release) celldelivery.Sn
 		}
 		live.Object["spec"] = spec
 		if _, err = releases.Update(ctx, live, metav1.UpdateOptions{}); err == nil {
-			return s
+			return
 		}
 		if !apierrors.IsConflict(err) {
-			t.Fatalf("revision %d of the EnvironmentRelease: %v", r.Revision, err)
+			t.Fatalf("revision %d of the EnvironmentRelease: %v", rev, err)
 		}
 	}
 }
@@ -405,6 +412,10 @@ func exempt(o releaseprop.Object) string {
 		return "events expire on their own and name no owner"
 	case o.GVR == environmentReleases && o.Name == releaseName:
 		return "the release itself, which the delivery agent writes"
+	case o.GVR.Group == loopruntimev1.GroupVersion.Group && o.GVR.Resource == "releasesnapshots" && slices.Contains(loopruntimev1.ReleaseSnapshotSlots, o.Name):
+		// A slot outlives every root: it keeps the copy of the confirmed revision that a root's
+		// retirement must not take away, so it hangs from no root, like the release.
+		return "the cell's copy of a revision's snapshot, one of the environment's two slots"
 	}
 	return ""
 }

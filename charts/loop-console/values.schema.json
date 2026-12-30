@@ -289,6 +289,16 @@
           "enum": ["", "test", "live"],
           "description": "Mode of the Stripe key (STRIPE_MODE): test refuses sk_live_ and rk_live_ keys at boot, live refuses test keys. Rendered only when set."
         },
+        "stripePrices": {
+          "type": "object",
+          "description": "Stripe price id of each plan checkout sells (STRIPE_PRICE_STARTER, STRIPE_PRICE_PRO, STRIPE_PRICE_TEAM). Not secret. Each is rendered only when set.",
+          "additionalProperties": false,
+          "properties": {
+            "starter": {"type": "string", "pattern": "^(price_[A-Za-z0-9]+)?$"},
+            "pro": {"type": "string", "pattern": "^(price_[A-Za-z0-9]+)?$"},
+            "team": {"type": "string", "pattern": "^(price_[A-Za-z0-9]+)?$"}
+          }
+        },
         "billingReturnUrl": {
           "type": "string",
           "pattern": "^$|^https?://[^\\s]+$",

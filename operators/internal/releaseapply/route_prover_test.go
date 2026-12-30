@@ -99,7 +99,7 @@ func TestAServerIsReadyOnceTheRoutersServeItsHostFromItsInstance(t *testing.T) {
 func TestARouteThatLeadsToTheConfirmedInstanceProvesNothingOfTheCandidate(t *testing.T) {
 	c := releaseapply.Component{Name: "app", Root: celldelivery.SnapshotRoot{Name: "app-workload", Unit: loopruntimev1.OwnershipUnitWorkload}}
 	p := celldelivery.Placement{Roots: map[string]string{"app-workload": "app-workload-r2"}, Serving: map[string]string{"app-workload": "app-workload-r1"}}
-	if err := c.Serve("ns", celldelivery.Snapshot{}, nil, p, roots.Record{}, nil); err != nil {
+	if err := c.Serve("ns", celldelivery.Snapshot{}, nil, p, roots.Record{}, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	if c.Served != nil || !strings.Contains(c.Unserved, "confirmed instance") {

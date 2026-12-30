@@ -22,7 +22,8 @@
 //	        one Deployment is controlled by an OwnershipRoot of that release; the barrier
 //	        record is open at the operator's current leader generation with the Deployment's
 //	        writes admitted and none pending; the namespace has the registry token and no pod
-//	        of the app was refused or failed to pull its image
+//	        of the app was refused or failed to pull its image, as the status of its pods and
+//	        ReplicaSets showed it from before the deploy
 //	step 5  absences: no Argo CD Application of the team on any cluster, no Gitea repository
 //	        of the team, and a build log that shows no git at work
 //	step 6  the public URL answers 200 with the round's marker, and the app times out dialing
@@ -30,11 +31,10 @@
 //	        every address behind them (#1757)
 //	step 7  the CLI's own build request, sent again with its Idempotency-Key, answers the same
 //	        build, and the outbox gets no new revision, operation or command
-//	step 8  a second deploy, with a new marker, makes a second release ACTIVE, so the
-//	        environment has a release to roll back to
-//	step 9  a rollback is refused with 409 ROLLBACK_NOT_SUPPORTED before any release moves:
-//	        the outbox carries no rollback before slice 1, and the second release stays
-//	        ACTIVE (#1658)
+//	step 8  a second deploy, with a new marker and so a new image, makes a second release
+//	        ACTIVE; the public URL answers with the new marker, the first revision's root is
+//	        retired, and no IngressRoute on the preview entry point leads to a Service of the
+//	        retired instance (#1967)
 //
 // The outbox, the operations and the events are read as the platform's background role, in
 // read-only transactions (OpenDeliveryReader): no API route serves them to a tenant.
@@ -106,6 +106,8 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 		// What steps 8 and 9 deploy and roll back.
 		secondMarker    string
 		secondReleaseID string
+		// The OwnershipRoot of the Deployment step 4 found: the first revision's instance.
+		firstRoot string
 		// What step 1 created and step 2 deployed.
 		environmentUID string
 		buildID        string
@@ -114,6 +116,7 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 		namespace      string
 		submission     RecordedRequest
 		delivered      DeliveryState
+		refusals       *AppRefusalWatch
 	)
 
 	must := func(step string, err error) {
@@ -249,6 +252,10 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 
 	It("step 2: deploys the probe app with the loopscale package from npm", func() {
 		Expect(environmentUID).ToNot(BeEmpty(), "step 2 needs the environment of step 1")
+		// Step 4 checks that no pod of the first deploy was refused or failed to pull. The
+		// watch starts before the deploy, so it reads every version of the pods and
+		// ReplicaSets the deploy creates.
+		refusals = WatchAppRefusals(ctx, HostKubectl, HostKubectlStream, cell, ProbeApp)
 		installCtx, cancelInstall := context.WithTimeout(ctx, cliInstallTimeout)
 		defer cancelInstall()
 		installed, err := cli.Run(installCtx, false, "npm", "install", "--no-audit", "--no-fund", "--loglevel=error", "loopscale@"+PublishedCLIVersion)
@@ -344,6 +351,7 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 		root, err := ParseOwnershipRoot(out)
 		must("step 4: the Deployment's root", err)
 		must("step 4", deployment.ControlledByRootOf(root, release))
+		firstRoot = deployment.ControllerName
 
 		out, err = HostKubectl(ctx, "--context", cell, "-n", PlatformNamespace, "get", "configmap", leaderGenerationConfigMap, "-o", "json")
 		must("step 4: read the leader generation", err)
@@ -360,10 +368,9 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 		// and backed off (the pull handoff of #1678).
 		_, err = HostKubectl(ctx, "--context", cell, "-n", namespace, "get", "secret", tenantRegistryTokenSecret, "-o", "name")
 		must("step 4: the registry token of "+namespace, err)
-		out, err = HostKubectl(ctx, "--context", cell, "-n", namespace, "get", "events", "-o", "json")
-		must("step 4: read the namespace's events", err)
-		refused, err := RefusedPodEvents(out)
-		must("step 4: the namespace's events", err)
+		Expect(refusals).ToNot(BeNil(), "step 4 needs the watch step 2 started")
+		refused, err := refusals.Refusals(namespace)
+		must("step 4: watch the pods and ReplicaSets of "+ProbeApp+" on "+cell+" from before the deploy", err)
 		Expect(refused).To(BeEmpty(), "step 4: no pod of %s was refused or failed to pull its image", namespace)
 		By(fmt.Sprintf("step 4: release %s at revision 1, root %s, leader generation %d", release.UID, deployment.ControllerName, leader))
 	})
@@ -432,8 +439,17 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 		Expect(slices.Equal(delivered.Revisions, []int64{1})).To(BeTrue(), "step 7: revision 1 alone")
 	})
 
-	It("step 8: a second deploy makes a second release active", func() {
+	It("step 8: a second deploy makes a second release active, served from its own instance", func() {
 		Expect(releaseID).ToNot(BeEmpty(), "step 8 needs the release of step 3")
+		Expect(firstRoot).ToNot(BeEmpty(), "step 8 needs the root of step 4")
+		// The first instance's Services, read while it serves: once it is retired, no twin on
+		// the preview entry point may still lead to one of them.
+		out, err := HostKubectl(ctx, "--context", cell, "-n", namespace, "get", "services", "-o", "json")
+		must("step 8: list the Services of "+namespace, err)
+		retiring, err := ServicesControlledBy(out, firstRoot)
+		must("step 8: the Services of root "+firstRoot, err)
+		Expect(retiring).ToNot(BeEmpty(), "step 8: root %s controls no Service, so the app's route leads to none of its own", firstRoot)
+
 		secondMarker = marker + "-2"
 		must("step 8: write the second marker", WriteCLIProjectVersion(cli.Dir, secondMarker))
 		deployCtx, cancelDeploy := context.WithTimeout(ctx, cliDeployTimeout)
@@ -456,22 +472,26 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 			secondReleaseID = r.ID
 			return true, ""
 		}))
+		must("", WaitFor(ctx, "step 8: GET "+appURL+"/version answers 200 with "+secondMarker, cliServeTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			code, version, err := ProbeVersion(ctx, env.HTTPClient, appURL)
+			if err != nil {
+				return false, err.Error()
+			}
+			return code == http.StatusOK && version == secondMarker, fmt.Sprintf("HTTP %d, version %q", code, version)
+		}))
+		must("", WaitFor(ctx, "step 8: root "+firstRoot+" of the first revision is retired", deliveredCellTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			out, err := HostKubectl(ctx, "--context", cell, "-n", namespace, "get", "ownershiproots.runtime.getloopscale.com", firstRoot, "--ignore-not-found", "-o", "name")
+			if err != nil {
+				return false, err.Error()
+			}
+			return strings.TrimSpace(out) == "", "the root is still there"
+		}))
+		out, err = HostKubectl(ctx, "--context", cell, "-n", namespace, "get", "ingressroutes.traefik.io", "-o", "json")
+		must("step 8: list the IngressRoutes of "+namespace, err)
+		stale, err := PreviewRoutesTo(out, retiring)
+		must("step 8: the IngressRoutes of "+namespace, err)
+		Expect(stale).To(BeEmpty(), "step 8: twins on the preview entry point lead to the retired instance's Services %v", retiring)
 		By("step 8: release " + secondReleaseID)
 	})
 
-	It("step 9: a rollback is refused for the operator's delivery, not failed", func() {
-		Expect(secondReleaseID).ToNot(BeEmpty(), "step 9 needs the second release of step 8")
-		status, body, err := CurlJSON(ctx, env, http.MethodPost,
-			strings.TrimRight(env.CloudBaseURL, "/")+"/engine/api/v1/projects/"+cellOperatorDeployProject+"/rollback", engine.token,
-			[]byte(fmt.Sprintf(`{"environment":%q}`, ProbeEnvironment)))
-		must("step 9: POST the rollback", err)
-		Expect(status).To(Equal(http.StatusConflict), "step 9: the rollback answered %d %v", status, body)
-		Expect(body["code"]).To(Equal("ROLLBACK_NOT_SUPPORTED"), "step 9: the refusal %v", body)
-		// Refused before any release moved: the second release is still the active one.
-		after, err := engine.Status(ctx, cellOperatorDeployProject, ProbeEnvironment)
-		must("step 9: read the environment after the refusal", err)
-		Expect(after.ActiveRelease).ToNot(BeNil(), "step 9: no active release after the refusal")
-		Expect(after.ActiveRelease.ID).To(Equal(secondReleaseID), "step 9: the active release after the refusal")
-		Expect(strings.EqualFold(after.ActiveRelease.Status, "ACTIVE")).To(BeTrue(), "step 9: release %s is %s after the refusal", secondReleaseID, after.ActiveRelease.Status)
-	})
 })

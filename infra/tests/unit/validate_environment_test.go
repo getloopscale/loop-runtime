@@ -38,7 +38,8 @@ type validateRun struct {
 	seeds      string
 	stagingLog string
 	// order is what seed_token did, one line each, in order: "grant <hash of an address>"
-	// for each address the console was asked to grant, "seed <address>" for each seed.
+	// for each address the console was asked to grant, "seed <address>" for each seed, and
+	// "exchange <identity directory>" for each session exchanged at the console.
 	order string
 	dir   string
 }
@@ -94,7 +95,7 @@ case "$*" in *api/v1/rules*) jq -c "${STORE_RULES:-.}" "$RULES" ;; *clusterIP*) 
   *" logs pod/"*) echo "a line of the service with a-secret-of-the-environment ${PLANTED_IN_LOGS:-}" ;; esac`)
 	writeAppSecret(t, filepath.Join(dir, "github-app.json"))
 	write("bin/curl", `out=/dev/stdout code=200 answer=
-while (( $# )); do case "$1" in -o) out=$2; shift ;; -D) headers=$2; shift ;; -w) status=yes; shift ;; -d) data=$2; shift ;; https://* | http://*) url=$1 ;; esac; shift; done
+while (( $# )); do case "$1" in -o) out=$2; shift ;; -D) headers=$2; shift ;; -H) header=$2; shift ;; -w) status=yes; shift ;; -d) data=$2; shift ;; https://* | http://*) url=$1 ;; esac; shift; done
 # Commit statuses are recorded, one JSON body per line.
 [[ "$url" != */statuses/* ]] || { echo "$data" | tr -d "\n" >>"$RECORD/statuses"; echo >>"$RECORD/statuses"; exit 0; }
 case "$url" in
@@ -106,6 +107,7 @@ case "$url" in
   */v1/auth/session/token)
     # The first EXCHANGE_429 exchanges are refused by the console's rate limit.
     n=$(( $(cat "$RECORD/exchanges" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$RECORD/exchanges"
+    [[ "$header" != @* ]] || echo "exchange $(dirname "${header#@}")" >>"$RECORD/order"
     if (( n <= ${EXCHANGE_429:-0} )); then
       code=429 answer='{"error":"too many requests"}'
       [[ -z "$headers" ]] || printf 'HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\n\r\n' >"$headers"
@@ -261,7 +263,9 @@ func TestStagingLeavesNoJourneyOut(t *testing.T) {
 	if run.err != nil {
 		t.Fatalf("%v\n%s", run.err, run.out)
 	}
-	nowhere := []string{"dp-lens", "dp-memory", "dp-rag", "j26"}
+	// cell-operator-rollback waits for slice 1, the second deploy and the rollback through the
+	// cell operator: it joins a group once each of its steps passes on staging.
+	nowhere := []string{"cell-operator-rollback","dp-lens", "dp-memory", "dp-rag", "j26"}
 	var want []string
 	specs, err := filepath.Glob(filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/*_live_test.go"))
 	if err != nil {
@@ -760,6 +764,41 @@ func TestStagingGrantsTheConsoleAccountBeforeSeedingIt(t *testing.T) {
 	}
 	if strings.Contains(run.kubectl, "admin@getloopscale.com") {
 		t.Errorf("the address reached kubectl in the clear:\n%s", run.kubectl)
+	}
+}
+
+// The API adds a user to a team directly only once the user has a row, which the first exchange
+// of its session at the console makes; without one it invites the address instead. After the
+// 06:00 rebuild the member identity had none, so the Members screen got an invite and never
+// saw its row. The seed exchanges the member's session once, right after seeding it, before any
+// journey or screen adds it to a team.
+func TestStagingSeedExchangesTheMembersSessionRightAfterSeedingIt(t *testing.T) {
+	run := seedTokenRun(t)
+
+	if run.err != nil {
+		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	lines := strings.Split(strings.TrimSpace(run.order), "\n")
+	seed := slices.Index(lines, "seed staging-validate-member@getloopscale.com")
+	exchange := slices.Index(lines, "exchange "+filepath.Join(run.dir, "state/validate/member"))
+	if seed < 0 || exchange != seed+1 {
+		t.Fatalf("the member's session is not exchanged right after its seed (seed at %d, exchange at %d):\n%s", seed, exchange, run.order)
+	}
+	if _, err := os.Stat(filepath.Join(run.dir, "state/validate/member/session")); err != nil {
+		t.Errorf("the exchange took the member's session away from where the journeys read it: %v", err)
+	}
+}
+
+// A member whose session the console refuses to exchange has no row, and every screen and
+// journey that adds it to a team would fail later and further from the cause: the seed fails.
+func TestStagingSeedFailsWhenTheMembersSessionIsNotExchanged(t *testing.T) {
+	run := seedTokenRun(t, "EXCHANGE_429=1000")
+
+	if run.err == nil {
+		t.Fatalf("a member session the console never exchanged passed:\n%s", run.out)
+	}
+	if strings.Contains(run.order, "seed staging-validate-peer@getloopscale.com") {
+		t.Errorf("the seed went on to the peer after the member's exchange failed:\n%s", run.order)
 	}
 }
 

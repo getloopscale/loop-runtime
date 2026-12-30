@@ -6,6 +6,7 @@ package roots
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -131,6 +132,52 @@ func (r Record) reuse(c Component, revision int64) (string, bool) {
 	}
 	sort.Strings(names)
 	return names[0], true
+}
+
+// Written records that a pass of revision, the confirmed or the candidate one, wrote every
+// object of the roots of its snapshot: a root it reuses from an earlier revision references,
+// from then on, the roots revision's components refer to. components are revision's, as
+// Prepare got them.
+func (s *Store) Written(ctx context.Context, environment string, generation, revision int64, components []Component) error {
+	if err := validRevision(revision); err != nil {
+		return err
+	}
+	return s.change(ctx, environment, func(b barrier.Record, r *Record) (bool, error) {
+		if err := leading(b, generation); err != nil {
+			return false, err
+		}
+		if revision != r.Confirmed && revision != r.Candidate {
+			return false, fmt.Errorf("roots: revision %d is neither the confirmed (%d) nor the candidate (%d)", revision, r.Confirmed, r.Candidate)
+		}
+		snapshot := r.Snapshots[revision]
+		changed := false
+		for _, c := range components {
+			name, ok := snapshot[c.Name]
+			if !ok {
+				return false, fmt.Errorf("roots: revision %d has no component %s", revision, c.Name)
+			}
+			refs := make([]string, 0, len(c.RefersTo))
+			for _, ref := range c.RefersTo {
+				target, ok := snapshot[ref]
+				if !ok {
+					return false, fmt.Errorf("roots: component %s of revision %d refers to %s, which it has not", c.Name, revision, ref)
+				}
+				refs = append(refs, target)
+			}
+			root := r.Roots[name]
+			if root.WrittenBy() == revision && slices.Equal(root.Refs, refs) {
+				continue
+			}
+			root.Refs = refs
+			root.Written = 0
+			if root.Revision != revision {
+				root.Written = revision
+			}
+			r.Roots[name] = root
+			changed = true
+		}
+		return changed, nil
+	})
 }
 
 // Ready records the UID of the root object. A Preparing root becomes Retained. A Retiring

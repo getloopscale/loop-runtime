@@ -12,6 +12,9 @@ import (
 // The negative controls: each mutant breaks one guard of the production code and names the
 // tests that must fail with it, and what they must say (see package mutationtest).
 var mutants = []mutationtest.Mutant{
+	{Name: "a candidate's routes are read as leading to its own instance", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\t\t\t\tserved = celldelivery.InstanceName(base, p.Serving[r.Name])", To: "\t\t\t\tserved = celldelivery.InstanceName(base, p.Roots[r.Name])"}},
+		CaughtBy: []string{"TestASecondRevisionOfAServerHasARoute"}, Cause: "want a server whose expectation holds the digest of its route"},
 	{Name: "the note of a wait grows past what an Event takes", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "+room > eventNoteLimit {", To: "+room > 1<<20 {"}},
 		CaughtBy: []string{"TestTheNoteOfAWaitFitsAnEvent"},
@@ -21,7 +24,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestAnUnansweredRootCreateIsNotSentAgain"},
 		Cause:    "reported nothing on the release"},
 	{Name: "a candidate is proven through the routes of the confirmed instance", Edits: []mutationtest.Edit{
-		{File: "componenthealth.go", From: "\tif p.Serving[c.Root.Name] != p.Roots[c.Root.Name] {\n", To: "\tif false {\n"}},
+		{File: "componenthealth.go", From: "\tcandidate := p.Serving[c.Root.Name] != p.Roots[c.Root.Name]\n", To: "\tcandidate := false\n"}},
 		CaughtBy: []string{"TestARouteThatLeadsToTheConfirmedInstanceProvesNothingOfTheCandidate"},
 		Cause:    "want none, the confirmed instance serving"},
 	{Name: "a route the routers do not serve from the instance yet fails the read", Edits: []mutationtest.Edit{
@@ -76,7 +79,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestARoleWithNoRuleIsReadAgainSlowly"},
 		Cause:    "want 30s"},
 	{Name: "the effects never certify the components they applied", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\treturn a.certify(ctx, release, long)", To: "\t_ = long\n\treturn reconcile.Result{}, nil"}},
+		{File: "effects.go", From: "\tcertified, err := a.certify(ctx, release, long)", To: "\t_ = long\n\tcertified, err := reconcile.Result{}, error(nil)"}},
 		CaughtBy: []string{"TestAWorkerIsReadyOnlyOnceItsReplicasAre"},
 		Cause:    "no pass recorded the health of the components"},
 	{Name: "a Deployment another root controls is taken for the component's", Edits: []mutationtest.Edit{
@@ -103,7 +106,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestAWorkerIsReadyOnlyOnceItsReplicasAre"},
 		Cause:    "a component on its way is read again after 30s"},
 	{Name: "every object of the routes is taken for a route to the component", Edits: []mutationtest.Edit{
-		{File: "componenthealth.go", From: `if o.GetKind() == "IngressRoute" && routesTo(o, svc.GetName()) {`, To: `if o != nil {`}},
+		{File: "componenthealth.go", From: `if o.GetKind() == "IngressRoute" && routesTo(o, served) {`, To: `if o != nil && served != "" {`}},
 		CaughtBy: []string{"TestTheProverIsAskedAboutTheServersOwnObjects"},
 		Cause:    "want Deployment"},
 	{Name: "a route of more than hosts is asked by its hosts", Edits: []mutationtest.Edit{
@@ -127,11 +130,11 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestServedRoutesNeedTheServingRevisionOnRecord"},
 		Cause:    "want the serving root's revision missing from the record"},
 	{Name: "a domain's routes are left out", Edits: []mutationtest.Edit{
-		{File: "served_routes.go", From: "if u.GetKind() != \"IngressRoute\" || (units[o.Root] != loopruntimev1.OwnershipUnitRoutes && units[o.Root] != loopruntimev1.OwnershipUnitDomain) {", To: "if u.GetKind() != \"IngressRoute\" || units[o.Root] != loopruntimev1.OwnershipUnitRoutes {"}},
+		{File: "served_routes.go", From: "!preview && units[o.Root] != loopruntimev1.OwnershipUnitRoutes && units[o.Root] != loopruntimev1.OwnershipUnitDomain {", To: "!preview && units[o.Root] != loopruntimev1.OwnershipUnitRoutes {"}},
 		CaughtBy: []string{"TestServedRoutesAreTheStableRoutesWithTheServingRevision"},
 		Cause:    "want [{Namespace:app"},
 	{Name: "the routes are written before the revision Middleware they name", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "for _, o := range workloadsFirst(snap, objects) {", To: "for _, o := range objects {"}},
+		{File: "effects.go", From: "a.applyObjects(ctx, w, release, scaled, workloadsFirst(snap, objects), owners)", To: "a.applyObjects(ctx, w, release, scaled, objects, owners)"}},
 		CaughtBy: []string{"TestNoRouteNamesARevisionMiddlewareTheNamespaceDoesNotHold"},
 		Cause:    "which the namespace did not hold"},
 	{Name: "a route names the revision Middleware of a serving instance that has none", Edits: []mutationtest.Edit{
@@ -191,6 +194,123 @@ var mutants = []mutationtest.Mutant{
 		{File: "../barrier/hold.go", From: "if existing.DeletionTimestamp != nil {", To: "if false && existing.DeletionTimestamp != nil {"}},
 		CaughtBy: []string{"TestABindingThatIsNotTheOperatorsHoldStopsTheEnvironment"},
 		Cause:    "want ErrNotHeld"},
+	{Name: "the candidate is abandoned before the restore", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tend, err := a.writeShared(ctx, release, rec, rec.Confirmed)", To: "\tif err := a.Roots.Abandon(ctx, env, a.Generation, revision); err != nil {\n\t\treturn err\n\t}\n\tif rec.Confirmed != 0 {\n\t\tend, err := a.writeShared(ctx, release, rec, rec.Confirmed)"}},
+		CaughtBy: []string{"TestARestoreThatFailsLeavesTheCandidateOnRecord"},
+		Cause:    "after a failed restore the record's candidate is 0"},
+	{Name: "the abandonment restores nothing", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tend, err := a.writeShared(ctx, release, rec, rec.Confirmed)", To: "\tif false {\n\t\tend, err := a.writeShared(ctx, release, rec, rec.Confirmed)"}},
+		CaughtBy: []string{"TestAnAbandonedCandidateLeavesTheConfirmedReplicasOnASharedRoot"},
+		Cause:    "want revision 1's 2"},
+	{Name: "the copy is taken from the spec at the confirmation", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tif _, err := a.snapshotCopy(ctx, release.Namespace, env, revision); err != nil {\n\t\treturn fmt.Errorf(\"confirm revision %d: %w\", revision, err)\n\t}", To: "\tif err := a.keepSnapshot(ctx, a.writer(env), release, roots.Record{}); err != nil {\n\t\treturn fmt.Errorf(\"confirm revision %d: %w\", revision, err)\n\t}"}},
+		CaughtBy: []string{"TestARevisionWithoutACopyIsNotConfirmed"},
+		Cause:    "want ErrNoSnapshotCopy"},
+	{Name: "a slot overwrites the confirmed copy", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\t\tcase s != nil && rec.Confirmed != 0 && s.Spec.Revision == rec.Confirmed:", To: "\t\tcase false:"}},
+		CaughtBy: []string{"TestAnAbandonedCandidateLetsTheNextRevisionPrepare"},
+		Cause:    "the pass of revision 3: "},
+	{Name: "the confirmation leaves the deferred objects to a pass", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tend, err := a.writeShared(ctx, release, rec, revision)", To: "\tif false {\n\t\tend, err := a.writeShared(ctx, release, rec, revision)"}},
+		CaughtBy: []string{"TestAConfirmationWritesTheDeferredObjectsWhenTheSpecMovedOn"},
+		Cause:    "after its confirmation revision 2 runs 2 replicas"},
+	{Name: "the confirmation writes from the confirmed copy", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "end, err := a.writeShared(ctx, release, rec, revision)", To: "end, err := a.writeShared(ctx, release, rec, rec.Confirmed)"}},
+		CaughtBy: []string{"TestAConfirmationWritesTheDeferredObjectsWhenTheSpecMovedOn"},
+		Cause:    "after its confirmation revision 2 runs 2 replicas"},
+	{Name: "the record confirms before the deferred objects are written", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tend, err := a.writeShared(ctx, release, rec, revision)", To: "\tif err := a.Roots.Confirm(ctx, env, a.Generation, revision); err != nil {\n\t\treturn err\n\t}\n\tif rec.Confirmed != 0 {\n\t\tend, err := a.writeShared(ctx, release, rec, revision)"},
+		{File: "restore.go", From: "\tif err := a.Roots.Confirm(ctx, env, a.Generation, revision); err != nil {\n\t\treturn err\n\t}\n\treturn a.endConfirmRefusal(ctx, release)", To: "\treturn a.endConfirmRefusal(ctx, release)"}},
+		CaughtBy: []string{"TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused"},
+		Cause:    "after the refused confirmation the record confirms 2"},
+	{Name: "a refused confirmation leaves no stall", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\t\t\tif _, err := a.stall(ctx, release, ReasonConfirmRefused, refused); err != nil {", To: "\t\t\tif err := error(nil); err != nil {"}},
+		CaughtBy: []string{"TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused"},
+		Cause:    "Stalled after the refused confirmation"},
+	{Name: "a repeated confirmation is refused once a newer revision is the candidate", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tif rec.Confirmed == revision {\n\t\treturn a.endConfirmRefusal(ctx, release)", To: "\tif rec.Confirmed == revision && rec.Candidate == 0 {\n\t\treturn a.endConfirmRefusal(ctx, release)"}},
+		CaughtBy: []string{"TestAConfirmationWritesTheDeferredObjectsWhenTheSpecMovedOn"},
+		Cause:    "confirm revision 2 again with revision 3 the candidate"},
+	{Name: "the confirmation that goes through keeps the refusal", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\treturn a.endConfirmRefusal(ctx, release)\n}\n\n// endConfirmRefusal", To: "\treturn nil\n}\n\n// endConfirmRefusal"}},
+		CaughtBy: []string{"TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused"},
+		Cause:    "Stalled after the confirmation that went through"},
+	{Name: "a refused confirmation stalls the generation's passes", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\t\t\tif _, err := a.stall(ctx, release, ReasonConfirmRefused, refused); err != nil {", To: "\t\t\tif _, err := a.stall(ctx, release, end.stall, refused); err != nil {"}},
+		CaughtBy: []string{"TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused"},
+		Cause:    "Stalled after the refused confirmation"},
+	{Name: "a settled success confirms the record alone", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\t\terr = a.Confirm(ctx, release, candidate)", To: "\t\t\terr = a.Roots.Confirm(ctx, env, a.Generation, candidate)"}},
+		CaughtBy: []string{"TestASettledSuccessWritesTheDeferredObjects", "TestARefusedSettlementIsRetriedAndNeverGivesUpTheCandidate"},
+		Cause:    "want its own 3 and one"},
+	{Name: "a settled end gives up the record alone", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\t\terr = a.Abandon(ctx, release, candidate)", To: "\t\t\terr = a.Roots.Abandon(ctx, env, a.Generation, candidate)"}},
+		CaughtBy: []string{"TestASettledEndLeavesTheConfirmedReplicasOnASharedRoot"},
+		Cause:    "want revision 1's 2"},
+	{Name: "a refused settlement gives up the candidate", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\t\terr = a.Confirm(ctx, release, candidate)", To: "\t\t\tif err = a.Confirm(ctx, release, candidate); errors.Is(err, ErrConfirmRefused) {\n\t\t\t\terr = a.Abandon(ctx, release, candidate)\n\t\t\t}"}},
+		CaughtBy: []string{"TestARefusedSettlementIsRetriedAndNeverGivesUpTheCandidate"},
+		Cause:    "want the step ended with"},
+	{Name: "certification-ignores-deferred-conflict", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "\tif deferred != \"\" {", To: "\tif false {"}},
+		CaughtBy: []string{"TestARevisionWhoseDeferredObjectsCannotBeWrittenIsNotCertified"},
+		Cause:    "want False, DeferredWriteRefused"},
+	{Name: "a component not ready hides the deferred refusal", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "\tif deferred != \"\" {\n\t\treturn metav1.ConditionFalse, ReasonDeferredWriteRefused", To: "\tif deferred != \"\" && len(st.Components) == len(declared) && st.Components[0].State == loopruntimev1.ComponentReady {\n\t\treturn metav1.ConditionFalse, ReasonDeferredWriteRefused"}},
+		CaughtBy: []string{"TestADeferredRefusalOutranksAComponentNotReady"},
+		Cause:    "Ready with a component progressing and the deferred objects refused"},
+	{Name: "the certification's dry run sees no conflict", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tend, err := a.dryRunObjects(ctx, release, scaled, objects, owners)\n\tif err != nil || end.stall == \"\" {", To: "\t_, _, _ = scaled, objects, owners\n\tend, err := passEnd{}, error(nil)\n\tif err != nil || end.stall == \"\" {"}},
+		CaughtBy: []string{"TestTheCertificationSeesADeferredObjectAnotherOwnerHolds"},
+		Cause:    "the refusal over another owner's PodDisruptionBudget"},
+	{Name: "the shared roots are written before their dry run", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tif end, err := a.dryRunObjects(ctx, release, scaled, written, owners); err != nil || end.stall != \"\" {", To: "\tif end, err := (passEnd{}), error(nil); err != nil || end.stall != \"\" {"}},
+		CaughtBy: []string{"TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused"},
+		Cause:    "nothing written"},
+	{Name: "a candidate creates an object only it has under a shared root", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tobjects, running, err := a.deferredOnSharedRoots(ctx, release, names, objects)\n\tif err != nil {", To: "\t_, running, err := a.deferredOnSharedRoots(ctx, release, names, objects)\n\trunning = nil\n\tif err != nil {"}},
+		CaughtBy: []string{"TestACandidateDefersASharedRootWhereItHasAnObjectOfItsOwn"},
+		Cause:    "before its confirmation"},
+	{Name: "the copy is not kept at preparation", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t} else if rec.Candidate == release.Spec.Revision {\n\t\tif err := a.keepSnapshot(", To: "\t} else if false {\n\t\tif err := a.keepSnapshot("}},
+		CaughtBy: []string{"TestAnAbandonedCandidateLeavesTheConfirmedReplicasOnASharedRoot"},
+		Cause:    "confirm revision 1"},
+	{Name: "the replaced instance is retired before the routers serve the new one", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "if converged, res, err := a.routesConverged(ctx, release, served, servedErr); !converged || err != nil {", To: "if converged, res, err := true, (reconcile.Result{}), error(nil); !converged || err != nil {"}},
+		CaughtBy: []string{"TestTheReplacedInstanceIsRetiredOnlyOnceTheRouteServesTheNewOne", "TestNoProbeRetiresNothing"},
+		Cause:    "want Retained"},
+	{Name: "a route the routers do not serve yet is taken for converged", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "\t\tif err == nil {\n\t\t\tcontinue\n\t\t}", To: "\t\tif err == nil || true {\n\t\t\tcontinue\n\t\t}"}},
+		CaughtBy: []string{"TestTheReplacedInstanceIsRetiredOnlyOnceTheRouteServesTheNewOne"},
+		Cause:    "while the routers serve it"},
+	{Name: "the release never says RouteNotConverged", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "a.now().Sub(c.LastTransitionTime.Time) >= a.routeDeadline() {", To: "a.now().Sub(c.LastTransitionTime.Time) >= a.routeDeadline()+1e18 {"}},
+		CaughtBy: []string{"TestARouteThatDoesNotConvergeInTimeKeepsTheReplacedInstance"},
+		Cause:    "want False RouteNotConverged"},
+	{Name: "the deadline counts from nothing", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "a.now().Sub(c.LastTransitionTime.Time) >= a.routeDeadline() {", To: "a.now().Sub(c.LastTransitionTime.Time) >= 0 {"}},
+		CaughtBy: []string{"TestARouteThatDoesNotConvergeInTimeKeepsTheReplacedInstance"},
+		Cause:    "want False RouteConverging"},
+	{Name: "the deadline of an earlier revision counts", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "c != nil && c.ObservedGeneration != release.Generation {\n\t\tmeta.RemoveStatusCondition", To: "c != nil && false {\n\t\tmeta.RemoveStatusCondition"}},
+		CaughtBy: []string{"TestADeadlineOfAnEarlierRevisionDoesNotCount"},
+		Cause:    "want False RouteConverging"},
+	{Name: "the retirement writes the status on the read the certification wrote over", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "retired, err := a.retire(ctx, current, snap, objects, placement)", To: "retired, err := a.retire(ctx, release, snap, objects, placement)"}},
+		CaughtBy: []string{"TestTheRouteConditionFollowsTheCertificationOfTheSamePass"},
+		Cause:    "the apply conflicts with the object as it now is"},
+	{Name: "the stall of an ended revision asks for no pass that retires its candidate's roots", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\treturn reconcile.Result{RequeueAfter: nextStep}, nil\n\t}\n\t// The hold is what the absence proof stands on", To: "\t\treturn reconcile.Result{}, nil\n\t}\n\t// The hold is what the absence proof stands on"}},
+		CaughtBy: []string{"TestTheRootsOfAGivenUpCandidateAreRetiredWhileItsRevisionHasEnded"},
+		Cause:    "asks for no next pass"},
+	{Name: "a pass of a candidate retires the revision the core still serves", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "if rec.Candidate != 0 || rec.Confirmed != release.Spec.Revision {", To: "if rec.Confirmed == 0 {"}},
+		CaughtBy: []string{"TestNothingIsRetiredBeforeTheCoreActivatesTheCandidate"},
+		Cause:    "no root is retired while revision 2 is being prepared"},
+	{Name: "no probe proves the route", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "\t\tif a.RouteConvergence == nil {\n\t\t\terr = fmt.Errorf(\"%w: the operator has no route probe\", routes.ErrNotConverged)", To: "\t\tif a.RouteConvergence == nil {\n\t\t\terr = nil"}},
+		CaughtBy: []string{"TestNoProbeRetiresNothing"},
+		Cause:    "RouteConverging"},
 	{Name: "a status write goes on over an attempt a lost answer left", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\topen, err := a.openAttempts(ctx, release, env, w)\n\tif err != nil {\n\t\treturn nil, err\n\t}", To: "\topen, err := []barrier.OpenAttempt(nil), error(nil)\n\t_ = a.openAttempts\n\tif err != nil {\n\t\treturn nil, err\n\t}"}},
 		CaughtBy: []string{"TestAStatusWriteAfterALostAnswerEndsItFirst"},
@@ -214,7 +334,7 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the reconciler leaves a status held by an attempt", Edits: []mutationtest.Edit{
 		{File: "reconciler.go", From: "if barrier.HeldByAttempts(release, \"status\") {", To: "if false && barrier.HeldByAttempts(release, \"status\") {"}},
 		CaughtBy: []string{"TestTheReconcilerHandsBackAStatusLeftWithAnAttempt"},
-		Cause:    "entries of attempts left on the status after the reconciler's passes"},
+		Cause:    "the pass after the cut hand back"},
 	{Name: "the reconciler's intent goes around the barrier", Edits: []mutationtest.Edit{
 		{File: "reconciler.go", From: "r.Effects.RecordStatus(ctx, release, d.Status)", To: "RecordStatus(ctx, r.Client, release, d.Status)"}},
 		CaughtBy: []string{"TestTheReconcilersStatusWritesGoThroughTheBarrier"},
@@ -559,7 +679,7 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the effects never end what an earlier pass left open", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\topen, err := a.openAttempts(ctx, release, env, w)\n\tif err != nil {\n\t\treturn reconcile.Result{}, err", To: "\topen, err := []barrier.OpenAttempt(nil), error(nil)\n\t_ = a.openAttempts\n\tif err != nil {\n\t\treturn reconcile.Result{}, err"}},
 		CaughtBy: []string{"TestRootStoredWithoutItsUIDIsAdopted"},
-		Cause:    "attempts left open"},
+		Cause:    "left open by the pass before"},
 	{Name: "a root's UID that never reached the record is ignored", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tif err := a.Roots.Ready(ctx, env, name, want.UID); err != nil {\n\t\treturn nil, err\n\t}\n\treturn want, nil", To: "\t_ = a.Roots.Ready(ctx, env, name, want.UID)\n\treturn want, nil"}},
 		CaughtBy: []string{"TestNoObjectIsSentBeforeItsRootIsOnRecord"},
@@ -573,7 +693,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestAStalledGenerationHasNoFurtherEffect"},
 		Cause:    "a stalled generation wrote"},
 	{Name: "a field another manager owns is retried", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\t\tcase errors.Is(err, barrier.ErrFieldOwned):\n\t\t\treturn a.stall(ctx, release, ReasonFieldOwned, err)\n", To: ""}},
+		{File: "effects.go", From: "\t\tcase errors.Is(err, barrier.ErrFieldOwned):\n\t\t\treturn passEnd{stall: ReasonFieldOwned, cause: err}, nil, nil\n", To: ""}},
 		CaughtBy: []string{"TestAFieldAnotherManagerOwnsStallsTheRevision"},
 		Cause:    "want True with reason FieldOwned"},
 	{Name: "the release finalizer is fenced", Edits: []mutationtest.Edit{
@@ -673,11 +793,11 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestObjectOfAnotherRootOfTheEnvironmentIsNotWritten"},
 		Cause:    "want True with reason ObjectNotOwned"},
 	{Name: "a pass declares the replicas of an autoscaled Deployment", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\t\t\tcelldelivery.LeaveReplicasToTheAutoscaler(obj, o.Root, scaled, live)\n", To: "\t\t\t_ = live\n"}},
+		{File: "effects.go", From: "\tcelldelivery.LeaveReplicasToTheAutoscaler(obj, root, scaled, live)\n", To: "\t_ = live\n"}},
 		CaughtBy: []string{"TestAPassLeavesTheReplicasOfAnAutoscaledDeploymentToItsAutoscaler"},
 		Cause:    "the pass after the scale up stalled the release"},
 	{Name: "the health read dry-runs the replicas the autoscaler owns", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\t\tif scaled[o.Root] == obj.GetName()", To: "\t\trendered := obj.DeepCopy()\n\t\tif scaled[o.Root] == obj.GetName()"},
+		{File: "effects.go", From: "\t\tif err := a.leaveReplicas(ctx, obj, o.Root, scaled); err != nil {", To: "\t\trendered := obj.DeepCopy()\n\t\tif err := a.leaveReplicas(ctx, obj, o.Root, scaled); err != nil {"},
 		{File: "effects.go", From: "append(applied[o.Root], obj.DeepCopy())", To: "append(applied[o.Root], rendered)"}},
 		CaughtBy: []string{"TestAnAutoscaledComponentIsReadyAtTheReplicasOfItsAutoscaler"},
 		Cause:    "want both ready"},
@@ -685,14 +805,31 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "\t\tcase apierrors.IsInvalid(err):\n", To: "\t\tcase apierrors.IsInvalid(err) && false:\n"}},
 		CaughtBy: []string{"TestAnObjectTheAPIServerRefusesStallsTheRevision"},
 		Cause:    "PodDisruptionBudget.policy \"web-config\" is invalid"},
+	{Name: "the cell refuses a snapshot of exactly MaxSnapshotBytes", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tif len(snapshot) > cellapi.MaxSnapshotBytes {\n", To: "\tif len(snapshot) >= cellapi.MaxSnapshotBytes {\n"}},
+		CaughtBy: []string{"TestTheCellKeepsASnapshotOfAtMostMaxSnapshotBytes"}, Cause: "at the limit: keep a snapshot of 524288 bytes"},
+	{Name: "the cell keeps a snapshot one byte over MaxSnapshotBytes", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tif len(snapshot) > cellapi.MaxSnapshotBytes {\n", To: "\tif len(snapshot) > cellapi.MaxSnapshotBytes+1 {\n"}},
+		CaughtBy: []string{"TestTheCellKeepsASnapshotOfAtMostMaxSnapshotBytes"}, Cause: "one byte over the limit: keep a snapshot of 524289 bytes"},
+	{Name: "a restore reads its copy as canonical JSON", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tcanonical, err := cellapi.DecodeStoredSnapshot(raw)\n", To: "\tcanonical, err := raw, error(nil)\n"}},
+		// The pass of revision 2 reads the confirmed copy for the roots it shares, before the
+		// abandon: it is the first to fail.
+		CaughtBy: []string{"TestAnAbandonedCandidateIsRestoredFromAGzipCopy"}, Cause: "the pass of revision 2: snapshot is not valid"},
+	{Name: "the dry run of a shared root declares the autoscaler's replicas", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\t\tif err := a.leaveReplicas(ctx, obj, o.Root, scaled); err != nil {\n\t\t\treturn passEnd{}, err\n\t\t}\n", To: ""}},
+		CaughtBy: []string{"TestADeferredWriteOnAnAutoscaledRootLeavesTheReplicasToTheAutoscaler"}, Cause: "want it confirmed"},
+	{Name: "a deferred root is read from no object", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tfor _, o := range running {\n", To: "\tfor _, o := range running[:0] {\n"}},
+		CaughtBy: []string{"TestACandidateWithADeferredRootIsReadFromTheObjectsThatRun"}, Cause: "want it read from the confirmed revision's Deployment"},
 	{Name: "a candidate's objects keep their base names", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\tfor _, o := range objects {", To: "\tobjects = snap.Objects\n\tfor _, o := range objects {"}},
+		{File: "effects.go", From: "\t\tobjects = append(objects, twins...)\n\t}\n\tobjects, running, err := a.deferredOnSharedRoots(", To: "\t\tobjects = append(objects, twins...)\n\t}\n\tobjects = snap.Objects\n\tobjects, running, err := a.deferredOnSharedRoots("}},
 		CaughtBy: []string{"TestAChangedWorkloadIsPreparedBesideTheConfirmedOne"}, Cause: "revision 2 stalled"},
 	{Name: "the routes of a candidate lead to its own instance", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "if served, ok := confirmed[r.Name]; ok && rec.Confirmed != 0 {", To: "if served, ok := confirmed[r.Name]; ok && false {"}},
 		CaughtBy: []string{"TestAChangedWorkloadIsPreparedBesideTheConfirmedOne"}, Cause: "the stable route leads to Service"},
 	{Name: "a candidate is confirmed whatever its outcome", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "if out.Outcome == loopruntimev1.CandidateSucceeded {\n\t\t\terr = a.Roots.Confirm(", To: "if out.Outcome != \"\" {\n\t\t\terr = a.Roots.Confirm("}},
+		{File: "effects.go", From: "if out.Outcome == loopruntimev1.CandidateSucceeded {\n\t\t\terr = a.Confirm(", To: "if out.Outcome != \"\" {\n\t\t\terr = a.Confirm("}},
 		CaughtBy: []string{"TestAnEndedCandidateIsGivenUpAndItsRevisionStalls"}, Cause: "want nothing confirmed and no candidate"},
 	{Name: "a candidate is settled on the outcome of another revision", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "out != nil && out.Revision == candidate {", To: "out != nil {"}},
@@ -701,7 +838,7 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "return reconcile.Result{}, candidate != release.Spec.Revision, nil", To: "return reconcile.Result{}, false, nil"}},
 		CaughtBy: []string{"TestACandidateTheSpecMovedPastHoldsTheRecord"}, Cause: "settle let a new revision go on"},
 	{Name: "the reconciler admits before it settles", Edits: []mutationtest.Edit{
-		{File: "reconciler.go", From: "	if release.DeletionTimestamp == nil {\n\t\tif res, done, err := r.Effects.Settle(ctx, release); err != nil || done {", To: "	if release.DeletionTimestamp == nil && release.Status.Intent != nil && release.Status.Intent.Revision == release.Spec.Revision {\n\t\tif res, done, err := r.Effects.Settle(ctx, release); err != nil || done {"}},
+		{File: "reconciler.go", From: "\tif res, done, err := r.Effects.Settle(ctx, release); err != nil || done {\n\t\treturn res, err\n\t}\n", To: "\tif release.Status.Intent != nil && release.Status.Intent.Revision == release.Spec.Revision {\n\t\tif res, done, err := r.Effects.Settle(ctx, release); err != nil || done {\n\t\t\treturn res, err\n\t\t}\n\t}\n"}},
 		CaughtBy: []string{"TestTheReconcilerSettlesBeforeItAdmitsTheNextRevision"}, Cause: "want revision 1 given up before revision 2 is admitted"},
 	{Name: "an ended revision is applied", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "	} else if why != \"\" {\n", To: "	} else if why != \"\" && false {\n"}},
@@ -710,14 +847,155 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "out.Revision == revision && out.Outcome != loopruntimev1.CandidateSucceeded {", To: "out.Revision == revision && false {"}},
 		CaughtBy: []string{"TestARevisionEndedBeforeItWasPreparedIsNeverPrepared"}, Cause: "RevisionEnded"},
 	{Name: "a settled candidate waits for a resync", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\t\treturn reconcile.Result{RequeueAfter: nextStep}, true, nil\n\t}\n\t// The agent records", To: "\t\treturn reconcile.Result{}, true, nil\n\t}\n\t// The agent records"}},
+		{File: "effects.go", From: "\treturn reconcile.Result{RequeueAfter: nextStep}, true, nil\n}\n\n// ended is", To: "\treturn reconcile.Result{}, true, nil\n}\n\n// ended is"}},
 		CaughtBy: []string{"TestASettledCandidateQueuesItsReleaseAgain"}, Cause: "asked for no other pass"},
+	{Name: "the record's revisions are never written on the status", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tst := *release.Status.DeepCopy()\n\tst.ConfirmedRevision, st.CandidateRevision = rec.Confirmed, rec.Candidate\n", To: "\tst := *release.Status.DeepCopy()\n\t_ = rec\n"}},
+		CaughtBy: []string{"TestTheStatusRestatesTheRevisionsOfTheRecord"}, Cause: "want the record's"},
+	{Name: "a settlement restates the record over the release read before it", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\treturn a.publishRevisions(ctx, live, rec)\n", To: "\t\t_ = live\n\t\treturn a.publishRevisions(ctx, release, rec)\n"}},
+		CaughtBy: []string{"TestARefusedSettlementIsRetriedAndNeverGivesUpTheCandidate"}, Cause: "the apply follows"},
+	{Name: "the status names the confirmation before the record holds it", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\tif out.Outcome == loopruntimev1.CandidateSucceeded {\n\t\t\terr = a.Confirm(", To: "\t\tif out.Outcome == loopruntimev1.CandidateSucceeded {\n\t\t\tearly := rec\n\t\t\tearly.Confirmed, early.Candidate = candidate, 0\n\t\t\tif _, _, err := a.publishRevisions(ctx, release, early); err != nil {\n\t\t\t\treturn reconcile.Result{}, true, err\n\t\t\t}\n\t\t\terr = a.Confirm("}},
+		CaughtBy: []string{"TestTheStatusNeverNamesARevisionTheRecordDoesNotHold"}, Cause: "after the record refused the confirmation"},
+	{Name: "a status behind the record is left behind", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif restatesRecord(release, rec) != nil {", To: "\tif false && restatesRecord(release, rec) != nil {"}},
+		CaughtBy: []string{"TestAStatusBehindTheRecordHoldsEveryEffect"}, Cause: "before the status"},
+	{Name: "the pass that prepares a candidate leaves it off the status", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\trestated, err := a.restate(ctx, release, &st)\n", To: "\trestated, err := false, error(nil)\n\t_ = a.restate\n"}},
+		CaughtBy: []string{"TestTheStatusRestatesTheRevisionsOfTheRecord"}, Cause: "revision 1 prepared"},
+	{Name: "a pass with no component to certify leaves the prepared candidate off the status", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\t\treturn a.restateAfter(ctx, release)\n", To: "\t\treturn reconcile.Result{}, nil\n"}},
+		CaughtBy: []string{"TestARevisionWithNoComponentIsNamedByThePassThatPreparesIt"}, Cause: "once revision 1 is prepared"},
+	{Name: "the pass that names the prepared candidate waits for the health read", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\tif restated {\n\t\treturn reconcile.Result{RequeueAfter: nextStep}, nil\n\t}\n", To: "\t_ = restated\n"}},
+		CaughtBy: []string{"TestThePassThatNamesThePreparedCandidateAsksForTheNextAtOnce"}, Cause: "asked for the next pass after"},
+	{Name: "a stall leaves the prepared candidate off the status", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tchanged, err := a.restate(ctx, release, &st)\n\tif err != nil {\n\t\treturn reconcile.Result{}, err\n\t}\n\tchanged = setCondition(", To: "\tchanged := false\n\tchanged = setCondition("}},
+		CaughtBy: []string{"TestAStallAfterThePreparationNamesTheCandidate"}, Cause: "after the stall"},
+	{Name: "a restatement that waits for an open attempt fails the pass", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tcase errors.Is(err, barrier.ErrAttemptPending), errors.Is(err, barrier.ErrHandBackIncomplete):\n\t\t// An attempt of a pass before", To: "\tcase false:\n\t\t// An attempt of a pass before"}},
+		CaughtBy: []string{"TestRestatingTheRecordWaitsForAnOpenAttemptWithoutAnError"}, Cause: "want a wait"},
+	{Name: "a revision another manager owns is restated over and over", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tcase len(owners) > 0:\n\t\treturn a.refuseForeignRevisions", To: "\tcase false:\n\t\treturn a.refuseForeignRevisions"}},
+		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "for the controller's backoff"},
+	{Name: "the managers of the revisions are not read", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\tif owned {\n\t\t\towners = append(owners, e.Manager)", To: "\t\tif false && owned {\n\t\t\towners = append(owners, e.Manager)"}},
+		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "for the controller's backoff"},
+	{Name: "only the candidate's managers are read", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\tfor _, field := range projectionFields {\n\t\t\tif _, ok := fields.Status[\"f:\"+field]; ok {", To: "\t\tfor _, field := range projectionFields[1:] {\n\t\t\tif _, ok := fields.Status[\"f:\"+field]; ok {"}},
+		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "confirmedRevision"},
+	{Name: "the refusal drops the revision the operator still owns", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif foreign[\"confirmedRevision\"] {\n\t\tst.ConfirmedRevision = 0\n\t}\n\tif foreign[\"candidateRevision\"] {\n\t\tst.CandidateRevision = 0\n\t}\n", To: "\tst.ConfirmedRevision, st.CandidateRevision = 0, 0\n"}},
+		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "after the refusal"},
+	{Name: "the condition outlives the other manager", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tmeta.RemoveStatusCondition(&st.Conditions, TypeRevisionFieldsOwned)\n", To: "\n"}},
+		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "50 passes in a row on one event"},
+	{Name: "a revision left with no manager is never removed", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\tif *sent[field] == 0 && held[field] != 0 && !ownsRevision(release, field) {", To: "\t\tif false {"}},
+		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "50 passes in a row"},
+	{Name: "a superseded read with nothing to certify fails the pass", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tcase errors.Is(err, barrier.ErrApplyConflict):\n\t\treturn reconcile.Result{RequeueAfter: nextStep}, nil\n\tcase err != nil:\n\t\treturn reconcile.Result{}, err\n\t}\n\treturn reconcile.Result{RequeueAfter: nextStep}, nil\n}", To: "\tcase err != nil:\n\t\treturn reconcile.Result{}, err\n\t}\n\treturn reconcile.Result{RequeueAfter: nextStep}, nil\n}"}},
+		CaughtBy: []string{"TestALateEffectHangsFromTheSupersededRevisionUntilItIsCompensated"}, Cause: "the pass on the read of revision 1"},
+	{Name: "a superseded read with nothing to certify ends the pass as settled", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tcase errors.Is(err, barrier.ErrApplyConflict):\n\t\treturn reconcile.Result{RequeueAfter: nextStep}, nil\n\tcase err != nil:", To: "\tcase errors.Is(err, barrier.ErrApplyConflict):\n\t\treturn reconcile.Result{}, nil\n\tcase err != nil:"}},
+		CaughtBy: []string{"TestALateEffectHangsFromTheSupersededRevisionUntilItIsCompensated"}, Cause: "ask for the next pass at once"},
+	{Name: "the refusal sends the fields another manager owns", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif foreign[\"confirmedRevision\"] {", To: "\tif false && foreign[\"confirmedRevision\"] {"},
+		{File: "effects.go", From: "\tif foreign[\"candidateRevision\"] {", To: "\tif false && foreign[\"candidateRevision\"] {"}},
+		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "after the refusal, want it left to someone-else alone"},
+	{Name: "a status at the record's revisions keeps the condition", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tcase meta.FindStatusCondition(release.Status.Conditions, TypeRevisionFieldsOwned) != nil:", To: "\tcase false:"}},
+		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "once that manager's fields are gone, want it ended"},
+	{Name: "a release being deleted is held for another manager's revision", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tcase len(owners) > 0 && release.DeletionTimestamp != nil:\n", To: "\tcase false:\n"}},
+		CaughtBy: []string{"TestAReleaseBeingDeletedGoesOnPastAnotherManagersRevision"}, Cause: "reconcile"},
+	{Name: "the refusal asks for the next pass at once", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\treturn reconcile.Result{}, true, fmt.Errorf(\"release %s/%s: %w: %s\"", To: "\treturn reconcile.Result{RequeueAfter: nextStep}, true, fmt.Errorf(\"release %s/%s: %w: %s\""}},
+		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "want the backoff of its error alone"},
+	{Name: "a release being deleted is not restated", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\tif res, done, err := r.Effects.Settle(ctx, release); err != nil || done {\n\t\treturn res, err\n\t}\n", To: "\tif release.DeletionTimestamp == nil {\n\t\tif res, done, err := r.Effects.Settle(ctx, release); err != nil || done {\n\t\t\treturn res, err\n\t\t}\n\t}\n"}},
+		CaughtBy: []string{"TestAReleaseBeingDeletedRestatesTheRecord"}, Cause: "on the release being deleted"},
+	{Name: "a release being deleted settles its candidate", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif release.DeletionTimestamp != nil {\n\t\treturn reconcile.Result{}, false, nil\n\t}\n\tcandidate := rec.Candidate", To: "\tcandidate := rec.Candidate"}},
+		CaughtBy: []string{"TestAReleaseBeingDeletedSettlesNothing"}, Cause: "after the outcome of a release being deleted"},
+	{Name: "the record's revisions count toward the status schema", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\tprojected := withoutProjections(st)\n", To: "\tprojected := map[string]any{}\n"}},
+		CaughtBy: []string{"TestTheRecordsRevisionsCountTowardNoSchema"}, Cause: "under schema 1"},
 	{Name: "the operator shares the agent's outcome", Edits: []mutationtest.Edit{
 		{File: "reconciler.go", From: "	status.CandidateOutcome = nil\n", To: "\n"}},
 		CaughtBy: []string{"TestTheOperatorNeverWritesTheAgentsOutcome"}, Cause: "manages candidateOutcome"},
 	{Name: "an outcome the agent records queues nothing", Edits: []mutationtest.Edit{
 		{File: "reconciler.go", From: "				return candidateOutcomeChanged(e.ObjectOld, e.ObjectNew)", To: "				return false"}},
 		CaughtBy: []string{"TestAnOutcomeTheAgentRecordsQueuesTheRelease"}, Cause: "dropped the update"},
+	{Name: "a pass that wrote every object is not recorded", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif err := a.Roots.Written(ctx, env, a.Generation, release.Spec.Revision, components); err != nil {", To: "\tif err := error(nil); err != nil {"}},
+		CaughtBy: []string{"TestTheRecordFollowsTheRevisionThatWroteASharedRootLast"}, Cause: "after the pass of revision 2 the record says revision 1"},
+	{Name: "the restore of an abandonment is not recorded", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\t\tif len(sharedRoots(rec)) > 0 {\n\t\t\tif err := a.restored(", To: "\t\tif false {\n\t\t\tif err := a.restored("}},
+		CaughtBy: []string{"TestTheRecordFollowsTheRevisionThatWroteASharedRootLast"}, Cause: "after the restore of revision 1 the record says revision 2"},
+	{Name: "a replaced routes root waits for the probe", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "\tcase len(decide) > 0 && decide[0].routing:\n", To: "\tcase false:\n"}},
+		CaughtBy: []string{"TestAReplacedRoutesRootGoesBeforeTheInstanceItLeadsTo"}, Cause: "want Retiring before any probe"},
+	{Name: "an instance is decided while a replaced IngressRoute is still there", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "\tcase len(end) > 0 && end[0].routing:\n", To: "\tcase false:\n"}},
+		CaughtBy: []string{"TestAReplacedRoutesRootGoesBeforeTheInstanceItLeadsTo"}, Cause: "want Terminating before the instance is decided"},
+	{Name: "no root leads routes", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "routing: err == nil && routingUnits[root.Spec.Unit]}", To: "routing: false}"}},
+		CaughtBy: []string{"TestAReplacedRoutesRootGoesBeforeTheInstanceItLeadsTo"}, Cause: "want Retiring before any probe"},
+	{Name: "the retirement of a given up candidate reads its copy as canonical JSON", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "\tsnap, err := parseStoredSnapshot(raw)\n\tif err != nil {\n\t\treturn reconcile.Result{}, fmt.Errorf(\"the copy of the confirmed revision", To: "\tsnap, err := celldelivery.ParseSnapshot(raw)\n\tif err != nil {\n\t\treturn reconcile.Result{}, fmt.Errorf(\"the copy of the confirmed revision"}},
+		CaughtBy: []string{"TestTheRootsOfAGivenUpCandidateAreRetiredWhileItsRevisionHasEnded"}, Cause: "the copy of the confirmed revision 1"},
+	{Name: "a refused first revision retires nothing", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "\tif rec.Confirmed == 0 {\n\t\treturn a.retireUnused(ctx, release, rec, nil, nil)\n\t}", To: "\tif rec.Confirmed == 0 {\n\t\treturn reconcile.Result{}, nil\n\t}"}},
+		CaughtBy: []string{"TestARefusedFirstRevisionIsNoLongerServed"}, Cause: "an IngressRoute still leads to"},
+	{Name: "an instance is retired with no probe while a revision is confirmed", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "\t\tif rec.Confirmed != 0 {\n\t\t\tif converged, res, err := a.routesConverged(", To: "\t\tif false {\n\t\t\tif converged, res, err := a.routesConverged("}},
+		CaughtBy: []string{"TestTheReplacedInstanceIsRetiredOnlyOnceTheRouteServesTheNewOne", "TestNoProbeRetiresNothing"},
+		Cause:    "want Retained"},
+	{Name: "a refused first revision is said to be served by every router", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "\t\tif rec.Confirmed != 0 {\n\t\t\tif converged, res, err := a.routesConverged(", To: "\t\tif true {\n\t\t\tif converged, res, err := a.routesConverged("}},
+		CaughtBy: []string{"TestARefusedFirstRevisionIsNoLongerServed"}, Cause: "has RouteConverged True"},
+	{Name: "the record of a restore reads the copy as canonical JSON", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tsnap, err := parseStoredSnapshot(raw)\n\tif err != nil {\n\t\treturn err\n\t}\n\tif err := a.Roots.Written(", To: "\tsnap, err := celldelivery.ParseSnapshot(raw)\n\tif err != nil {\n\t\treturn err\n\t}\n\tif err := a.Roots.Written("}},
+		CaughtBy: []string{"TestAnAbandonedCandidateIsRestoredFromAGzipCopy"}, Cause: "abandon revision 2 over a gzip copy"},
+	{Name: "a given up candidate retires nothing", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\treturn a.retireConfirmed(ctx, release)\n\t}\n", To: "\t\treturn reconcile.Result{}, nil\n\t}\n"}},
+		CaughtBy: []string{"TestTheRootsOfAGivenUpCandidateAreRetiredWhileItsRevisionHasEnded", "TestTheRootsOfACandidateStalledByItsEffectsAreRetiredOnceItIsGivenUp"},
+		Cause:    "workload root Retained"},
+	{Name: "only an ended revision retires its candidate's roots", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\treturn a.retireConfirmed(ctx, release)\n\t}\n",
+			To: "\t\tif c := meta.FindStatusCondition(release.Status.Conditions, loopruntimev1.TypeStalled); c.Reason != ReasonRevisionEnded {\n\t\t\treturn reconcile.Result{}, nil\n\t\t}\n\t\treturn a.retireConfirmed(ctx, release)\n\t}\n"}},
+		CaughtBy: []string{"TestTheRootsOfACandidateStalledByItsEffectsAreRetiredOnceItIsGivenUp"},
+		Cause:    "a pass of the given up revision 2 leaves its workload root Retained"},
+	// The preview twin of a candidate's own instance (#1967).
+	{Name: "no twin is derived", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif a.PreviewPort != \"\" {\n\t\ttwins, err :=", To: "\tif false {\n\t\ttwins, err :="}},
+		CaughtBy: []string{"TestACandidateWithAnInstanceOfItsOwnIsProvenThroughItsPreviewTwin"}, Cause: "no pass recorded the component of revision 2 as wanted"},
+	{Name: "a twin is derived without the preview port", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif a.PreviewPort != \"\" {\n\t\ttwins, err :=", To: "\tif true {\n\t\ttwins, err :="}},
+		CaughtBy: []string{"TestNoPreviewPortWritesNoTwin"}, Cause: "preview twins without a preview port"},
+	{Name: "the candidate's proof is bound to the stable routes", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "p.Serving[r.Name] != p.Roots[r.Name] && len(twins) > 0 {", To: "p.Serving[r.Name] != p.Roots[r.Name] && false {"}},
+		CaughtBy: []string{"TestACandidateWithAnInstanceOfItsOwnIsProvenThroughItsPreviewTwin"}, Cause: "proof was bound to the routes"},
+	{Name: "a candidate is never proven through its twin", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\tif candidate && (previewPort == \"\" || ", To: "\tif candidate && (true || "}},
+		CaughtBy: []string{"TestACandidateWithAnInstanceOfItsOwnIsProvenThroughItsPreviewTwin"}, Cause: "no pass recorded the component of revision 2 as wanted"},
+	{Name: "a candidate is proven through the stable route", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\tif candidate {\n\t\tserved, err = PreviewRoutes(", To: "\tif false {\n\t\tserved, err = PreviewRoutes("}},
+		CaughtBy: []string{"TestACandidateWithAnInstanceOfItsOwnIsProvenThroughItsPreviewTwin"}, Cause: "no pass recorded the component of revision 2 as wanted"},
+	{Name: "a twin is asked for the revision of the instance the stable route leads to", Edits: []mutationtest.Edit{
+		{File: "served_routes.go", From: "\t\tif preview {\n\t\t\tserving = p.Roots[w]\n\t\t}", To: "\t\tif false {\n\t\t\tserving = p.Roots[w]\n\t\t}"}},
+		CaughtBy: []string{"TestATwinIsAskedForTheRevisionOfItsInstance", "TestACandidateWithAnInstanceOfItsOwnIsProvenThroughItsPreviewTwin"}, Cause: "preview routes"},
+	{Name: "a twin is asked with no instance header", Edits: []mutationtest.Edit{
+		{File: "served_routes.go", From: "served.Port, served.Instance = port, celldelivery.InstanceID(serving)", To: "served.Port = port"}},
+		CaughtBy: []string{"TestACandidateWithAnInstanceOfItsOwnIsProvenThroughItsPreviewTwin", "TestATwinIsAskedForTheRevisionOfItsInstance"}, Cause: "no pass recorded the component of revision 2 as wanted"},
+	{Name: "a twin is asked on the websecure port", Edits: []mutationtest.Edit{
+		{File: "served_routes.go", From: "served.Port, served.Instance = port, celldelivery.InstanceID(serving)", To: "served.Instance = celldelivery.InstanceID(serving)"}},
+		CaughtBy: []string{"TestACandidateWithAnInstanceOfItsOwnIsProvenThroughItsPreviewTwin", "TestATwinIsAskedForTheRevisionOfItsInstance"}, Cause: "no pass recorded the component of revision 2 as wanted"},
+	{Name: "a twin of another instance is proven", Edits: []mutationtest.Edit{
+		{File: "served_routes.go", From: "\t\t\tif preview && instance != celldelivery.InstanceID(p.Roots[workload]) {", To: "\t\t\tif false {"}},
+		CaughtBy: []string{"TestATwinOfAnotherInstanceIsNotProvable"}, Cause: "want ErrRouteNotProvable"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

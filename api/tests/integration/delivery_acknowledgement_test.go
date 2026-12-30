@@ -461,12 +461,13 @@ func (f deliveryOutboxFixture) inflightOperation(t *testing.T, env ports.Deliver
 	return op
 }
 
-// A retirement is confirmed by its cleanup, which the outbox does not carry yet.
+// A retirement is confirmed by its cleanup (ConfirmRetirement), never acknowledged with a
+// read-back.
 func TestDeliveryAcknowledgementOfARetirementIsRefused(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "ack-retire", "cell-0")
 	rev := f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
-	// No function records a retirement yet; the owner stores one, as part (d)'s will.
+	// The owner stores a retirement of a cell the environment left.
 	if _, err := f.admin.Exec(context.Background(), `INSERT INTO delivery_commands
 		(tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest)
 		VALUES ($1, $2, 'cell-1', $3, 1, 'cell-0', 'retire', $4)`, doutTenant, env.UID, rev.PlacementEpoch, rev.SnapshotDigest); err != nil {
@@ -624,15 +625,10 @@ func TestDeliveryCellStateConstraints(t *testing.T) {
 			revision_cell_id, kind, snapshot_digest, state, completed_at)
 			SELECT tenant_id, environment_uid, cell_id, placement_epoch, revision, cell_id, 'apply', snapshot_digest, 'failed', now()
 			FROM delivery_revisions WHERE environment_uid = $1`, "delivery_commands_key"},
-		"an acknowledgement without its read-back": {`INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
-			revision_cell_id, kind, snapshot_digest, state, completed_at, claim_id, claim_expires_at)
-			SELECT tenant_id, environment_uid, 'cell-1', placement_epoch, revision, cell_id, 'retire', snapshot_digest,
-			'acknowledged', now(), gen_random_uuid(), now() FROM delivery_revisions WHERE environment_uid = $1`, "delivery_commands_acked"},
 		"an acknowledgement without its claim": {`INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
-			revision_cell_id, kind, snapshot_digest, state, completed_at, acked_resource_uid, acked_generation,
-			acked_snapshot_digest)
+			revision_cell_id, kind, snapshot_digest, state, completed_at)
 			SELECT tenant_id, environment_uid, 'cell-1', placement_epoch, revision, cell_id, 'retire', snapshot_digest,
-			'acknowledged', now(), 'uid-9', 1, snapshot_digest FROM delivery_revisions WHERE environment_uid = $1`, "delivery_commands_acked_by_claim"},
+			'acknowledged', now() FROM delivery_revisions WHERE environment_uid = $1`, "delivery_commands_acked_by_claim"},
 	}
 	// As the owner, each case in a transaction of its own that rolls back, so no case
 	// decides another; the serving roles cannot write these tables at all.

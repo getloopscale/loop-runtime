@@ -287,6 +287,9 @@ func (s Snapshot) validate() error {
 		if gvk := u.GroupVersionKind(); !renderedKinds[gvk] {
 			return invalid("%s %s: the renderer does not emit %s at %s", u.GetKind(), u.GetName(), gvk.GroupKind(), u.GetAPIVersion())
 		}
+		if u.GroupVersionKind().GroupKind() == kindIngressRoute && !namesTheCellsEntryPoints(o.Manifest) {
+			return invalid("IngressRoute %s: its entry points must be a non-empty list of %v", u.GetName(), cellapi.IngressEntryPoints())
+		}
 		// Read from the map: GetOwnerReferences drops a list it cannot convert.
 		if _, ok, _ := unstructured.NestedFieldNoCopy(o.Manifest, "metadata", "ownerReferences"); ok {
 			return invalid("%s %s carries owner references: the cell sets the root as its owner", u.GetKind(), u.GetName())
@@ -295,6 +298,12 @@ func (s Snapshot) validate() error {
 			if _, ok, _ := unstructured.NestedFieldNoCopy(o.Manifest, "metadata", "labels", key); ok {
 				return invalid("%s %s carries label %s: the cell sets the environment's labels", u.GetKind(), u.GetName(), key)
 			}
+		}
+		// The stable route of a component with no confirmed instance leads to the candidate's
+		// Service before the core activates it: only pods that passed their readiness may
+		// take its traffic (formal/delivery/FirstRoute.tla).
+		if publish, _, _ := unstructured.NestedBool(o.Manifest, "spec", "publishNotReadyAddresses"); u.GetKind() == "Service" && publish {
+			return invalid("Service %s publishes the addresses of pods that are not ready", u.GetName())
 		}
 		if n, ok := nonCanonicalNumber(o.Manifest); ok {
 			return invalid("%s %s holds the number %s: numbers are integers written in their shortest form", u.GetKind(), u.GetName(), n)
@@ -312,6 +321,24 @@ func (s Snapshot) validate() error {
 		return err
 	}
 	return s.validateCanaryRoutes(known)
+}
+
+// namesTheCellsEntryPoints says whether an IngressRoute names its entry points, each one the
+// cell serves tenant routes on. Traefik attaches a route that names none to every entry point
+// it has, so an absent or empty list is refused like an unknown name.
+func namesTheCellsEntryPoints(m map[string]any) bool {
+	eps, ok, _ := unstructured.NestedFieldNoCopy(m, "spec", "entryPoints")
+	list, isList := eps.([]any)
+	if !ok || !isList || len(list) == 0 {
+		return false
+	}
+	for _, ep := range list {
+		name, isName := ep.(string)
+		if !isName || !cellapi.IsIngressEntryPoint(name) {
+			return false
+		}
+	}
+	return true
 }
 
 // manifestName is the metadata.name of a manifest, for errors.

@@ -33,15 +33,14 @@ import (
 // Effects, takes every step up to the revision's objects applied or its stall, and confirms or
 // gives up the revision on the outcome the release records (Settle). The outcome is the API's:
 // the test records it as the delivery agent does, succeeded for a revision applied and failed
-// for one that stalled. The retirement of the roots no revision uses no production code takes
-// yet; lifecycleStandIn takes it.
+// for one that stalled. The roots no revision uses are retired by the same Applier, on the
+// passes of the revision once it is confirmed or given up.
 type sequenceOperator struct {
 	env, ns string
 	rec     *releaseapply.Reconciler
 	applier *releaseapply.Applier
 	reader  client.Client
 	rs      *roots.Store
-	life    *lifecycleStandIn
 }
 
 // newSequenceOperator is one operator process, all of whose requests go through cfg.
@@ -61,15 +60,12 @@ func newSequenceOperator(cfg *rest.Config, env, ns string) (*sequenceOperator, e
 	writes := &barrier.Store{Client: c, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces(platformNamespace)}
 	rs := &roots.Store{Writes: writes}
 	applier := &releaseapply.Applier{Client: c, Dynamic: d, Reader: c, Writes: writes, Roots: rs, Generation: 1, Operator: operatorSubject()[0],
-		Events: events.NewFakeRecorder(100)}
+		Events: events.NewFakeRecorder(100), Dependents: &barrier.Verifier{Client: c, Discovery: disco, Dynamic: d}}
 	rec, err := releaseapply.New(releaseapply.Reconciler{Client: c, Reader: c, Effects: applier, Events: applier.Events})
 	if err != nil {
 		return nil, err
 	}
-	return &sequenceOperator{env: env, ns: ns, rec: rec, applier: applier, reader: c, rs: rs, life: &lifecycleStandIn{
-		env: env, ns: ns, rs: rs, dyn: d,
-		del: &roots.Deleter{Store: rs, Dynamic: d, Dependents: &barrier.Verifier{Client: c, Discovery: disco, Dynamic: d}},
-	}}, nil
+	return &sequenceOperator{env: env, ns: ns, rec: rec, applier: applier, reader: c, rs: rs}, nil
 }
 
 // errRequeued is a pass of the reconciler that asked to be run again: an attempt still open,
@@ -94,7 +90,7 @@ func (o *sequenceOperator) step(ctx context.Context, rev int64) (bool, error) {
 		return false, err
 	}
 	if _, prepared := r.Snapshots[rev]; r.Candidate == 0 && prepared {
-		return o.life.retire(ctx, r)
+		return o.retire(ctx)
 	}
 	if r.Candidate != 0 && r.Candidate != rev {
 		return false, fmt.Errorf("revision %d is the candidate, not %d", r.Candidate, rev)
@@ -166,4 +162,48 @@ func (o *sequenceOperator) decide(ctx context.Context, release *loopruntimev1.En
 		return fmt.Errorf("%w: revision %d is still the candidate after its outcome %s (after %s)", errRequeued, release.Spec.Revision, outcome, res.RequeueAfter)
 	}
 	return nil
+}
+
+// retire runs a pass of the reconciler once the revision is confirmed or given up, which
+// retires the roots no revision uses (releaseapply.Applier), and reports settled once none is
+// left and a pass changed nothing on the release: a pass that settles an outcome or writes a
+// status ends before the retirement, and the environment settles only on one that ran it to
+// its end, so what the retirement does past its last root is in the trace too.
+func (o *sequenceOperator) retire(ctx context.Context) (bool, error) {
+	before := &loopruntimev1.EnvironmentRelease{}
+	if err := o.reader.Get(ctx, client.ObjectKey{Namespace: o.ns, Name: releaseName}, before); err != nil {
+		return false, err
+	}
+	res, err := o.rec.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: o.ns, Name: releaseName}})
+	if err != nil {
+		return false, err
+	}
+	r, err := o.rs.Get(ctx, o.env)
+	if err != nil {
+		return false, err
+	}
+	after := &loopruntimev1.EnvironmentRelease{}
+	if err := o.reader.Get(ctx, client.ObjectKey{Namespace: o.ns, Name: releaseName}, after); err != nil {
+		return false, err
+	}
+	if retired(r) && after.ResourceVersion == before.ResourceVersion {
+		return true, nil
+	}
+	return false, fmt.Errorf("%w (after %s): roots left, or the pass wrote the release", errRequeued, res.RequeueAfter)
+}
+
+// retired is whether the record holds no root that no revision uses and none being retired.
+func retired(r roots.Record) bool {
+	protected := r.Protected()
+	for name, root := range r.Roots {
+		switch root.State {
+		case roots.StatePreparing, roots.StateRetained:
+			if !protected[name] {
+				return false
+			}
+		case roots.StateRetiring, roots.StateTerminating:
+			return false
+		}
+	}
+	return true
 }

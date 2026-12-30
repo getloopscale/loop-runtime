@@ -1,0 +1,1 @@
+The cell operator retires a replaced workload instance only after every Traefik pod answers K times in a row, for each host of the stable routes, with the X-LoopScale-Revision of the instance it serves; until then the EnvironmentRelease carries RouteConverged False with RouteConverging, then RouteNotConverged past the deadline, and the old instance stays (#1719)

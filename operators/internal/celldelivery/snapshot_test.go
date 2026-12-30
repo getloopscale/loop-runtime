@@ -324,3 +324,47 @@ func TestAParsedSnapshotStaysWithinTheOperatorsMemoryBudget(t *testing.T) {
 		t.Fatalf("a snapshot of %d canonical bytes takes %.0f bytes to parse, above the budget of %d", cellapi.MaxDecodedSnapshotBytes, held, cellapi.SnapshotMemoryBudget)
 	}
 }
+
+// The stable route of a component with no confirmed instance leads to the candidate's
+// Service before the core activates it, so only the candidate's ready pods may take its
+// traffic (StableRouteServesActivated, formal/delivery/FirstRoute.tla): a Service that would
+// publish the addresses of pods that are not ready is refused.
+func TestASnapshotWhoseServicePublishesPodsThatAreNotReadyIsRefused(t *testing.T) {
+	checked := 0
+	for name, raw := range fixtures(t) {
+		s, err := celldelivery.ParseSnapshot(raw)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for i, o := range s.Objects {
+			if o.Manifest["kind"] != "Service" {
+				continue
+			}
+			for _, publish := range []bool{true, false} {
+				b, err := celldelivery.EncodeSnapshot(s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				changed, err := celldelivery.ParseSnapshot(b)
+				if err != nil {
+					t.Fatal(err)
+				}
+				changed.Objects[i].Manifest["spec"].(map[string]any)["publishNotReadyAddresses"] = publish
+				if b, err = celldelivery.EncodeSnapshot(changed); err != nil {
+					t.Fatal(err)
+				}
+				_, err = celldelivery.ParseSnapshot(b)
+				switch {
+				case publish && (!errors.Is(err, celldelivery.ErrSnapshotInvalid) || !strings.Contains(err.Error(), "publishes the addresses of pods that are not ready")):
+					t.Errorf("%s: Service %d with publishNotReadyAddresses: %v, want it refused", name, i, err)
+				case !publish && err != nil:
+					t.Errorf("%s: Service %d with publishNotReadyAddresses false: %v, want it read", name, i, err)
+				}
+			}
+			checked++
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no fixture holds a Service")
+	}
+}

@@ -21,6 +21,30 @@ const (
 
 func TestMutationsAreCaught(t *testing.T) {
 	mutationtest.Run(t, []mutationtest.Mutant{
+		{Name: "a twin may name preview beside a public entry point", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `has(object.spec.entryPoints) && object.spec.entryPoints == ['{{ .Values.cellDelivery.previewEntryPoint }}']`, To: `has(object.spec.entryPoints) && '{{ .Values.cellDelivery.previewEntryPoint }}' in object.spec.entryPoints`}},
+			CaughtBy: []string{"TestRenderedReleasesAreAdmittedAfterPreparation"},
+			Cause:    "with preview and a public one"},
+		{Name: "a twin needs no ownership root", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: "        !variables.previewTwin ||\n        (has(object.metadata.ownerReferences)", To: "        true ||\n        (has(object.metadata.ownerReferences)"}},
+			CaughtBy: []string{"TestRenderedReleasesAreAdmittedAfterPreparation"},
+			Cause:    "a preview twin with no owner"},
+		{Name: "a twin's instance ID may be any length", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: "              size(r.match) == size('Host(`' + h + '`) && Header(`{{ .Values.cellDelivery.instanceHeader }}`, `') + 10 &&\n", To: ""}},
+			CaughtBy: []string{"TestRenderedReleasesAreAdmittedAfterPreparation"},
+			Cause:    "a second rule before the ID"},
+		{Name: "anyone routes on preview", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `        !has(object.spec.entryPoints) || !('{{ .Values.cellDelivery.previewEntryPoint }}' in object.spec.entryPoints)`, To: `        true`}},
+			CaughtBy: []string{"TestRenderedReleasesAreAdmittedAfterPreparation"},
+			Cause:    "the cluster admin writes a preview twin"},
+		{Name: "an IngressRoute may name an entry point beside the known ones", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `object.spec.entryPoints.all(e, e in`, To: `object.spec.entryPoints.exists(e, e in`}},
+			CaughtBy: []string{"TestRenderedReleasesAreAdmittedAfterPreparation"},
+			Cause:    "with a known and an unknown"},
+		{Name: "an IngressRoute may name an empty list of entry points", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `(has(object.spec.entryPoints) && size(object.spec.entryPoints) > 0 &&`, To: `(has(object.spec.entryPoints) &&`}},
+			CaughtBy: []string{"TestRenderedReleasesAreAdmittedAfterPreparation"},
+			Cause:    "with an empty list"},
 		{Name: "the release's restore generation may go down", Edits: []mutationtest.Edit{
 			{File: releasePolicyTemplate, From: `        request.operation != 'UPDATE' ||
         (has(object.spec.restoreGeneration) ? object.spec.restoreGeneration : 1) >=`, To: `        true ||
@@ -64,6 +88,12 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: releasePolicyTemplate, From: `- expression: "request.userInfo.username != '{{ $agent }}' || !variables.otherStatusChanged"`, To: `- expression: "true"`}},
 			CaughtBy: []string{"TestDeliveryIdentitiesHoldOnlyTheirAuthority"},
 			Cause:    "agent writes another status field with the outcome"},
+		{Name: "the agent writes the revisions the operator restates", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: ` ||
+         object.?status.?confirmedRevision != oldObject.?status.?confirmedRevision ||
+         object.?status.?candidateRevision != oldObject.?status.?candidateRevision)`, To: `)`}},
+			CaughtBy: []string{"TestDeliveryIdentitiesHoldOnlyTheirAuthority"},
+			Cause:    "the operator restates from its record"},
 		{Name: "the agent may not record an outcome", Edits: []mutationtest.Edit{
 			{File: deliveryRBACTemplate, From: `    resources: ["environmentreleases/status"]
     verbs: ["patch"]`, To: `    resources: ["environmentreleases/finalizers"]

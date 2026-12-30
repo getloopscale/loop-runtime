@@ -25,12 +25,34 @@ var ErrRouteNotProvable = errors.New("the probe cannot tell which instance the r
 var hostRule = regexp.MustCompile("^Host\\(`([^`]+)`\\)( \\|\\| Host\\(`([^`]+)`\\))*$")
 var hostOf = regexp.MustCompile("Host\\(`([^`]+)`\\)")
 
+// previewRule is a preview twin's route rule: the stable route's one host, and the header
+// that names the instance it leads to (celldelivery.PreviewTwins).
+var previewRule = regexp.MustCompile("^Host\\(`([^`]+)`\\) && Header\\(`" + regexp.QuoteMeta(celldelivery.InstanceHeader) + "`, `([0-9a-f]{8})`\\)$")
+
 // ServedRoutes are the routes of the confirmed revision's objects that lead to a workload
 // instance: the hosts of every stable route (the routes and domain units; a canary's weighted
 // routes are its promotion's) by the workload they lead to, with the revision of the instance
 // serving it. A route to anything else of the snapshot, or with a rule the probe cannot ask,
-// is ErrRouteNotProvable.
+// is ErrRouteNotProvable. A preview twin is no stable route, and is left out.
 func ServedRoutes(namespace string, snap celldelivery.Snapshot, objects []celldelivery.SnapshotObject, p celldelivery.Placement, rec roots.Record) ([]routes.Served, error) {
+	return servedRoutes(namespace, snap, objects, p, rec, "")
+}
+
+// PreviewRoutes are the routes of the preview twins among objects (celldelivery.PreviewTwins),
+// by the workload they lead to: the hosts of each, asked on port with the header of the
+// candidate's own instance, which must serve them with the revision it was created for. A
+// twin that leads to another instance, or with a rule the probe cannot ask, is
+// ErrRouteNotProvable.
+func PreviewRoutes(namespace string, snap celldelivery.Snapshot, objects []celldelivery.SnapshotObject, p celldelivery.Placement, rec roots.Record, port string) ([]routes.Served, error) {
+	if port == "" {
+		return nil, fmt.Errorf("releaseapply: a preview route is asked on the routers' preview port, and none is set")
+	}
+	return servedRoutes(namespace, snap, objects, p, rec, port)
+}
+
+// servedRoutes is ServedRoutes with no port, and PreviewRoutes on the port given.
+func servedRoutes(namespace string, snap celldelivery.Snapshot, objects []celldelivery.SnapshotObject, p celldelivery.Placement, rec roots.Record, port string) ([]routes.Served, error) {
+	preview := port != ""
 	units := map[string]loopruntimev1.OwnershipUnit{}
 	for _, r := range snap.Roots {
 		units[r.Name] = r.Unit
@@ -57,15 +79,36 @@ func ServedRoutes(namespace string, snap celldelivery.Snapshot, objects []cellde
 	hosts := map[string][]string{}
 	for _, o := range objects {
 		u := unstructured.Unstructured{Object: o.Manifest}
-		if u.GetKind() != "IngressRoute" || (units[o.Root] != loopruntimev1.OwnershipUnitRoutes && units[o.Root] != loopruntimev1.OwnershipUnitDomain) {
+		if u.GetKind() != "IngressRoute" {
+			continue
+		}
+		// A stable route is of the routes and domain units; a twin hangs from the workload
+		// root whose candidate instance it leads to, and is the only IngressRoute a workload
+		// root holds.
+		if preview && units[o.Root] != loopruntimev1.OwnershipUnitWorkload ||
+			!preview && units[o.Root] != loopruntimev1.OwnershipUnitRoutes && units[o.Root] != loopruntimev1.OwnershipUnitDomain {
 			continue
 		}
 		list, _, _ := unstructured.NestedSlice(o.Manifest, "spec", "routes")
 		for i, r := range list {
 			route, _ := r.(map[string]any)
 			match, _ := route["match"].(string)
-			if !hostRule.MatchString(match) {
-				return nil, fmt.Errorf("%w: IngressRoute %s route %d matches %q, not hosts alone", ErrRouteNotProvable, u.GetName(), i, match)
+			var matched []string
+			instance := ""
+			if preview {
+				m := previewRule.FindStringSubmatch(match)
+				if m == nil {
+					return nil, fmt.Errorf("%w: preview IngressRoute %s route %d matches %q, not a host and an instance header",
+						ErrRouteNotProvable, u.GetName(), i, match)
+				}
+				matched, instance = []string{m[1]}, m[2]
+			} else {
+				if !hostRule.MatchString(match) {
+					return nil, fmt.Errorf("%w: IngressRoute %s route %d matches %q, not hosts alone", ErrRouteNotProvable, u.GetName(), i, match)
+				}
+				for _, m := range hostOf.FindAllStringSubmatch(match, -1) {
+					matched = append(matched, m[1])
+				}
 			}
 			services, _, _ := unstructured.NestedSlice(route, "services")
 			if len(services) != 1 {
@@ -77,6 +120,12 @@ func ServedRoutes(namespace string, snap celldelivery.Snapshot, objects []cellde
 			workload, ok := workloadOf[name]
 			if !ok || (kind != "" && kind != "Service") {
 				return nil, fmt.Errorf("%w: IngressRoute %s route %d leads to %s %q, not a workload instance", ErrRouteNotProvable, u.GetName(), i, kind, name)
+			}
+			// A twin is asked with its header, and the answer must come from the instance the
+			// header names: the one its Service is of.
+			if preview && instance != celldelivery.InstanceID(p.Roots[workload]) {
+				return nil, fmt.Errorf("%w: preview IngressRoute %s route %d matches the header of instance %s and leads to the instance of %s",
+					ErrRouteNotProvable, u.GetName(), i, instance, p.Roots[workload])
 			}
 			// The answer names its instance only through the workload's revision Middleware,
 			// the last of the route: a route without it never would, however long the probe
@@ -90,9 +139,7 @@ func ServedRoutes(namespace string, snap celldelivery.Snapshot, objects []cellde
 			if !revisionOf[workload][last] {
 				return nil, fmt.Errorf("%w: IngressRoute %s route %d does not end with the revision Middleware of workload %s", ErrRouteNotProvable, u.GetName(), i, workload)
 			}
-			for _, m := range hostOf.FindAllStringSubmatch(match, -1) {
-				hosts[workload] = append(hosts[workload], m[1])
-			}
+			hosts[workload] = append(hosts[workload], matched...)
 		}
 	}
 	workloads := make([]string, 0, len(hosts))
@@ -102,14 +149,23 @@ func ServedRoutes(namespace string, snap celldelivery.Snapshot, objects []cellde
 	sort.Strings(workloads)
 	out := make([]routes.Served, 0, len(workloads))
 	for _, w := range workloads {
+		// A stable route serves from the instance the routes lead to; a twin from the
+		// candidate's own, the instance of the root the workload runs under.
 		serving := p.Serving[w]
+		if preview {
+			serving = p.Roots[w]
+		}
 		revision := rec.Roots[serving].Revision
 		if revision <= 0 {
 			return nil, fmt.Errorf("releaseapply: workload %s is served by root %s, whose revision is not on record", w, serving)
 		}
 		hs := slices.Clone(hosts[w])
 		slices.Sort(hs)
-		out = append(out, routes.Served{Namespace: namespace, Hosts: slices.Compact(hs), Revision: revision})
+		served := routes.Served{Namespace: namespace, Hosts: slices.Compact(hs), Revision: revision}
+		if preview {
+			served.Port, served.Instance = port, celldelivery.InstanceID(serving)
+		}
+		out = append(out, served)
 	}
 	return out, nil
 }

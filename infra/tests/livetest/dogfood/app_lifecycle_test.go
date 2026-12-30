@@ -730,28 +730,96 @@ func TestParseCanaryStepsReadsWeightsPausesAndAnalysis(t *testing.T) {
 	}
 }
 
-// The latest time of each step counts, and the events of an earlier canary do not.
-func TestParseStepCompletionsKeepsTheLatestTimeOfEachStepSinceTheCanary(t *testing.T) {
-	raw := `{"items":[
-	 {"message":"Rollout step 1/5 completed (setWeight: 20)","lastTimestamp":"2026-12-29T10:00:00Z"},
-	 {"message":"Rollout step 2/5 completed (pause: 3s)","lastTimestamp":"2026-12-29T10:00:03Z"},
-	 {"message":"Rollout step 1/5 completed (setWeight: 20)","lastTimestamp":"2026-12-29T09:00:00Z"},
-	 {"message":"Rollout step 4/5 completed (setWeight: 50)","lastTimestamp":"2026-12-29T09:30:00Z"},
-	 {"message":"Rollout step 3/5 completed (pause: 6s)","eventTime":"2026-12-29T10:00:09Z"},
-	 {"message":"Rollout paused","lastTimestamp":"2026-12-29T10:00:01Z"}]}`
+// rolloutStatus is the JSON of a Rollout at one read: its pod template hash and its step.
+func rolloutStatus(hash string, step int) string {
+	return fmt.Sprintf(`{"status":{"currentPodHash":%q,"currentStepIndex":%d,"phase":"Progressing"}}`, hash, step)
+}
+
+// A step completes when the Rollout is first read past it, on the revision the canary
+// rolls out: reads of the revision it ran before, and of steps it was already past, set
+// nothing.
+func TestCanaryCompletionsReadTheRolloutsStepOfTheNewRevision(t *testing.T) {
 	base := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
-	got, err := ParseStepCompletions([]byte(raw), base.Add(-time.Minute))
+	at := func(s float64) time.Time { return base.Add(time.Duration(s * float64(time.Second))) }
+	samples := []RolloutSample{
+		{At: at(-5), PodHash: "old", StepIndex: 5},
+		{At: at(-1), PodHash: "old", StepIndex: 5},
+		{At: at(0), PodHash: "new", StepIndex: 0},
+		{At: at(0.5), PodHash: "new", StepIndex: 1},
+		{At: at(1), PodHash: "new", StepIndex: 1},
+		{At: at(3.5), PodHash: "new", StepIndex: 2},
+		{At: at(9.5), PodHash: "new", StepIndex: 4},
+		{At: at(13), PodHash: "new", StepIndex: 5},
+	}
+	got, err := CanaryCompletions(samples, "old", 5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := completedAt(base, 0, 3, 9)
+	want := map[int]time.Time{1: at(0.5), 2: at(3.5), 3: at(9.5), 4: at(9.5), 5: at(13)}
 	if len(got) != len(want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
-	for step, at := range want {
-		if !got[step].Equal(at) {
-			t.Errorf("step %d completed at %s, want %s", step, got[step], at)
+	for step, w := range want {
+		if !got[step].Equal(w) {
+			t.Errorf("step %d completed at %s, want %s", step, got[step], w)
 		}
+	}
+	if _, err := CanaryCompletions(samples[:7], "old", 5); err == nil || !strings.Contains(err.Error(), "4 of 5") {
+		t.Errorf("a canary read at step 4 of 5 gave %v, want an error that says 4 of 5", err)
+	}
+	if _, err := CanaryCompletions(samples[:2], "old", 5); err == nil {
+		t.Error("the revision the Rollout ran before passed as the canary")
+	}
+}
+
+// streamOf is a kubectl --watch that writes the reads of one watch each time it starts, and
+// fails the test if it is asked for anything but a watch of Rollout app.
+func streamOf(t *testing.T, watches ...[]string) (KubectlStream, *int) {
+	started := 0
+	return func(_ context.Context, args ...string) (io.ReadCloser, func() error, error) {
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, "events") {
+			t.Errorf("the watch read events: %s", joined)
+		}
+		if joined != "--context cell-0 -n ns get rollouts.argoproj.io app --watch -o json" {
+			t.Fatalf("unexpected kubectl %s", joined)
+		}
+		reads := watches[min(started, len(watches)-1)]
+		started++
+		return io.NopCloser(strings.NewReader(strings.Join(reads, "\n"))), func() error { return nil }, nil
+	}, &started
+}
+
+// The step comes from the Rollout's own status: Kubernetes Events are best effort, and
+// client-go keeps only 25 of an object's events (#1962), so a canary whose events for steps
+// 4 and 5 were dropped still reaches its last step. A watch the server closes is started
+// again, and the watch stops at the last step.
+func TestWatchRolloutCanaryReadsTheRolloutAndNotItsEvents(t *testing.T) {
+	stream, started := streamOf(t,
+		[]string{rolloutStatus("old", 5), rolloutStatus("new", 0), rolloutStatus("new", 1)},
+		[]string{rolloutStatus("new", 3), rolloutStatus("new", 5), rolloutStatus("new", 5)})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	got, err := WatchRolloutCanary(ctx, stream, "cell-0", "ns", "app", 5).Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 5 {
+		t.Fatalf("completions %v, want steps 1 to 5", got)
+	}
+	if *started != 2 {
+		t.Errorf("the watch started %d times, want twice: once, and again after the server closed it", *started)
+	}
+}
+
+// A canary that never reaches its last step fails with where it stopped.
+func TestWatchRolloutCanaryNamesTheStepItStoppedAt(t *testing.T) {
+	stream, _ := streamOf(t, []string{rolloutStatus("old", 5), rolloutStatus("new", 2)})
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	_, err := WatchRolloutCanary(ctx, stream, "cell-0", "ns", "app", 5).Wait()
+	if err == nil || !strings.Contains(err.Error(), "2 of 5") {
+		t.Fatalf("a canary held at step 2 gave %v, want an error that says 2 of 5", err)
 	}
 }
 

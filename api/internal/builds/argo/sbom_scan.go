@@ -274,7 +274,9 @@ func sbomScanResultOf(object map[string]any) (SBOMScanResult, error) {
 		return SBOMScanResult{State: SBOMScanRunning}, nil
 	}
 	if string(status.Phase) == "Succeeded" {
-		out := extractStepOutputs(object)[sbomScanStep]
+		// The scan's template is the entrypoint: its node is the root node, named after the
+		// Workflow, so it is found by its template.
+		out := templateOutputs(object, sbomScanStep)
 		count, err := strconv.Atoi(out["sbom_component_count"])
 		if err != nil || out["sbom_s3_key"] == "" || out["sbom_format"] == "" {
 			return SBOMScanResult{State: SBOMScanFailed, Message: fmt.Sprintf("the scan succeeded without its outputs: %v", out)}, nil

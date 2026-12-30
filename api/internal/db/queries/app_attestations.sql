@@ -143,13 +143,22 @@ ORDER BY raa.app_name, raa.created_at DESC;
 -- name: ListPendingSBOMImages :many
 -- The images with a pending row, with the most attempts any of their pending rows counts.
 -- A row whose build names no project row has no repository to scan: it is listed with an
--- empty project_ref and the reconciler fails it.
+-- empty project_ref and the reconciler fails it. project_deleting says a deletion of the
+-- whole project row is under way: it removes the image's repository before the project row
+-- (#1966), so a scan of it in that window is refused, and the reconciler fails it instead.
 SELECT raa.tenant_id,
        COALESCE(b.project_ref, '')::text AS project_ref,
        raa.app_name,
        raa.image_digest,
        MAX(raa.sbom_attempts)::integer AS attempts,
-       MIN(raa.created_at)::timestamptz AS pending_since
+       MIN(raa.created_at)::timestamptz AS pending_since,
+       EXISTS (
+         SELECT 1 FROM project_deletions pd
+         WHERE pd.tenant_id = raa.tenant_id
+           AND pd.project_id = b.project_ref
+           AND pd.environment = ''
+           AND pd.state = 'deleting'
+       )::boolean AS project_deleting
 FROM release_app_attestations raa
 INNER JOIN releases r ON r.id = raa.release_id AND r.tenant_id = raa.tenant_id
 INNER JOIN builds b ON b.id = r.build_id AND b.tenant_id = r.tenant_id

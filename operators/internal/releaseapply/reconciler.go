@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -79,7 +80,7 @@ func finalizerApply(release *loopruntimev1.EnvironmentRelease) *unstructured.Uns
 
 // OperatorConditions are the condition types the operator owns on a release. Every other
 // condition belongs to another writer, and the operator never sends it.
-var OperatorConditions = []string{loopruntimev1.TypeReady, loopruntimev1.TypeReconciling, loopruntimev1.TypeStalled}
+var OperatorConditions = []string{loopruntimev1.TypeReady, loopruntimev1.TypeReconciling, loopruntimev1.TypeStalled, loopruntimev1.TypeRouteConverged, TypeRevisionFieldsOwned}
 
 // ErrNewerStatusSchema is the refusal of a release whose status an operator with a newer
 // status schema wrote: this operator would drop the fields it does not know (see
@@ -138,6 +139,14 @@ func statusApply(release *loopruntimev1.EnvironmentRelease, status loopruntimev1
 	if err != nil {
 		return nil, fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
 	}
+	// confirmedRevision and candidateRevision restate the roots record, which keeps them:
+	// they hold no state of their own. An operator that does not know them drops them with
+	// its next write and loses nothing, and this one writes them again before any effect
+	// (Applier.Settle). So they count toward no schema: counting them would make this
+	// release wait for a published release that knows them before it could write them, and
+	// would make the release before it refuse every status that holds them
+	// (TestAnOperatorThatDoesNotKnowTheRestatedRevisionsKeepsOperating).
+	projected := withoutProjections(st)
 	required, err := requiredSchema(since, st)
 	if err != nil {
 		return nil, fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
@@ -158,6 +167,7 @@ func statusApply(release *loopruntimev1.EnvironmentRelease, status loopruntimev1
 		}
 	}
 	st["schemaVersion"] = required
+	maps.Copy(st, projected)
 	apply := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": loopruntimev1.GroupVersion.String(), "kind": "EnvironmentRelease",
 		"metadata": identity(release), "status": st,
@@ -300,10 +310,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		// The hand back moved the release and the watch drops that update.
 		return reconcile.Result{RequeueAfter: nextStep}, nil
 	}
-	if release.DeletionTimestamp == nil {
-		if res, done, err := r.Effects.Settle(ctx, release); err != nil || done {
-			return res, err
-		}
+	// Settle runs on a release being deleted too: it confirms and gives up nothing there, and
+	// restates the record before the Deleting status.
+	if res, done, err := r.Effects.Settle(ctx, release); err != nil || done {
+		return res, err
 	}
 	d := Admit(release)
 	if d.Persist && !equality.Semantic.DeepEqual(d.Status, release.Status) {

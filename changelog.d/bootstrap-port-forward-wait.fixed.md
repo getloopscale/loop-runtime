@@ -1,0 +1,1 @@
+`bootstrap-aws-clusters.sh post-core` no longer dies with status 2 and no message when it reads the Argo CD port-forward's log before the backgrounded port-forward has created it. The script creates the log first and waits for the forwarded port up to `PORT_FORWARD_WAIT_SECONDS` (30 by default), then fails with a message that names the wait that ran out. (#1970)

@@ -85,7 +85,7 @@ list_checks=${FORMAL_LIST_CHECKS:-false}
 # a job of their own.
 group_of() {
   case "$1" in
-    ChildWrites|AckAttempt|RouteHysteresis|PendingConfiguration|CandidateOutcome) echo delivery ;;
+    ChildWrites|AckAttempt|RouteHysteresis|FirstRoute|PreviewRoute|PendingConfiguration|CandidateOutcome) echo delivery ;;
     # The slowest checks of the delivery models each lead a group of their own, so no job
     # carries two of them (measured times in formal.yml).
     DeliveryProtocol)
@@ -121,7 +121,7 @@ group_of() {
     AlternationReach) echo apply-design ;;
     RestoreRecovery|RestorePerEnvironment|RestoreCellFence|OperatorUpgrade) echo evolution ;;
     # The rest of ApplyDesign, apart from the progress checks and mutants that
-    # apply-design-mutants-progress takes, goes in three groups balanced by the time each check took on
+    # apply-design-progress and apply-design-mutants take, goes in three groups balanced by the time each check took on
     # pull request run 52427859257, led by its three slowest: handoff-safety (200s), with the
     # other checks of the handoff, 317s in all; scale-alternate-safety (114s), with the other
     # scale and alternation checks, the longest witness and barrier-safety, 329s;
@@ -129,16 +129,30 @@ group_of() {
     # 22 minute step (#1246). The second of those took 566s of TLC on run 52529082515 and is three
     # groups now, by the times of that run: scale-alternate-safety alone (195s); the traffic
     # alternation, the objects and barrier-safety (193s); the longest witness and the convergence
-    # (178s).
+    # (178s). The checks of the objects a candidate defers while an owner holds them (#1739)
+    # took 409s of the 703s their group with the progress checks and mutants ran on pull request run 52753490577
+    # before its 12 minute step stopped it, and are two groups led by the two slowest:
+    # held-deadline (183s) with the status that reports the hold, 240s; held-converge (141s)
+    # with its mutant, 169s. On pull request run 52764444163 apply-design took 584s of its 588s
+    # step budget, recovery-safety 396s of them, and apply-design-handoff 545s, handoff-safety
+    # 269s: recovery-safety and each check of the handoff have a group of their own now. The progress checks and the mutants that are left are a group
+    # each: with the checks of #1715 and #1719 the progress checks took 464s and the mutants
+    # 369s on 2 CPUs of the test runner host (commit 563f1098a).
     ApplyDesign)
       case "$2" in
         apply-design-scale-safety) echo apply-design-scale ;;
         apply-design-scale-pause-two-safety) echo apply-design-scale-pause-two ;;
-        apply-design-handoff-safety|apply-design-progress-handoff|apply-design-progress-handoff-without-recovery) echo apply-design-handoff ;;
+        apply-design-handoff-safety) echo apply-design-handoff ;;
+        apply-design-progress-handoff) echo apply-design-handoff-progress ;;
+        apply-design-progress-handoff-without-recovery) echo apply-design-handoff-progress-without-recovery ;;
+        apply-design-recovery-safety) echo apply-design-recovery ;;
         apply-design-scale-alternate-safety) echo apply-design-alternate ;;
         apply-design-scale-alternate-traffic-safety|apply-design-scale-objects-safety|apply-design-barrier-safety) echo apply-design-alternate-traffic ;;
         apply-design-progress-converge|apply-design-witness-10) echo apply-design-converge ;;
-        apply-design-progress-*|apply-design-mutant-*) echo apply-design-mutants-progress ;;
+        apply-design-progress-held-deadline|apply-design-progress-held-reported|apply-design-progress-held-unreported) echo apply-design-held-deadline ;;
+        apply-design-progress-held-converge|apply-design-progress-held-converge-never-released) echo apply-design-held-converge ;;
+        apply-design-progress-*) echo apply-design-progress ;;
+        apply-design-mutant-*) echo apply-design-mutants ;;
         *) echo apply-design ;;
       esac ;;
     *) echo "" ;;
@@ -288,6 +302,9 @@ check pending-configuration-render-skips-configuration PendingConfiguration prop
 check pending-configuration-render-carries-waiting PendingConfiguration invariant:RenderedOnlyItsSet 5
 check pending-configuration-cross-kind-supersede PendingConfiguration invariant:IndependentKindsSurvive 5
 check pending-configuration-deadline-supersedes-pending PendingConfiguration invariant:NoDeployLost 5
+check pending-configuration-delete PendingConfiguration pass 5
+check pending-configuration-delete-in-flight-first PendingConfiguration invariant:NothingOpenAfterDelete 5
+check pending-configuration-delete-open-after PendingConfiguration invariant:NothingOpenAfterDelete 5
 
 # The one decision that activates or cancels a delivery operation (#1094, part (d)).
 check activation-decision ActivationDecision pass 5
@@ -389,7 +406,7 @@ while read -r scope config expected; do
     # The configurations with a job of their own (group_of) take most of it:
     # 292s and 339s on ubuntu-latest (run 51251074762).
     case "$(group_of ApplyDesign "$config")" in
-      apply-design|apply-design-handoff|apply-design-alternate) minutes=20 ;;
+      apply-design|apply-design-handoff|apply-design-alternate|apply-design-recovery) minutes=20 ;;
       *) minutes=10 ;;
     esac
     check "$config" ApplyDesign "$expected" "$minutes"
@@ -442,6 +459,29 @@ check route-without-load-service RouteHysteresis property:RouteSettles 5
 # Negative control of Reachable: the route goes back to the Service on a written
 # minimum, before a replica is ready.
 check route-without-replica-service RouteHysteresis invariant:Reachable 5
+
+# The stable route of a component with no confirmed instance leads to the candidate before
+# the core activates it, so the route proof of B27 can be made; only its ready pods take
+# that traffic (#1715).
+check first-route FirstRoute pass 5
+check first-route-without-ready-endpoints FirstRoute invariant:TrafficReachesOnlyReadyPods 5
+check first-route-without-route-first FirstRoute property:FirstDeployActivates 5
+# A candidate the API ended with nothing confirmed has its route, then its instance, retired
+# (#1952).
+check first-route-without-retire-refused FirstRoute property:RefusedRevisionIsRetired 5
+check first-route-without-route-first-out FirstRoute invariant:NoRouteToAGoneInstance 5
+# A candidate server whose instance is not the serving one is proven through its preview twin
+# on the routers' private entry point, and activated only from that proof (#1967).
+check preview-route PreviewRoute pass 5
+check preview-route-abandon PreviewRoute pass 5
+check preview-route-admission-only PreviewRoute pass 5
+check preview-route-without-twin PreviewRoute property:SecondDeployActivates 5
+check preview-route-without-header PreviewRoute property:SecondDeployActivates 5
+check preview-route-without-proof-all PreviewRoute invariant:ActivatedServedThroughItsTwin 5
+check preview-route-without-binding PreviewRoute invariant:ActivatedServedThroughItsTwin 5
+check preview-route-without-final PreviewRoute invariant:NoAbandonedActivation 5
+check preview-route-without-admission PreviewRoute invariant:PreviewIsPrivate 5
+check preview-route-without-converged PreviewRoute invariant:NoTrafficCut 5
 
 # Postgres restore, old API processes and cell rebuild (phase 8 of #1062). The
 # witnesses must be violated: each shows the safe model reaches its case. The
@@ -509,6 +549,8 @@ check without-compensation DeliveryProtocol invariant:ServedNeverCancelled 20
 check without-ack-read-back DeliveryProtocol invariant:AckTruthful 20
 check without-prepare-first DeliveryProtocol invariant:TrafficTargetIntact 20
 check without-route-confirmation DeliveryProtocol invariant:TrafficTargetIntact 20
+check without-delete-every-cell DeliveryProtocol invariant:NoForgottenCell 20
+check without-confirm-all-cells DeliveryProtocol invariant:NoLeftoverAfterDelete 20
 
 if [ "$profile" = quick ]; then
   check safety DeliveryProtocol pass 30

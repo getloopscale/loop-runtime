@@ -28,15 +28,15 @@ import (
 // delivered before its first write. The pass's first decision on a revision not yet confirmed is
 // roots.Prepare, a conditional update of the environment's record that does not look at the
 // release. While the record is free for the read's revision, the late effects take it as the
-// candidate and hang only from its roots, and the newer revision waits until that candidate is
-// dropped. Once the record moved past the read's revision, the pass writes no root and no
+// candidate and hang only from its roots, beside the copy of its snapshot in a slot that is
+// not the confirmed revision's, and the newer revision waits until that candidate is dropped. Once the record moved past the read's revision, the pass writes no root and no
 // object; it may still open the record and end attempts an earlier pass left open.
 //
 // Not covered here: a late pass of the confirmed revision applies its objects again
 // (rootsOf), and a late pass of the record's candidate goes on with its snapshot; a candidate
-// that reuses a confirmed root writes to the confirmed workload (#1609). The release
-// lifecycle does not drop a superseded candidate yet (#1498): the tests take that step with
-// roots.Abandon.
+// that reuses a confirmed root, and its restore by Applier.Abandon, are the tests of
+// shared_root_scale_test.go. The release lifecycle does not call Applier.Abandon yet: the
+// tests take the record's step with roots.Abandon.
 
 // rootGVR is the resource of the roots.
 var rootGVR = schema.GroupVersionResource{Group: loopruntimev1.GroupVersion.Group, Version: loopruntimev1.GroupVersion.Version, Resource: "ownershiproots"}
@@ -145,8 +145,10 @@ func TestALateEffectHangsFromTheSupersededRevisionUntilItIsCompensated(t *testin
 			ctx, env := context.Background(), releaseapply.Environment(f.release)
 			key := types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
 			stale := read(t, key)
-			if _, err := f.applier.Apply(ctx, stale); err != nil {
-				t.Fatalf("the pass on the read of revision 1: %v", err)
+			// The pass's status write follows the read, which revision 2 superseded: it is
+			// refused, and the pass asks for the next one, which reads the release again, at once.
+			if res, err := f.applier.Apply(ctx, stale); err != nil || res.RequeueAfter != releaseapply.NextStep {
+				t.Fatalf("the pass on the read of revision 1: %+v, %v; want it to end and ask for the next pass at once", res, err)
 			}
 			if !delivered.Load() {
 				t.Fatal("revision 2 was never delivered: the pass never reached the write the delivery waits for")
@@ -158,13 +160,27 @@ func TestALateEffectHangsFromTheSupersededRevisionUntilItIsCompensated(t *testin
 			if len(late) == 0 {
 				t.Fatal("the pass wrote nothing in the environment's namespace")
 			}
+			copies := 0
 			for _, e := range late {
+				// The copy of the revision's snapshot hangs from no root: it outlives the
+				// abandon of the revision's roots, so its own checks follow the loop.
+				if e.Resource.Resource == "releasesnapshots" {
+					if e.Revision != 1 {
+						t.Fatalf("the late pass wrote the copy %s of revision %d, want revision 1", e.Name, e.Revision)
+					}
+					copies++
+					continue
+				}
 				if e.Revision != 1 || e.Root != "web-r1" {
 					t.Fatalf("a late effect of the read of revision 1 is %s %s of revision %d from root %q, want revision 1 from web-r1", e.Verb, e.Name, e.Revision, e.Root)
 				}
 			}
-			if rec := f.record(t); rec.Candidate != 1 {
+			rec := f.record(t)
+			if rec.Candidate != 1 {
 				t.Fatalf("the record's candidate is %d after the late pass, want 1", rec.Candidate)
+			}
+			if got := f.slots(t); copies == 0 || string(got[1]) != string(stale.Spec.Snapshot) || (rec.Confirmed != 0 && got[rec.Confirmed] == nil) {
+				t.Fatalf("after %d writes of a copy the slots hold revisions %v, want revision 1's own snapshot beside the confirmed revision %d's", copies, keys(got), rec.Confirmed)
 			}
 			st := *stale.Status.DeepCopy()
 			st.ObservedGeneration = stale.Generation
@@ -187,7 +203,7 @@ func TestALateEffectHangsFromTheSupersededRevisionUntilItIsCompensated(t *testin
 			if _, err := f.applier.Apply(ctx, fresh); err != nil {
 				t.Fatalf("the pass of revision 2 once revision 1 is abandoned: %v", err)
 			}
-			rec := f.record(t)
+			rec = f.record(t)
 			if rec.Candidate != 2 || rec.Snapshots[2]["web"] != "web-r2" {
 				t.Fatalf("record candidate %d with snapshot %v, want revision 2 under web-r2", rec.Candidate, rec.Snapshots[2])
 			}

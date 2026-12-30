@@ -1,0 +1,36 @@
+{
+  "apiVersion": "argoproj.io/v1alpha1",
+  "kind": "Workflow",
+  "metadata": {"name": "loop-runtime-sbom-e1441139b5465088cccd-1", "namespace": "argo"},
+  "spec": {"entrypoint": "scan"},
+  "status": {
+    "phase": "Succeeded",
+    "startedAt": "2026-12-30T02:29:58Z",
+    "finishedAt": "2026-12-30T02:30:31Z",
+    "progress": "1/1",
+    "nodes": {
+      "loop-runtime-sbom-e1441139b5465088cccd-1": {
+        "id": "loop-runtime-sbom-e1441139b5465088cccd-1",
+        "name": "loop-runtime-sbom-e1441139b5465088cccd-1",
+        "displayName": "loop-runtime-sbom-e1441139b5465088cccd-1",
+        "type": "Pod",
+        "templateName": "scan",
+        "templateScope": "local/loop-runtime-sbom-e1441139b5465088cccd-1",
+        "phase": "Succeeded",
+        "startedAt": "2026-12-30T02:29:58Z",
+        "finishedAt": "2026-12-30T02:30:28Z",
+        "progress": "1/1",
+        "hostNodeName": "ip-10-40-128-6.ec2.internal",
+        "taskResultSynced": true,
+        "outputs": {
+          "exitCode": "0",
+          "parameters": [
+            {"name": "sbom_s3_key", "value": "sbom/tn-9cae52429de3830b/e1441139b5465088cccd.cdx.json", "valueFrom": {"path": "/tmp/sbom-s3-key.txt"}},
+            {"name": "sbom_format", "value": "cyclonedx-json", "valueFrom": {"path": "/tmp/sbom-format.txt"}},
+            {"name": "sbom_component_count", "value": "57", "valueFrom": {"path": "/tmp/sbom-component-count.txt"}}
+          ]
+        }
+      }
+    }
+  }
+}

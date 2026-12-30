@@ -1,0 +1,1 @@
+prod-host: `prod-host.sh secrets` refuses an owner's one-line value that starts or ends with whitespace, such as a key written with `echo`. It used to copy the newline into the Secret. The refusal names the file and never prints the value. A multi-line PEM may still end with a newline. (#1910)

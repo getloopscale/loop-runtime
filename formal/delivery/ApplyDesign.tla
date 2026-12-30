@@ -37,9 +37,21 @@ CONSTANTS
   GSingleWeightWriter, GIndependentPause, GQueuePause, GStableRoute,
   GBackendReady, GDrainInflight, GDrainInstalled, GAdmitLiveOwner, GFreshIdentity,
   GAnalysisBarrier, GRecoverInitial, GResultBound, GCreatePaused, GScaleObserved,
-  GProtectClosure, GProtectedCheck, GDecisionVersion,
+  GProtectedCheck, GDecisionVersion,
+  GContentProtect, \* the operator protects what each protected revision's content refers to, not what a root referred to when it was created
+  GRewriteFirst,   \* no root is retired before the confirmed revision rewrote the roots it reuses
+  GStaleRouteFirst, \* "reroute": the replaced IngressRoute goes right after the pass that wrote the new one, before the instance it leads to
+  GConfirmedRewrite, \* the cell writes the confirmed revision's reused roots again even while the spec names another revision
   GPreserveBoth, GRequery, GRestoreWorker, GRestore,
   GRequeryOutcome, \* the cell learns its candidate's end from the operation's terminal, not from ACTIVE
+  GAbandonAfterRestore, \* the candidate is dropped only once the confirmed content is back
+  GCertifyDeferred,     \* the certification refuses a candidate whose deferred objects another owner holds
+  GReportHeld,          \* the release's status says why such a candidate is not Ready (DeferredWriteRefused)
+  GConfirmRefused,      \* the cell's confirmation write is refused while such an object is held (ErrConfirmRefused)
+  GRecheckDeferred,     \* each certification runs the dry run again, a recertification of a revision too
+  GConfirmDeferred, \* the confirmation writes the candidate's values on a worker root it reuses
+  GStableAfterActive, \* the stable route and the worker move to a revision once the record confirms it
+  GCanaryOnlyWeights, \* only a canary weighs traffic to a candidate the core has not activated
   GScaleAdmit,   \* the admission refuses an autoscaler's /scale write off the paused count
   GAttemptRV,    \* environment: the API server stores a write only on the resourceVersion
   GDeleteAdmit,  \* the admission refuses the deletion of a paused Deployment by name
@@ -81,11 +93,19 @@ On(m) == m \in Mechanisms
 \* "analysis"   each step is analysed by an AnalysisRun
 \* "traffic"    requests are forwarded and answered
 \* "routers"    the two routers install configurations independently
+\* "reroute"    the stable route moves through a new routes root: the IngressRoute of
+\*              the root it replaces stays, with the same host and priority, and a
+\*              router that holds both serves the old one (observed on Traefik, #1719)
 \* "scale"      KEDA, the HPA and mode changes act on the servers
 \* "pause"      the administrator pauses and resumes
 \* "worker"     the candidate's worker can fail
 \* "deadline"   the core ends an operation in flight without activating it (its
 \*              progress deadline, or a cancellation)
+\* "held"       another owner holds an object the candidate defers on the worker root
+\*              it shares with the confirmed revision, from before the certification,
+\*              and lets it go at some point or never
+\* "heldlate"   with "held": another owner can also take it while the candidate is in
+\*              flight, after its certification too
 \* "handoff"    a patch takes three requests through the barrier: a rename of
 \*              the operator's entry in managedFields to the attempt's, the
 \*              apply under the attempt's manager, and a rename back; each is a
@@ -119,13 +139,15 @@ UpdateKinds == {"update", "rename", "back"}
 
 VARIABLES
   auth,      \* the administrative record: gen, applied (generation allowed to write), ver, phase
-  core,      \* core API: desired, delivered, req (certification request), cert, active, answer, terminal, deleting
+  core,      \* core API: desired, delivered, req (certification request), cert, active, answer, terminal, deleting,
+             \* held (the release's status reports the candidate's deferred write refused)
   dec,       \* cell decision: confirmed, candidate, phase, known (answer the cell knows)
   plan,      \* per leader: a retirement decided on a read of the record
   st,        \* per unit: lifecycle state
   retired,   \* units that ever entered Retiring
   snap,      \* per revision: the unit of each component
   urv,       \* per unit: resourceVersion of its root object
+  lw,        \* per unit: the revision whose content its objects were last written under
   cn,        \* canary of the server component
   rt,        \* per router: installed configuration
   inflight,  \* requests in flight: <<router, unit, path>>, path "svc" or "icpt" (through the interceptor)
@@ -142,12 +164,12 @@ VARIABLES
 
 coreVars == <<core>>
 decVars == <<dec, plan>>
-unitVars == <<st, retired, snap, urv>>
+unitVars == <<st, retired, snap, urv, lw>>
 trafVars == <<rt, inflight>>
 scaleVars == <<sc, pz>>
 barVars == <<att, pend, rsv>>
 worldVars == <<secret, ns, wk, fl>>
-vars == <<auth, core, dec, plan, st, retired, snap, urv, cn, rt, inflight, sc, pz,
+vars == <<auth, core, dec, plan, st, retired, snap, urv, lw, cn, rt, inflight, sc, pz,
           att, pend, rsv, secret, ns, wk, fl, mon>>
 
 -----------------------------------------------------------------------------
@@ -158,17 +180,31 @@ Writer == auth.applied = auth.gen        \* the current leader may write
 SrvOf(r) == IF r = 0 THEN NoUnit ELSE snap[r]["srv"]
 WrkOf(r) == IF r = 0 THEN NoUnit ELSE snap[r]["wrk"]
 SnapUnits(r) == IF r = 0 THEN {} ELSE {snap[r][c] : c \in Comps} \ {NoUnit}
-\* A worker root references the server of the revision it was created for.
-Refs(u) == IF u[2] = "wrk" THEN {snap[u[1]]["srv"]} \ {NoUnit} ELSE {}
+\* A worker root's objects reference the server of the revision whose content they were last
+\* written under: a revision that reuses the root writes them again with its own server.
+Refs(u) == IF u[2] = "wrk" THEN {snap[lw[u]]["srv"]} \ {NoUnit} ELSE {}
 Closure(S) == S \cup UNION {Refs(u) : u \in S}
+\* What a worker root referred to when it was created, which a reuse does not change: the
+\* reference the operator's record kept before it followed the content (#1719, mutant).
+CreationRefs(u) == IF u[2] = "wrk" THEN {snap[u[1]]["srv"]} \ {NoUnit} ELSE {}
+CreationClosure(S) == S \cup UNION {CreationRefs(u) : u \in S}
 
+\* A router that holds the IngressRoute of a replaced routes root (stale) serves it: it has
+\* the host and priority of the stable one, and Traefik picked it (#1719).
 Eff(c) ==
-  IF c.w # 0
+  IF c.stale # NoUnit THEN {c.stale}
+  ELSE IF c.w # 0
     THEN IF c.step = 0 THEN {c.from}
          ELSE IF c.step = NSteps THEN {c.to}
          ELSE {c.from, c.to}
     ELSE IF c.stable = NoUnit THEN {} ELSE {c.stable}
-CurCfg == [w |-> cn.w, step |-> cn.pub, stable |-> cn.stable, from |-> cn.from, to |-> cn.to]
+\* The IngressRoute left behind when the stable route moves to server to: the one of the routes
+\* root it moves from (a router that holds both serves it). One is kept: the one written last
+\* before, if any, is the one to's route replaced or is to's own.
+StaleAfter(to) ==
+  IF On("reroute") /\ cn.stable # to /\ cn.stable # NoUnit THEN cn.stable
+  ELSE IF cn.stale = to THEN NoUnit ELSE cn.stale
+CurCfg == [w |-> cn.w, step |-> cn.pub, stable |-> cn.stable, from |-> cn.from, to |-> cn.to, stale |-> cn.stale]
 Installed == UNION {Eff(rt[x]) : x \in Routers}
 InFlightUnits == {q[2] : q \in inflight}
 Serving == Installed \cup Eff(CurCfg) \cup InFlightUnits
@@ -176,7 +212,16 @@ Serving == Installed \cup Eff(CurCfg) \cup InFlightUnits
 \* What the operator protects, from its own decision record.
 DirectProtected ==
   (SnapUnits(dec.confirmed) \cup SnapUnits(dec.candidate) \cup Eff(CurCfg) \cup {cn.stable}) \ {NoUnit}
-OperatorProtected == IF GProtectClosure THEN Closure(DirectProtected) ELSE DirectProtected
+\* With GContentProtect the operator protects the roots of each protected revision, which is
+\* what their content refers to: a revision's snapshot holds the server its worker leads to.
+\* A root it reuses may still hold the objects an earlier revision wrote, which refer to that
+\* revision's server; GRewriteFirst keeps every retirement until the confirmed revision wrote
+\* them again (Retirable). Without it, the closure over the references a root's record kept
+\* from its creation, which a reused root no longer has once it is written again.
+OperatorProtected ==
+  IF GContentProtect THEN DirectProtected ELSE CreationClosure(DirectProtected)
+\* Every root of the confirmed revision holds the objects that revision wrote.
+Rewritten == \A v \in SnapUnits(dec.confirmed) : lw[v] = dec.confirmed
 \* What must really survive: the operator's roots, the core's ACTIVE revision
 \* and everything they reference.
 TrueProtected ==
@@ -233,73 +278,91 @@ MonFinal == CASE Witness = 1 -> 4 [] Witness = 2 -> 3 [] Witness = 3 -> 4 [] Wit
 PendCreate(a) == att[a].kind = "unit" /\ att[a].st \in {"admitted", "executing"}
 StoredNow(a) == att[a].st # "stored" /\ att'[a].st = "stored"
 
-MonNext ==
-  CASE Witness = 1 ->
+\* MonEvent(k) is the event that takes the monitor of the witness under check from step
+\* k - 1 to step k.
+MonEvent(k) ==
+  CASE Witness = 1 /\ k = 1 ->
          \* CREATE admitted, closing, storage during closing, namespace finalized after drain
-         IF mon = 0 /\ \E a \in Attempts : PendCreate(a) /\ auth'.phase = "Closing" /\ auth.phase = "Open" THEN 1
-         ELSE IF mon = 1 /\ \E a \in Attempts : att[a].kind = "unit" /\ StoredNow(a) /\ auth.phase = "Closing" THEN 2
-         ELSE IF mon = 2 /\ auth.phase = "Closing" /\ auth'.phase = "Drained" THEN 3
-         ELSE IF mon = 3 /\ ns.app # "Gone" /\ ns'.app = "Gone" THEN 4 ELSE mon
-    [] Witness = 2 ->
+         \E a \in Attempts : PendCreate(a) /\ auth'.phase = "Closing" /\ auth.phase = "Open"
+    [] Witness = 1 /\ k = 2 -> \E a \in Attempts : att[a].kind = "unit" /\ StoredNow(a) /\ auth.phase = "Closing"
+    [] Witness = 1 /\ k = 3 -> auth.phase = "Closing" /\ auth'.phase = "Drained"
+    [] Witness = 1 /\ k = 4 -> ns.app # "Gone" /\ ns'.app = "Gone"
+    [] Witness = 2 /\ k = 1 ->
          \* 5xx answered, the same attempt stores later, resolved by reading its UID
-         IF mon = 0 /\ \E a \in Attempts : att[a].st = "admitted" /\ att'[a].st = "executing" THEN 1
-         ELSE IF mon = 1 /\ \E a \in Attempts : att[a].st = "executing" /\ att'[a].st = "stored" THEN 2
-         ELSE IF mon = 2 /\ \E a \in Attempts : a \in pend /\ a \notin pend' /\ att[a].st = "stored" THEN 3 ELSE mon
-    [] Witness = 3 ->
+         \E a \in Attempts : att[a].st = "admitted" /\ att'[a].st = "executing"
+    [] Witness = 2 /\ k = 2 -> \E a \in Attempts : att[a].st = "executing" /\ att'[a].st = "stored"
+    [] Witness = 2 /\ k = 3 -> \E a \in Attempts : a \in pend /\ a \notin pend' /\ att[a].st = "stored"
+    [] Witness = 3 /\ k = 1 ->
          \* issuance admitted, closing, late storage of the Secret, collected with the namespace
-         IF mon = 0 /\ \E a \in Attempts : att[a].prod = "cm" /\ att[a].st = "sent" /\ att'[a].st = "admitted" THEN 1
-         ELSE IF mon = 1 /\ auth.phase = "Open" /\ auth'.phase = "Closing" /\ \E a \in Attempts : att[a].prod = "cm" /\ att[a].st \in {"admitted", "executing"} THEN 2
-         ELSE IF mon = 2 /\ \E a \in Attempts : att[a].prod = "cm" /\ StoredNow(a) THEN 3
-         ELSE IF mon = 3 /\ \E d \in Units : secret[d] # NoUnit /\ secret'[d] = NoUnit /\ ns.app # "Active" THEN 4 ELSE mon
-    [] Witness = 4 ->
+         \E a \in Attempts : att[a].prod = "cm" /\ att[a].st = "sent" /\ att'[a].st = "admitted"
+    [] Witness = 3 /\ k = 2 ->
+         auth.phase = "Open" /\ auth'.phase = "Closing" /\ \E a \in Attempts : att[a].prod = "cm" /\ att[a].st \in {"admitted", "executing"}
+    [] Witness = 3 /\ k = 3 -> \E a \in Attempts : att[a].prod = "cm" /\ StoredNow(a)
+    [] Witness = 3 /\ k = 4 -> \E d \in Units : secret[d] # NoUnit /\ secret'[d] = NoUnit /\ ns.app # "Active"
+    [] Witness = 4 /\ k = 1 ->
          \* DELETE accepted with a finalizer, reuse of that content refused, removal after
-         IF mon = 0 /\ \E u \in Units : st[u] = "Retiring" /\ st'[u] = "Terminating" THEN 1
-         ELSE IF mon = 1 /\ \E d \in Revs, u \in Units : st[u] = "Terminating" /\ snap[d]["srv"] = NoUnit /\ snap'[d]["srv"] # NoUnit
-                               /\ u[2] = "srv" /\ Content(u[1], "srv") = Content(d, "srv") /\ snap'[d]["srv"] # u THEN 2
-         ELSE IF mon = 2 /\ \E u \in Units : st[u] = "Terminating" /\ st'[u] = "Gone" THEN 3 ELSE mon
-    [] Witness = 5 ->
+         \E u \in Units : st[u] = "Retiring" /\ st'[u] = "Terminating"
+    [] Witness = 4 /\ k = 2 ->
+         \E d \in Revs, u \in Units : st[u] = "Terminating" /\ snap[d]["srv"] = NoUnit /\ snap'[d]["srv"] # NoUnit
+           /\ u[2] = "srv" /\ Content(u[1], "srv") = Content(d, "srv") /\ snap'[d]["srv"] # u
+    [] Witness = 4 /\ k = 3 -> \E u \in Units : st[u] = "Terminating" /\ st'[u] = "Gone"
+    [] Witness = 5 /\ k = 1 ->
          \* L1 decides, L2 takes over and writes, L1's late write is refused, L2's stays
-         IF mon = 0 /\ plan["L1"].u = NoUnit /\ plan'["L1"].u # NoUnit THEN 1
-         ELSE IF mon = 1 /\ auth'.gen = 2 /\ auth.gen = 1 THEN 2
-         ELSE IF mon = 2 /\ auth.applied = 1 /\ auth'.applied = 2 THEN 3
-         ELSE IF mon = 3 /\ plan["L1"].u # NoUnit /\ plan'["L1"].u = NoUnit /\ retired' = retired THEN 4 ELSE mon
-    [] Witness = 6 ->
+         plan["L1"].u = NoUnit /\ plan'["L1"].u # NoUnit
+    [] Witness = 5 /\ k = 2 -> auth'.gen = 2 /\ auth.gen = 1
+    [] Witness = 5 /\ k = 3 -> auth.applied = 1 /\ auth'.applied = 2
+    [] Witness = 5 /\ k = 4 -> plan["L1"].u # NoUnit /\ plan'["L1"].u = NoUnit /\ retired' = retired
+    [] Witness = 6 /\ k = 1 ->
          \* KEDA and HPA decide, limits and pause change, both writes land late
-         IF mon = 0 /\ \E u \in Units : sc[u].kd # -1 /\ sc'[u].hd # -1 /\ sc[u].hd = -1 THEN 1
-         ELSE IF mon = 0 /\ \E u \in Units : sc[u].hd # -1 /\ sc'[u].kd # -1 /\ sc[u].kd = -1 THEN 1
-         ELSE IF mon = 1 /\ \E u \in Units : sc[u].kd # -1 /\ sc[u].hd # -1 /\ sc'[u].mode # sc[u].mode THEN 2
-         ELSE IF mon = 2 /\ ~pz.eff /\ pz'.eff /\ \E u \in Units : sc[u].kd # -1 /\ sc[u].hd # -1 THEN 3
-         ELSE IF mon = 3 /\ \E u \in Units : (sc[u].kd # -1 \/ sc[u].hd # -1) /\ sc'[u].kd = -1 /\ sc'[u].hd = -1 THEN 4
-         ELSE mon
-    [] Witness = 7 ->
+         \/ \E u \in Units : sc[u].kd # -1 /\ sc'[u].hd # -1 /\ sc[u].hd = -1
+         \/ \E u \in Units : sc[u].hd # -1 /\ sc'[u].kd # -1 /\ sc[u].kd = -1
+    [] Witness = 6 /\ k = 2 -> \E u \in Units : sc[u].kd # -1 /\ sc[u].hd # -1 /\ sc'[u].mode # sc[u].mode
+    [] Witness = 6 /\ k = 3 -> ~pz.eff /\ pz'.eff /\ \E u \in Units : sc[u].kd # -1 /\ sc[u].hd # -1
+    [] Witness = 6 /\ k = 4 -> \E u \in Units : (sc[u].kd # -1 \/ sc[u].hd # -1) /\ sc'[u].kd = -1 /\ sc'[u].hd = -1
+    [] Witness = 7 /\ k = 1 ->
          \* 20 certified, 50 published, loss, second loss during recovery, exact recertification of 20, resume
-         IF mon = 0 /\ cn.vstep = 1 /\ cn.pub = 2 /\ cn.w # 0 /\ cn'.w = 0 THEN 1
-         ELSE IF mon = 1 /\ cn.phase = "recovering" /\ cn.w # 0 /\ cn'.w = 0 THEN 2
-         ELSE IF mon = 2 /\ cn'.vgen = cn'.gen /\ cn.vgen # cn.gen /\ cn'.vstep = 1 THEN 3
-         ELSE IF mon = 3 /\ cn.phase = "recovering" /\ cn'.phase = "progress" THEN 4
-         ELSE IF mon = 4 /\ cn'.vstep = 2 /\ cn.vstep = 1 THEN 5 ELSE mon
-    [] Witness = 8 ->
+         cn.vstep = 1 /\ cn.pub = 2 /\ cn.w # 0 /\ cn'.w = 0
+    [] Witness = 7 /\ k = 2 -> cn.phase = "recovering" /\ cn.w # 0 /\ cn'.w = 0
+    [] Witness = 7 /\ k = 3 -> cn'.vgen = cn'.gen /\ cn.vgen # cn.gen /\ cn'.vstep = 1
+    [] Witness = 7 /\ k = 4 -> cn.phase = "recovering" /\ cn'.phase = "progress"
+    [] Witness = 7 /\ k = 5 -> cn'.vstep = 2 /\ cn.vstep = 1
+    [] Witness = 8 /\ k = 1 ->
          \* routers diverge, a request to a draining root, retirement blocked until it ends and every router drains
-         IF mon = 0 /\ rt["R1"] # rt["R2"] /\ \E q \in inflight' \ inflight : q[2] \notin Eff(CurCfg) THEN 1
-         ELSE IF mon = 1 /\ \E q \in inflight \ inflight' : q[2] \notin Eff(CurCfg) THEN 2
-         ELSE IF mon = 2 /\ rt'["R1"] = rt'["R2"] /\ rt["R1"] # rt["R2"] THEN 3
-         ELSE IF mon = 3 /\ retired' # retired THEN 4 ELSE mon
-    [] Witness = 9 ->
+         rt["R1"] # rt["R2"] /\ \E q \in inflight' \ inflight : q[2] \notin Eff(CurCfg)
+    [] Witness = 8 /\ k = 2 -> \E q \in inflight \ inflight' : q[2] \notin Eff(CurCfg)
+    [] Witness = 8 /\ k = 3 -> rt'["R1"] = rt'["R2"] /\ rt["R1"] # rt["R2"]
+    [] Witness = 8 /\ k = 4 -> retired' # retired
+    [] Witness = 9 /\ k = 1 ->
          \* confirmation, answer lost, local failure, restoration, requery, reconciliation
-         IF mon = 0 /\ core.answer = "none" /\ core'.answer = "lost" /\ core'.active # core.active THEN 1
-         ELSE IF mon = 1 /\ wk'.bad # wk.bad THEN 2
-         ELSE IF mon = 2 /\ dec.phase = "promoting" /\ dec'.phase = "compensating" THEN 3
-         ELSE IF mon = 3 /\ dec.phase = "compensating" /\ dec'.phase = "compensated" THEN 4
-         ELSE IF mon = 4 /\ dec.known = "none" /\ dec'.known = "confirmed" THEN 5
-         ELSE IF mon = 5 /\ dec'.confirmed # dec.confirmed THEN 6 ELSE mon
-    [] Witness = 10 ->
+         core.answer = "none" /\ core'.answer = "lost" /\ core'.active # core.active
+    [] Witness = 9 /\ k = 2 -> wk'.bad # wk.bad
+    [] Witness = 9 /\ k = 3 -> dec.phase = "promoting" /\ dec'.phase = "compensating"
+    [] Witness = 9 /\ k = 4 -> dec.phase = "compensating" /\ dec'.phase = "compensated"
+    [] Witness = 9 /\ k = 5 -> dec.known = "none" /\ dec'.known = "confirmed"
+    [] Witness = 9 /\ k = 6 -> dec'.confirmed # dec.confirmed
+    [] Witness = 10 /\ k = 1 ->
          \* A confirmed, B in recovery, C arrives, B's certification refused late, C prepared, C active
-         IF mon = 0 /\ dec.candidate = 2 /\ cn.phase = "progress" /\ cn'.phase = "recovering" THEN 1
-         ELSE IF mon = 1 /\ core.desired = 2 /\ core'.desired = 3 THEN 2
-         ELSE IF mon = 2 /\ core.cert.rev = 2 /\ core'.answer = "rejected" /\ core.answer = "none" THEN 3
-         ELSE IF mon = 3 /\ snap[3]["srv"] = NoUnit /\ snap'[3]["srv"] # NoUnit THEN 4
-         ELSE IF mon = 4 /\ core'.active = 3 /\ core.active # 3 THEN 5 ELSE mon
-    [] OTHER -> mon
+         dec.candidate = 2 /\ cn.phase = "progress" /\ cn'.phase = "recovering"
+    [] Witness = 10 /\ k = 2 -> core.desired = 2 /\ core'.desired = 3
+    [] Witness = 10 /\ k = 3 -> core.cert.rev = 2 /\ core'.answer = "rejected" /\ core.answer = "none"
+    [] Witness = 10 /\ k = 4 -> snap[3]["srv"] = NoUnit /\ snap'[3]["srv"] # NoUnit
+    [] Witness = 10 /\ k = 5 -> core'.active = 3 /\ core.active # 3
+    [] OTHER -> FALSE
+
+MonNext == IF mon < MonFinal /\ MonEvent(mon + 1) THEN mon + 1 ELSE mon
+
+\* WitnessGuide prunes the search of a witness: no event of its interleaving happens before
+\* the events that come before it there. A witness configuration checks it as its
+\* ACTION_CONSTRAINT, so TLC explores only the behaviors that keep the order (on 600e15aa8
+\* witness 10 took 294,949 distinct states with it and 2,420,568 without it).
+\*
+\* The guide is safe by construction. A witness asks whether one behavior of Spec reaches
+\* the end of its interleaving, and a constraint only removes states, so every trace TLC finds
+\* under it is a behavior of Spec. A wrong guide can only make the witness unreachable, and
+\* then the check fails loudly; it can never hide a violation of a safety or liveness
+\* property, because no safety, mutant or progress configuration uses it. The deep profile
+\* checks each witness again without the guide.
+WitnessGuide == \A k \in 2..MonFinal : mon < k - 1 => ~MonEvent(k)
 
 Mon == mon' = MonNext
 
@@ -311,20 +374,21 @@ Init ==
              cert |-> [req |-> 0, rev |-> 0, gen |-> 0, w |-> 0, on |-> FALSE],
              active |-> 1, answer |-> "none",
              terminal |-> [r \in Revs |-> IF r = 1 THEN "active" ELSE "none"],
-             deleting |-> FALSE]
+             deleting |-> FALSE, held |-> FALSE]
   /\ dec = [confirmed |-> 1, candidate |-> 0, phase |-> "idle", known |-> "none", ab |-> 0]
   /\ plan = [l \in Leaders |-> [ver |-> 0, u |-> NoUnit]]
   /\ st = [u \in Units |-> IF u[1] = 1 THEN "Retained" ELSE "none"]
   /\ retired = {}
   /\ snap = [r \in Revs |-> [c \in Comps |-> IF r = 1 THEN <<1, c>> ELSE NoUnit]]
   /\ urv = [u \in Units |-> IF u[1] = 1 THEN 1 ELSE 0]
+  /\ lw = [u \in Units |-> u[1]]
   /\ cn = [phase |-> "idle", w |-> 0, wNext |-> 0, wrv |-> 0, pub |-> 0,
            patch |-> [on |-> FALSE, w |-> 0, rv |-> 0, step |-> 0],
            vstep |-> -1, vgen |-> 0, frozen |-> -1, gen |-> 0,
            ev |-> [stage |-> 0, w |-> 0, gen |-> 0, step |-> 0],
            ar |-> NoRun, old |-> NoRun, res |-> NoRun, arNext |-> 0,
-           stable |-> <<1, "srv">>, from |-> NoUnit, to |-> NoUnit, losses |-> 0]
-  /\ rt = [x \in Routers |-> [w |-> 0, step |-> 0, stable |-> <<1, "srv">>, from |-> NoUnit, to |-> NoUnit]]
+           stable |-> <<1, "srv">>, from |-> NoUnit, to |-> NoUnit, losses |-> 0, stale |-> NoUnit]
+  /\ rt = [x \in Routers |-> [w |-> 0, step |-> 0, stable |-> <<1, "srv">>, from |-> NoUnit, to |-> NoUnit, stale |-> NoUnit]]
   /\ inflight = {}
   /\ sc = [u \in Units |-> [rep |-> IF u[1] = 1 THEN 2 ELSE 0, mode |-> "manual",
                             kd |-> -1, hd |-> -1, gen |-> 0, srv |-> 0, kdv |-> 0, hdv |-> 0,
@@ -340,9 +404,11 @@ Init ==
   /\ rsv = [on |-> FALSE, a |-> 0, ver |-> 0, pend |-> {}]
   /\ secret = [d \in Units |-> IF d = <<1, "srv">> /\ On("issuance") THEN <<1, "srv">> ELSE NoUnit]
   /\ ns = [app |-> "Active", exec |-> "Active", listed |-> {}, verified |-> FALSE, cleaned |-> {}]
-  /\ wk = [active |-> <<1, "wrk">>, bad |-> {}, failed |-> {}]
+  /\ wk = [active |-> <<1, "wrk">>, bad |-> {}, failed |-> {},
+          vals |-> [u \in Units |-> IF u = <<1, "wrk">> THEN 1 ELSE 0]]
   /\ fl = [foreign |-> ~GExclusiveNamespace, foreignHit |-> FALSE, leaked |-> FALSE,
-           stale |-> FALSE, ack |-> FALSE, reserve |-> TRUE, tomb |-> FALSE, renewed |-> {}, held |-> {}, fails |-> 0]
+           stale |-> FALSE, ack |-> FALSE, reserve |-> TRUE, tomb |-> FALSE, renewed |-> {}, held |-> {}, fails |-> 0,
+           dconf |-> FALSE, dlate |-> FALSE, dseen |-> FALSE]
   /\ mon = 0
 
 -----------------------------------------------------------------------------
@@ -371,25 +437,41 @@ IssueRequest ==
   /\ UNCHANGED <<auth, decVars, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
   /\ Mon
 
-\* The cell's certification is truthful when it is produced: the candidate
-\* serves 100% on every router through the stable route, and its worker runs
-\* healthy.
+\* The cell's certification is truthful when it is produced, and it gives the
+\* candidate no public traffic of its own (#1715): outside a canary the
+\* candidate's server answers through its own instance, with the stable route
+\* still on the confirmed revision; in a canary it serves 100% on every router
+\* through the weighted route, the one public path to a revision the core has
+\* not activated. Its worker runs healthy.
 CandidateServes ==
   /\ dec.candidate # 0
-  /\ cn.stable = SrvOf(dec.candidate) /\ cn.w = 0
-  /\ \A x \in Routers : Eff(rt[x]) = {SrvOf(dec.candidate)}
+  /\ IF On("canary")
+       THEN /\ cn.w # 0 /\ cn.pub = NSteps /\ cn.vstep = NSteps
+            /\ \A x \in Routers : Eff(rt[x]) = {SrvOf(dec.candidate)}
+       ELSE /\ Usable(SrvOf(dec.candidate))
+            /\ GStableAfterActive => cn.stable = SrvOf(dec.confirmed)
   /\ wk.active = WrkOf(dec.candidate) /\ Healthy(WrkOf(dec.candidate))
+
+\* The dry run of the deferred objects passes (Applier.DeferredRefusal). Without
+\* GRecheckDeferred, a revision the core already holds a certification of, and whose
+\* status reports nothing, is certified again without it.
+DeferredClear ==
+  \/ ~fl.dconf
+  \/ ~GRecheckDeferred /\ core.cert.on /\ core.cert.rev = dec.candidate /\ ~core.held
 
 Certify ==
   /\ ~On("status")
   /\ Open /\ dec.phase = "promoting" /\ CandidateServes
+  /\ GCertifyDeferred => DeferredClear
   /\ core.req.valid /\ dec.known # "confirmed"
   /\ GActivationIntent => core.req.rev = dec.candidate
   /\ core.cert.req # core.req.id
   /\ core' = [core EXCEPT !.cert = [req |-> core.req.id, rev |-> dec.candidate, gen |-> cn.gen, w |-> cn.w, on |-> TRUE],
-                          !.answer = "none"]
+                          !.answer = "none", !.held = FALSE]
   /\ dec' = [dec EXCEPT !.known = "none"]
-  /\ UNCHANGED <<auth, plan, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  \* A new certification is decided here: an object held from now on is held after it.
+  /\ fl' = [fl EXCEPT !.dlate = FALSE]
+  /\ UNCHANGED <<auth, plan, unitVars, cn, trafVars, scaleVars, barVars, secret, ns, wk>>
   /\ Mon
 
 \* Activation transaction of the core: the request is current, the evidence
@@ -538,7 +620,7 @@ StoreUnit(a) ==
               /\ LateStore(a)
          ELSE /\ att' = [att EXCEPT ![a].st = "refused"]
               /\ UNCHANGED <<st, urv, sc, fl>>
-  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, retired, snap, cn, trafVars, pz, secret, ns, wk>>
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, retired, snap, lw, cn, trafVars, pz, secret, ns, wk>>
   /\ Mon
 
 \* A patch of an existing object, conditional on its resourceVersion. The
@@ -556,7 +638,7 @@ StoreUpdate(a) ==
                                   !.held = IF OpHandoff(a) THEN @ \cup {<<u, att[a].gen>>} ELSE @]
          ELSE /\ att' = [att EXCEPT ![a].st = "refused"]
               /\ UNCHANGED <<urv, fl>>
-  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, st, retired, snap, cn, trafVars, scaleVars, secret, ns, wk>>
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, st, retired, snap, lw, cn, trafVars, scaleVars, secret, ns, wk>>
   /\ Mon
 
 \* Creation of the weighted object (start of the canary or its recovery).
@@ -593,12 +675,15 @@ CertifySend ==
   /\ core.req.valid /\ dec.known # "confirmed"
   /\ GActivationIntent => core.req.rev = dec.candidate
   /\ core.cert.req # core.req.id
+  /\ GCertifyDeferred => DeferredClear
   /\ ~Pending("status", <<dec.candidate, "srv">>)
   /\ \E a \in FreeSlot :
        att' = [att EXCEPT ![a] = [NoAtt EXCEPT !.st = "sent", !.kind = "status", !.u = <<dec.candidate, "srv">>,
                                                !.rv = core.req.id, !.nrv = cn.gen, !.gen = auth.gen,
                                                !.phaseRead = auth.phase]]
-  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  \* A new certification is decided here: an object held from now on is held after it.
+  /\ fl' = [fl EXCEPT !.dlate = FALSE]
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, secret, ns, wk>>
   /\ Mon
 
 \* The API server stores the status write; a late one is a stale mutation.
@@ -606,7 +691,7 @@ StoreStatus(a) ==
   /\ Running(a) /\ att[a].kind = "status"
   /\ att' = [att EXCEPT ![a].st = "stored"]
   /\ core' = [core EXCEPT !.cert = [req |-> att[a].rv, rev |-> att[a].u[1], gen |-> att[a].nrv, w |-> 0, on |-> TRUE],
-                          !.answer = "none"]
+                          !.answer = "none", !.held = FALSE]
   /\ dec' = [dec EXCEPT !.known = "none"]
   /\ LateStore(a)
   /\ UNCHANGED <<auth, pend, rsv, plan, unitVars, cn, trafVars, scaleVars, secret, ns, wk>>
@@ -814,7 +899,7 @@ ForeignWrite(u) ==
   /\ On("handoff") /\ fl.fails < MaxOpFailures /\ st[u] \in {"Preparing", "Retained"}
   /\ urv' = [urv EXCEPT ![u] = @ + 1]
   /\ fl' = [fl EXCEPT !.fails = @ + 1]
-  /\ UNCHANGED <<auth, att, pend, rsv, coreVars, decVars, st, retired, snap, cn, trafVars, scaleVars, secret, ns, wk>>
+  /\ UNCHANGED <<auth, att, pend, rsv, coreVars, decVars, st, retired, snap, lw, cn, trafVars, scaleVars, secret, ns, wk>>
   /\ Mon
 
 \* Step 1 stored: the entry is the attempt's. The answer carries the new
@@ -829,7 +914,7 @@ StoreRename(a) ==
               /\ fl' = [fl EXCEPT !.held = @ \cup {<<u, att[a].gen>>}]
          ELSE /\ att' = [att EXCEPT ![a].st = "refused"]
               /\ UNCHANGED <<urv, fl>>
-  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, st, retired, snap, cn, trafVars, scaleVars, secret, ns, wk>>
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, st, retired, snap, lw, cn, trafVars, scaleVars, secret, ns, wk>>
   /\ Mon
 
 \* Step 2 sent: the apply, conditional on the resourceVersion step 1 returned.
@@ -872,7 +957,7 @@ StoreBack(a) ==
               /\ fl' = [fl EXCEPT !.held = {h \in @ : h[1] # u}]
          ELSE /\ att' = [att EXCEPT ![a].st = "refused"]
               /\ UNCHANGED <<urv, fl>>
-  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, st, retired, snap, cn, trafVars, scaleVars, secret, ns, wk>>
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, st, retired, snap, lw, cn, trafVars, scaleVars, secret, ns, wk>>
   /\ Mon
 
 \* Cleanup during closing rewrites the root (finalizer removal), which also
@@ -882,7 +967,7 @@ CleanupPatch(u) ==
   /\ u \notin ns.cleaned
   /\ urv' = [urv EXCEPT ![u] = @ + 1]
   /\ ns' = [ns EXCEPT !.cleaned = @ \cup {u}]
-  /\ UNCHANGED <<auth, coreVars, decVars, st, retired, snap, cn, trafVars, scaleVars, barVars, secret, wk, fl>>
+  /\ UNCHANGED <<auth, coreVars, decVars, st, retired, snap, lw, cn, trafVars, scaleVars, barVars, secret, wk, fl>>
   /\ Mon
 
 \* cert-manager issues the Secret of a server root.
@@ -938,15 +1023,45 @@ Prepare ==
                                                 ELSE sc[u]]
                  /\ UNCHANGED att
        /\ urv' = [u \in Units |-> IF st[u] = "none" /\ u \in {s["srv"], s["wrk"]} THEN 1 ELSE urv[u]]
-       /\ wk' = [wk EXCEPT !.bad = IF Feasible THEN @ ELSE @ \cup {s["wrk"]}]
+       \* An object the candidate defers on the worker root it shares with the confirmed
+       \* revision may already be held by another owner (dconf). The cell defers objects
+       \* only on a root the confirmed revision has (sharedRoots): a fresh root, or one
+       \* reused from an abandoned candidate, defers nothing.
+       /\ \E c \in (IF On("held") /\ s["wrk"] = WrkOf(dec.confirmed) THEN BOOLEAN ELSE {FALSE}) :
+            fl' = [fl EXCEPT !.dconf = c, !.dlate = FALSE, !.dseen = c]
+       \* A fresh worker root runs the candidate's values from its first object; one
+       \* the candidate reuses keeps the confirmed revision's until the confirmation.
+       /\ wk' = [wk EXCEPT !.bad = IF Feasible THEN @ ELSE @ \cup {s["wrk"]},
+                           !.vals = IF fresh("wrk") THEN [@ EXCEPT ![s["wrk"]] = d] ELSE @]
   /\ auth' = [auth EXCEPT !.ver = @ + 1]
-  /\ UNCHANGED <<core, plan, retired, cn, trafVars, pz, pend, rsv, secret, ns, fl>>
+  \* A new candidate's status says nothing yet about its deferred objects.
+  /\ core' = [core EXCEPT !.held = FALSE]
+  /\ UNCHANGED <<plan, retired, lw, cn, trafVars, pz, pend, rsv, secret, ns>>
+  /\ Mon
+
+\* A pass of revision d writes the objects of a root it reuses again, with what d's content
+\* refers to: from then on they reference d's server, not the one of the revision that wrote
+\* them before (releaseapply, celldelivery.Rewrite), and the record's references of the root
+\* are d's (which ReuseFor reads through Refs). A pass writes only live roots and a
+\* reference only to a live one (the barrier refuses a route to a root being retired).
+\* The cell keeps the confirmed revision's content, so it runs a pass of the confirmed
+\* revision after it gave up a candidate whose pass wrote a reused root (the fairness of
+\* RewriteReused(dec.confirmed) in abandoned). The write is one step: the barrier ends a
+\* pending attempt of the candidate before the next pass decides anything (ResolvePending).
+RewriteReused(d) ==
+  /\ Open /\ Writer /\ d # 0 /\ d \in {dec.confirmed, dec.candidate}
+  /\ ~GConfirmedRewrite => core.desired = d
+  /\ \E v \in SnapUnits(d) :
+       /\ lw[v] # d /\ st[v] \in {"Preparing", "Retained"}
+       /\ \A w \in {snap[d]["srv"]} \ {NoUnit} : st[w] \in {"Preparing", "Retained"}
+       /\ lw' = [lw EXCEPT ![v] = d]
+  /\ UNCHANGED <<auth, coreVars, decVars, st, retired, snap, urv, cn, trafVars, scaleVars, barVars, worldVars>>
   /\ Mon
 
 RootReady(u) ==
   /\ st[u] = "Preparing"
   /\ st' = [st EXCEPT ![u] = "Retained"]
-  /\ UNCHANGED <<auth, coreVars, decVars, retired, snap, urv, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ UNCHANGED <<auth, coreVars, decVars, retired, snap, lw, urv, cn, trafVars, scaleVars, barVars, worldVars>>
   /\ Mon
 
 Takeover ==
@@ -971,6 +1086,11 @@ GenReady ==
 \* Drained: no router installs the root and no request to it is in flight.
 \* A roll forward commits before the routers install the candidate, so the
 \* installed configurations must be drained too.
+\* On the cell operator's path the probe of the RouteConverged condition
+\* implements GDrainInstalled: before it retires the replaced instance, the
+\* operator asks every router pod, for every host of the stable routes, until
+\* each answers K times in a row from the instance the record serves
+\* (operators/internal/releaseapply/routeprobe.go).
 Drained(u) ==
   /\ u \notin Eff(CurCfg)
   /\ GDrainInstalled => u \notin Installed
@@ -980,6 +1100,7 @@ Drained(u) ==
 Retirable(u) ==
   /\ st[u] \in {"Preparing", "Retained"}
   /\ GProtectedCheck => u \notin OperatorProtected
+  /\ GRewriteFirst => Rewritten
   /\ Drained(u)
   /\ GNoIssuanceInFlight => ~Pending("secret", u)
   /\ ~Pending("unit", u) /\ ~Pending("update", u)
@@ -1003,7 +1124,7 @@ CommitRetire(l) ==
               /\ fl' = [fl EXCEPT !.stale = @ \/ LeaderGen(l) < auth.gen]
          ELSE UNCHANGED <<st, retired, auth, fl>>
   /\ plan' = [plan EXCEPT ![l] = [ver |-> 0, u |-> NoUnit]]
-  /\ UNCHANGED <<coreVars, dec, snap, urv, cn, trafVars, scaleVars, barVars, secret, ns, wk>>
+  /\ UNCHANGED <<coreVars, dec, snap, lw, urv, cn, trafVars, scaleVars, barVars, secret, ns, wk>>
   /\ Mon
 
 \* DELETE with UID and resourceVersion preconditions, foreground: the root
@@ -1012,30 +1133,55 @@ DeleteRoot(u) ==
   /\ st[u] = "Retiring"
   /\ st' = [st EXCEPT ![u] = "Terminating"]
   /\ sc' = [sc EXCEPT ![u] = [@ EXCEPT !.chains = 0, !.rep = 0, !.kd = -1, !.hd = -1]]
-  /\ UNCHANGED <<auth, coreVars, decVars, retired, snap, urv, cn, trafVars, pz, barVars, worldVars>>
+  /\ UNCHANGED <<auth, coreVars, decVars, retired, snap, lw, urv, cn, trafVars, pz, barVars, worldVars>>
   /\ Mon
 
 FinalizeRoot(u) ==
   /\ st[u] = "Terminating" /\ \A d \in Units : secret[d] # u
   /\ st' = [st EXCEPT ![u] = "Gone"]
-  /\ UNCHANGED <<auth, coreVars, decVars, retired, snap, urv, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ UNCHANGED <<auth, coreVars, decVars, retired, snap, lw, urv, cn, trafVars, scaleVars, barVars, worldVars>>
   /\ Mon
 
 -----------------------------------------------------------------------------
 \* Promotion of a revision: canary of the server (two Deployments, the
-\* operator as the only writer of the weights), then the worker.
+\* operator as the only writer of the weights), or, outside a canary, the
+\* certification through the candidate's own instance. Public traffic moves to a
+\* revision once the record confirms it (#1715).
 
-SwitchServers ==
+\* Outside a canary the promotion starts with no change to any route; cn.phase
+\* "full" marks it until the commit or the restore.
+BeginPromotion ==
   /\ On("promote") /\ Open /\ Writer /\ dec.phase = "preparing"
   /\ LET d == dec.candidate IN
-       /\ GBackendReady => \A c \in Comps : st[snap[d][c]] = "Retained"
        /\ cn.phase = "idle"
        /\ dec' = [dec EXCEPT !.phase = "promoting"]
        /\ ~On("canary")
-       /\ cn' = [cn EXCEPT !.phase = "full", !.stable = SrvOf(d), !.from = SrvOf(dec.confirmed), !.to = SrvOf(d)]
+       \* Without the guard, the weights the code writes only in a canary reach this
+       \* promotion: half of the traffic goes to the candidate before ACTIVE.
+       /\ cn' = IF GCanaryOnlyWeights THEN [cn EXCEPT !.phase = "full"]
+                ELSE [cn EXCEPT !.phase = "full", !.w = 1, !.pub = 1, !.from = SrvOf(dec.confirmed), !.to = SrvOf(d)]
        /\ UNCHANGED att
   /\ auth' = [auth EXCEPT !.ver = @ + 1]
   /\ UNCHANGED <<core, plan, unitVars, trafVars, scaleVars, pend, rsv, worldVars>>
+  /\ Mon
+
+\* The stable route follows the record: it moves to the confirmed revision once
+\* the record names it, whatever revision the cell prepares next. Without
+\* GStableAfterActive it moves to the candidate while the core has not decided it.
+\* With "reroute" the move writes the IngressRoute of a new routes root and leaves the
+\* old root's, which still leads to the server it replaces.
+SwitchServers ==
+  /\ On("promote") /\ Open /\ Writer /\ cn.w = 0 /\ cn.phase \in {"idle", "full"}
+  /\ LET r == IF GStableAfterActive \/ dec.candidate = 0 THEN dec.confirmed ELSE dec.candidate
+         to == SrvOf(r) IN
+       /\ cn.stable # to
+       \* No backend guard: the stable route moves only to the confirmed revision, whose
+       \* certification needed its server Usable, so Retained (StablePathAvailable). The
+       \* cell keeps the check that the backend is ready as a defense.
+       /\ cn' = [cn EXCEPT !.stable = to,
+                           !.stale = IF On("reroute") /\ cn.stale = NoUnit /\ cn.stable # to THEN cn.stable ELSE cn.stale]
+  /\ auth' = [auth EXCEPT !.ver = @ + 1]
+  /\ UNCHANGED <<core, decVars, plan, unitVars, trafVars, scaleVars, barVars, worldVars>>
   /\ Mon
 
 StartCanary ==
@@ -1202,19 +1348,41 @@ Resume ==
 \* weighted object is dropped once every router installed that route.
 SwitchStable ==
   /\ Writer /\ cn.phase = "progress" /\ cn.vstep = NSteps /\ cn.vgen = cn.gen /\ cn.pub = NSteps
+  \* Once the record confirms the candidate (#1715): until then it serves through the
+  \* weighted route only.
+  /\ GStableAfterActive => cn.to = SrvOf(dec.confirmed)
   /\ cn' = [cn EXCEPT !.stable = cn.to, !.phase = "switching"]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* The IngressRoute of the replaced routes root goes once the stable route moved, which
+\* happens once the record confirms the revision (#1715), or once the revision is decided. With GStaleRouteFirst it goes right after
+\* the pass that wrote the new one, with no wait for any router: a router installs each
+\* provider snapshot whole (one rt[x] per step), so it goes from the old route to the new one
+\* and never to none. The kind test of the route swap under traffic checks that premise on
+\* Traefik. Without the guard, the order of a retirement: the routes root goes with the
+\* instance it leads to, once no router serves that instance, and a router that holds both
+\* routes keeps serving the old one, so the instance is never drained.
+DeleteStaleRoute ==
+  /\ On("reroute") /\ Open /\ Writer /\ cn.stale # NoUnit
+  /\ dec.phase \in {"promoting", "idle", "abandoned"} \/ (dec.phase = "compensating" /\ cn.phase = "idle")
+  /\ ~GStaleRouteFirst => cn.stale \notin Installed
+  /\ cn' = [cn EXCEPT !.stale = NoUnit]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
   /\ Mon
 
 DropWeighted ==
   /\ cn.phase = "switching" /\ \A x \in Routers : rt[x].stable = cn.stable
-  /\ cn' = [cn EXCEPT !.w = 0, !.phase = "full", !.ar = NoRun, !.old = NoRun, !.res = NoRun]
+  /\ cn' = [cn EXCEPT !.w = 0, !.phase = "idle", !.from = NoUnit, !.to = NoUnit, !.ar = NoRun, !.old = NoRun, !.res = NoRun]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
   /\ Mon
 
-\* After the servers' barrier, the worker switches to the candidate.
+\* The worker switches to the candidate during its promotion. The cell operator
+\* runs a prepared candidate's worker at once (releaseapply has no switch), so
+\* the worker takes work before ACTIVE: #1715 records the gap, and the model
+\* follows the code until a switch after the confirmation exists there.
 SwitchWorker ==
-  /\ dec.phase = "promoting" /\ cn.phase = "full"
+  /\ dec.phase = "promoting"
   /\ wk.active # WrkOf(dec.candidate)
   /\ wk' = [wk EXCEPT !.active = WrkOf(dec.candidate)]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, scaleVars, barVars, secret, ns, fl>>
@@ -1282,13 +1450,18 @@ CompensateEnded ==
 Restore ==
   /\ GRestore /\ Writer /\ dec.phase = "compensating"
   /\ cn' = [cn EXCEPT !.stable = SrvOf(dec.confirmed), !.w = 0, !.phase = "idle", !.patch.on = FALSE,
-                      !.ar = NoRun, !.old = NoRun, !.res = NoRun]
+                      !.ar = NoRun, !.old = NoRun, !.res = NoRun,
+                      !.stale = StaleAfter(SrvOf(dec.confirmed))]
   /\ wk' = [wk EXCEPT !.active = IF GRestoreWorker THEN WrkOf(dec.confirmed) ELSE @]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, secret, ns, fl>>
   /\ Mon
 
 RestoreDone ==
   /\ dec.phase = "compensating" /\ cn.phase = "idle" /\ cn.stable = SrvOf(dec.confirmed)
+  \* No wait for the candidate's IngressRoute: the stable route moves to a revision only
+  \* once the record confirms it (SwitchServers, SwitchStable), so a compensation never
+  \* has one to take back (CompensationRestoresContent). The cell keeps the wait for the
+  \* route in its restore as a defense.
   /\ \A x \in Routers : rt[x] = CurCfg
   /\ dec' = [dec EXCEPT !.phase = "compensated"]
   /\ auth' = [auth EXCEPT !.ver = @ + 1]
@@ -1296,9 +1469,14 @@ RestoreDone ==
   /\ Mon
 
 \* Both snapshots stay until the outcome is known; a rejection, or no
-\* certification sent, abandons the candidate by a persisted decision.
+\* certification sent, abandons the candidate by a persisted decision. It
+\* waits for the restore: once the candidate is dropped, no step knows that
+\* what it wrote on a root it shares with the confirmed revision is its own
+\* (releaseapply.Applier.Abandon).
 Abandon ==
-  /\ dec.phase = "compensated" /\ dec.known # "confirmed"
+  /\ \/ dec.phase = "compensated"
+     \/ ~GAbandonAfterRestore /\ dec.phase = "compensating"
+  /\ dec.known # "confirmed"
   /\ GPreserveBoth => (dec.known \in {"rejected", "ended"} \/ core.cert.rev # dec.candidate)
   /\ dec' = [dec EXCEPT !.candidate = 0, !.phase = "abandoned", !.known = "none", !.ab = dec.candidate]
   /\ auth' = [auth EXCEPT !.ver = @ + 1]
@@ -1317,19 +1495,60 @@ AbandonOnLost ==
 \* rolls forward to it, then commits.
 RollForward ==
   /\ Writer /\ dec.phase = "compensated" /\ dec.known = "confirmed"
-  /\ cn' = [cn EXCEPT !.stable = SrvOf(dec.candidate), !.phase = "full"]
   /\ wk' = [wk EXCEPT !.active = WrkOf(dec.candidate)]
   /\ dec' = [dec EXCEPT !.phase = "promoting"]
-  /\ UNCHANGED <<auth, core, plan, unitVars, trafVars, scaleVars, barVars, secret, ns, fl>>
+  /\ UNCHANGED <<auth, core, plan, unitVars, cn, trafVars, scaleVars, barVars, secret, ns, fl>>
   /\ Mon
 
+\* A candidate that reuses the confirmed revision's worker root defers its
+\* values there: the restore could not take back an object only it has. The
+\* confirmation writes them from the candidate's own copy, in the step that names
+\* it confirmed (releaseapply.Applier.Confirm writes them before the record).
+\* Once the record names it, no later step of the revision writes them.
 CommitActivation ==
   /\ Open /\ dec.phase = "promoting" /\ dec.known = "confirmed"
-  /\ cn.stable = SrvOf(dec.candidate) /\ wk.active = WrkOf(dec.candidate)
+  /\ wk.active = WrkOf(dec.candidate)
+  \* A deferred object another owner holds refuses the write (ErrConfirmRefused): the
+  \* candidate stalls until the owner lets it go, never abandoned once activated.
+  /\ GConfirmRefused => ~fl.dconf
   /\ dec' = [confirmed |-> dec.candidate, candidate |-> 0, phase |-> "idle", known |-> "none", ab |-> 0]
-  /\ cn' = [cn EXCEPT !.phase = "idle", !.from = NoUnit, !.to = NoUnit]
+  \* A canary keeps its weighted route at the last step until the stable route moves.
+  /\ cn' = IF cn.w # 0 THEN cn ELSE [cn EXCEPT !.phase = "idle", !.from = NoUnit, !.to = NoUnit]
+  /\ wk' = IF GConfirmDeferred THEN [wk EXCEPT !.vals[WrkOf(dec.candidate)] = dec.candidate] ELSE wk
   /\ auth' = [auth EXCEPT !.ver = @ + 1]
-  /\ UNCHANGED <<core, plan, unitVars, trafVars, scaleVars, barVars, worldVars>>
+  /\ UNCHANGED <<core, plan, unitVars, trafVars, scaleVars, barVars, secret, ns, fl>>
+  /\ Mon
+
+\* The certification pass finds the deferred write refused (Applier.DeferredRefusal) and
+\* writes Ready False with reason DeferredWriteRefused: the core sees why the candidate
+\* is not certified. Each pass writes it again while the refusal lasts. It is a status
+\* write like CertifySend's, so it waits for the one in flight (~Pending).
+ReportHeld ==
+  /\ GReportHeld
+  /\ Open /\ dec.phase = "promoting" /\ CandidateServes /\ fl.dconf /\ ~core.held
+  /\ ~Pending("status", <<dec.candidate, "srv">>)
+  /\ core' = [core EXCEPT !.held = TRUE]
+  /\ UNCHANGED <<auth, decVars, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* Another owner takes an object the candidate defers on the root it shares with the
+\* confirmed revision while the candidate is in flight, perhaps after its certification was
+\* decided (dlate: stored, or a status write that certifies it still in flight): the race
+\* the certification cannot see. Once per candidate.
+DeferredConflictAppears ==
+  /\ On("held") /\ On("heldlate") /\ Open /\ dec.candidate # 0 /\ dec.phase \in {"preparing", "promoting"}
+  /\ WrkOf(dec.candidate) = WrkOf(dec.confirmed) /\ ~fl.dconf /\ ~fl.dseen
+  /\ fl' = [fl EXCEPT !.dconf = TRUE, !.dseen = TRUE,
+                       !.dlate = \/ core.cert.on /\ core.cert.rev = dec.candidate
+                                 \/ Pending("status", <<dec.candidate, "srv">>)]
+  /\ UNCHANGED <<auth, core, plan, decVars, unitVars, cn, trafVars, scaleVars, barVars, secret, ns, wk>>
+  /\ Mon
+
+\* The other owner lets go of the object the candidate defers.
+ReleaseDeferredConflict ==
+  /\ fl.dconf
+  /\ fl' = [fl EXCEPT !.dconf = FALSE]
+  /\ UNCHANGED <<auth, core, plan, decVars, unitVars, cn, trafVars, scaleVars, barVars, secret, ns, wk>>
   /\ Mon
 
 \* A candidate superseded by a newer intent before certification is abandoned.
@@ -1775,7 +1994,7 @@ DeleteListed ==
        /\ fl' = [fl EXCEPT !.foreign = @ /\ <<"foreign", NoUnit>> \notin L,
                            !.foreignHit = @ \/ <<"foreign", NoUnit>> \in L]
        /\ ns' = [ns EXCEPT !.listed = {}]
-  /\ UNCHANGED <<auth, coreVars, decVars, retired, snap, urv, trafVars, pz, barVars, wk>>
+  /\ UNCHANGED <<auth, coreVars, decVars, retired, snap, lw, urv, trafVars, pz, barVars, wk>>
   /\ Mon
 
 \* Finalization follows a listing that found the namespace empty; without
@@ -1820,6 +2039,7 @@ Acknowledge ==
 
 Next ==
   \/ AgentAdvance \/ Deliver \/ IssueRequest \/ Certify \/ CertifySend \/ ApiConfirm \/ ApiReject \/ ApiFail
+  \/ ReleaseDeferredConflict \/ ReportHeld \/ DeferredConflictAppears
   \/ RecordCompensation \/ CoreDelete \/ InvalidateRequest
   \/ \E a \in Attempts : Admit(a) \/ Deny(a) \/ Timeout(a) \/ Crash(a) \/ StoreUnit(a)
                          \/ StoreUpdate(a) \/ StoreWeighted(a) \/ StoreSecret(a) \/ Refuse(a)
@@ -1840,11 +2060,11 @@ Next ==
                       \/ CreateAdmit(u, 0) \/ CreateAdmit(u, 2) \/ CreateLand(u) \/ RemoveLastFinalizer(u)
                       \/ DeleteScaledObject(u) \/ \E b, f \in BOOLEAN : DeleteObject(u, b, f)
                       \/ \E v \in Units : Retarget(u, v)
-  \/ Prepare \/ Takeover \/ GenReady
+  \/ Prepare \/ Takeover \/ GenReady \/ RewriteReused(dec.confirmed) \/ RewriteReused(dec.candidate)
   \/ \E l \in Leaders : CommitRetire(l) \/ \E u \in Units : PlanRetire(l, u)
-  \/ SwitchServers \/ StartCanary \/ PublishSend \/ PatchLand \/ SecondWeightWriter \/ VerifyEndpoints
+  \/ BeginPromotion \/ SwitchServers \/ StartCanary \/ PublishSend \/ PatchLand \/ SecondWeightWriter \/ VerifyEndpoints
   \/ VerifyTraffic \/ StartAnalysis \/ SendAnalysis \/ DeliverAnalysis \/ CommitVerified \/ Lose
-  \/ Recreate \/ Resume \/ SwitchStable \/ DropWeighted \/ SwitchWorker \/ WorkerFail
+  \/ Recreate \/ Resume \/ SwitchStable \/ DropWeighted \/ DeleteStaleRoute \/ SwitchWorker \/ WorkerFail
   \/ LearnAnswer \/ Requery \/ DetectFailure \/ CompensateEnded \/ Restore \/ RestoreDone \/ Abandon
   \/ AbandonOnLost \/ RollForward \/ CommitActivation \/ Supersede
   \/ \E x \in Routers : Propagate(x) \/ \E u \in Units : Forward(x, u) \/ Answer(x, u)
@@ -1863,7 +2083,7 @@ Spec == Init /\ [][Next]_vars
 View ==
   <<[auth EXCEPT !.ver = 0], core, dec,
     [l \in Leaders |-> [plan[l] EXCEPT !.ver = (plan[l].ver = auth.ver)]],
-    st, retired, snap, urv, cn, rt, inflight, sc, pz, att, pend,
+    st, retired, snap, urv, lw, cn, rt, inflight, sc, pz, att, pend,
     [rsv EXCEPT !.ver = (rsv.ver = auth.ver)], secret, ns, wk, fl, mon>>
 
 TypeOK ==
@@ -1879,13 +2099,14 @@ TypeOK ==
                       /\ sc[u].cu \in BOOLEAN /\ sc[u].sod \in BOOLEAN /\ sc[u].od \in -1..2 /\ sc[u].oa >= -1 /\ sc[u].ou \in BOOLEAN
   /\ retired \subseteq Units
   /\ \A r \in Revs : \A c \in Comps : snap[r][c] \in UnitsOrNone
+  /\ \A u \in Units : lw[u] \in Revs
   /\ cn.pub \in Steps /\ cn.vstep \in -1..NSteps /\ cn.frozen \in -1..NSteps
   /\ cn.phase \in {"idle", "starting", "progress", "recovering", "switching", "full"}
   /\ pend \subseteq Attempts /\ \A a \in pend : att[a].st # "free"
   /\ inflight \subseteq Routers \X Units \X {"svc", "icpt"}
   /\ \A d \in Units : secret[d] \in UnitsOrNone
-  /\ wk.active \in Units
-  /\ fl.held \subseteq Units \X {1, 2} /\ fl.fails \in 0..MaxOpFailures
+  /\ wk.active \in Units /\ \A u \in Units : wk.vals[u] \in 0..NRev
+  /\ fl.held \subseteq Units \X {1, 2} /\ fl.fails \in 0..MaxOpFailures /\ fl.dconf \in BOOLEAN /\ fl.dlate \in BOOLEAN /\ fl.dseen \in BOOLEAN /\ core.held \in BOOLEAN
 
 NoForeignMutation == ~fl.foreignHit
 NoResurrection == ~fl.leaked
@@ -1932,6 +2153,22 @@ StablePathAvailable ==
 
 NoTrafficCut == (Open /\ ~Paused) => \A q \in inflight : UsableAt(q[1], q[2])
 
+\* Public traffic through the stable route reaches only a revision the core
+\* activated: the cell certifies its candidate with no public traffic, and the
+\* stable route moves to it once the core made it ACTIVE. The weighted
+\* routes of a canary are left to WeightsFollowCertification. The model starts
+\* from an activated revision 1: a component with no confirmed instance, whose
+\* stable route leads to its candidate's ready pods, is FirstRoute.tla's.
+StableRouteServesActivated ==
+  \A x \in Routers :
+    rt[x].w = 0 => \A s \in Eff(rt[x]) : \E r \in Revs : core.terminal[r] = "active" /\ s = SrvOf(r)
+
+\* Only a canary weighs public traffic, so the weighted route is the one public path
+\* to a revision the core has not activated.
+WeightsOnlyInCanary ==
+  /\ cn.w # 0 => On("canary")
+  /\ \A x \in Routers : rt[x].w # 0 => On("canary")
+
 \* The weights follow the certification: never more than one step beyond the
 \* certified one, never beyond the frozen step in recovery.
 WeightsFollowCertification ==
@@ -1963,6 +2200,44 @@ CompensationRestoresContent ==
   (Open /\ dec.phase \in {"compensated", "abandoned"} /\ dec.known # "confirmed") =>
     /\ cn.stable = SrvOf(dec.confirmed) /\ wk.active = WrkOf(dec.confirmed)
     /\ \A u \in SnapUnits(dec.confirmed) : st[u] = "Retained"
+    /\ dec.phase = "compensated" => \A x \in Routers : Eff(rt[x]) \subseteq {SrvOf(dec.confirmed)}
+
+\* A candidate the core certified can be confirmed: no object it defers is held by
+\* another owner (Applier.DeferredRefusal, Certify), unless the owner took it after the
+\* certification (dlate): then Confirm stalls on it (NoConfirmWhileHeld).
+\* While another owner holds an object the candidate defers, and held it before the
+\* certification, the core does not activate the candidate and the cell does not learn
+\* it confirmed.
+HeldIsNeverConfirmed ==
+  (dec.candidate # 0 /\ fl.dconf /\ ~fl.dlate) =>
+    /\ core.active # dec.candidate
+    /\ dec.known # "confirmed"
+
+\* Whenever the object was taken, the cell never confirms the candidate, nor writes its
+\* values on the root it reuses, while the object is held: the confirmation stalls.
+NoConfirmWhileHeld ==
+  [][(dec.candidate # 0 /\ dec'.candidate = 0 /\ dec'.confirmed = dec.candidate) => ~fl.dconf]_vars
+
+\* Once reported, the refusal stays in the status while it lasts and the candidate is
+\* still promoting: it is not dropped in silence.
+HeldStaysReported ==
+  [][(core.held /\ ~core'.held) => (~fl.dconf' \/ dec'.phase # "promoting" \/ dec'.candidate # dec.candidate)]_vars
+
+\* A refusal that lasts is reported: a promoting candidate whose deferred object another
+\* owner holds ends with its status saying so, unless the owner lets go first or the
+\* candidate ends.
+HeldIsReported ==
+  (Open /\ dec.phase = "promoting" /\ CandidateServes /\ fl.dconf)
+    ~> (core.held \/ ~fl.dconf \/ dec.phase # "promoting")
+
+CertifiedIsConfirmable ==
+  (Open /\ dec.phase = "promoting" /\ dec.candidate # 0 /\ core.cert.on /\ core.cert.rev = dec.candidate /\ ~fl.dlate)
+    => ~fl.dconf
+
+\* At rest, the confirmed revision's worker root runs that revision's values.
+ConfirmedServesItsOwn ==
+  (Open /\ dec.phase = "idle" /\ dec.candidate = 0 /\ dec.confirmed # 0) =>
+    wk.vals[WrkOf(dec.confirmed)] = dec.confirmed
 
 \* Each activation is the current intent, on a certification that answers the
 \* current request, for a cell that served the candidate when it certified.
@@ -2014,14 +2289,14 @@ Fairness ==
   /\ WF_vars(Close) /\ WF_vars(Drain) /\ WF_vars(DeleteAppNs) /\ WF_vars(ListApp(AppObjects))
   /\ WF_vars(DeleteListed) /\ WF_vars(FinalizeApp) /\ WF_vars(DeleteExecNs)
   /\ WF_vars(VerifyAbsence) /\ WF_vars(MarkDeleted) /\ WF_vars(Acknowledge) /\ WF_vars(GenReady)
-  /\ WF_vars(Deliver) /\ WF_vars(IssueRequest) /\ WF_vars(Certify) /\ WF_vars(CertifySend) /\ WF_vars(ApiConfirm \/ ApiReject)
+  /\ WF_vars(Deliver) /\ WF_vars(IssueRequest) /\ WF_vars(Certify) /\ WF_vars(CertifySend) /\ WF_vars(ApiConfirm \/ ApiReject) /\ WF_vars(ReportHeld)
   \* The progress deadline of an operation whose cell compensated runs out: the
   \* cell serves the confirmed revision and reports no progress of the candidate.
   /\ WF_vars(ApiFail /\ dec.phase = "compensated")
-  /\ WF_vars(RecordCompensation) /\ WF_vars(Prepare) /\ WF_vars(StartCanary) /\ WF_vars(SwitchServers) /\ WF_vars(PublishSend)
+  /\ WF_vars(RecordCompensation) /\ WF_vars(Prepare) /\ WF_vars(RewriteReused(dec.confirmed)) /\ WF_vars(StartCanary) /\ WF_vars(BeginPromotion) /\ WF_vars(SwitchServers) /\ WF_vars(PublishSend)
   /\ WF_vars(PatchLand) /\ WF_vars(VerifyEndpoints) /\ WF_vars(VerifyTraffic) /\ WF_vars(StartAnalysis) /\ WF_vars(SendAnalysis)
   /\ WF_vars(DeliverAnalysis) /\ WF_vars(CommitVerified) /\ WF_vars(Recreate) /\ WF_vars(Resume)
-  /\ WF_vars(SwitchStable) /\ WF_vars(DropWeighted) /\ WF_vars(SwitchWorker)
+  /\ WF_vars(SwitchStable) /\ WF_vars(DropWeighted) /\ WF_vars(DeleteStaleRoute) /\ WF_vars(SwitchWorker)
   /\ WF_vars(LearnAnswer) /\ WF_vars(Requery) /\ WF_vars(DetectFailure) /\ WF_vars(CompensateEnded) /\ WF_vars(Restore)
   /\ WF_vars(RestoreDone) /\ WF_vars(Abandon) /\ WF_vars(RollForward) /\ WF_vars(CommitActivation)
   /\ WF_vars(Supersede) /\ WF_vars(ApplyPause) /\ WF_vars(CertifyPause) /\ WF_vars(ResumeDone)
@@ -2030,6 +2305,13 @@ Fairness ==
   /\ \A l \in Leaders : WF_vars(\E u \in Units : PlanRetire(l, u)) /\ WF_vars(CommitRetire(l))
 
 FairSpec == Spec /\ Fairness
+
+\* The same, with an owner that lets go of the object it holds at some point.
+FairSpecReleased == FairSpec /\ WF_vars(ReleaseDeferredConflict)
+
+\* The same, with a core that ends an operation in flight at some point (its progress
+\* deadline), and an owner that may never let go.
+FairSpecDeadline == FairSpec /\ WF_vars(ApiFail)
 
 ServesRev(r) ==
   /\ cn.stable = SrvOf(r) /\ cn.w = 0 /\ wk.active = WrkOf(r)
@@ -2060,6 +2342,11 @@ CompensationCompletes ==
 RetirementCompletes ==
   \A u \in Units : (Open /\ st[u] = "Retained" /\ u \notin TrueProtected)
                      ~> ((st[u] = "Gone" /\ \A d \in Units : secret[d] # u) \/ u \in TrueProtected \/ ~Open)
+
+\* RetirementCompletes for the behaviors whose candidate is given up or activated for good: a
+\* candidate held in compensated with a lost answer and no deadline (no ApiFail) keeps every
+\* retirement waiting, for a reason that is not the one a scenario without the deadline checks.
+RetirementCompletesOnceSettled == (<>[](dec.candidate = 0)) => RetirementCompletes
 
 \* An entry a chain renamed to its attempt goes back to the stable manager,
 \* or the object stops being the operator's to write (deleted, or the barrier

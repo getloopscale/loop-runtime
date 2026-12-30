@@ -12,28 +12,56 @@ GResolveCAS GDrainPending GNo5xxProof GVerifyAbsence GExclusiveNamespace GExclus
 GSingleChain GChainTarget GCanonicalChain GScaleOrder GPauseDrain
 GResumeExact GAnalysisCurrent GPublishBeforeAdvance GInvalidateOnLoss GSingleWeightWriter GIndependentPause
 GQueuePause GStableRoute GBackendReady GDrainInflight GDrainInstalled GAdmitLiveOwner GFreshIdentity
-GAnalysisBarrier GRecoverInitial GResultBound GCreatePaused GProtectClosure
-GProtectedCheck GDecisionVersion GScaleObserved GPreserveBoth GRequery GRestoreWorker GRestore GRequeryOutcome
+GAnalysisBarrier GRecoverInitial GResultBound GCreatePaused GStableAfterActive GCanaryOnlyWeights GContentProtect GRewriteFirst GStaleRouteFirst GConfirmedRewrite
+GProtectedCheck GDecisionVersion GScaleObserved GPreserveBoth GRequery GRestoreWorker GRestore GRequeryOutcome GAbandonAfterRestore GConfirmDeferred GCertifyDeferred GReportHeld GConfirmRefused GRecheckDeferred
 GScaleAdmit GAttemptRV GDeleteAdmit GDeleteCollection GLastFinalizer GScaleBounds GNoWriterExemption
 GRenameBack GRecoverHeld
 GRouteAfterTable GMinAfterRoute GDropAfterRoute GNoHttpScaledObject GWakeFirst GFenceFresh GStatusFenced
 GAdmissionAnswer GAdmissionShape GTombstone""".split()
 SAFETY = """TypeOK NoForeignMutation NoResurrection NoStaleMutation NoFalseDeletion RetirementIsMonotonic
 NoLiveChildDeleted SingleScaleChain InterceptorRoutesItsHosts ScaleCapacity ScaleTransitionSafe StablePathAvailable NoTrafficCut
-WeightsFollowCertification CompensationRestoresContent ActiveContentKept KnownIsTheTerminal NoAbandonedActivation""".split()
-ACTION = "NoLateEffect NoLateDependent ExactSafeStepRecovery NoAdvanceBeforeRecert CertifiedIsCurrent PauseKept PauseRequestKept PauseAfterPromotion ActivationSound".split()
+WeightsFollowCertification StableRouteServesActivated WeightsOnlyInCanary CompensationRestoresContent ActiveContentKept KnownIsTheTerminal NoAbandonedActivation ConfirmedServesItsOwn CertifiedIsConfirmable HeldIsNeverConfirmed""".split()
+ACTION = "NoLateEffect NoLateDependent ExactSafeStepRecovery NoAdvanceBeforeRecert CertifiedIsCurrent PauseKept PauseRequestKept PauseAfterPromotion ActivationSound HeldStaysReported NoConfirmWhileHeld".split()
 
 SCEN = {
  # name: (mechanisms, NRev, NSteps, MaxLosses, NAttempts, Feasible, AssumeEvidence)
- 'activation':        (["revisions", "promote"], 3, 1, 0, 1, True, True),
- 'activation-deep':   (["revisions", "promote", "worker", "canary", "loss", "deadline"], 3, 1, 1, 1, True, True),
+ 'activation':        (["revisions", "promote", "held", "heldlate"], 3, 1, 0, 1, True, True),
+ 'activation-deep':   (["revisions", "promote", "worker", "canary", "loss", "deadline", "held", "heldlate"], 3, 1, 1, 1, True, True),
  'compensation':      (["revisions", "promote", "worker", "deadline"], 2, 1, 0, 1, True, True),
+ # A held object is deferred only on the worker root the candidate shares with the confirmed
+ # revision: revision 3 shares revision 2's, so the held scenarios take three revisions.
+ # The three held scenarios below take 3 to 6 million distinct states and 5 to 7 minutes on
+ # 5 workers, too close to the 10 minutes of a quick configuration in CI: they run deep. The
+ # quick profile keeps the held object in activation and progress-held.
+ 'compensation-held-deep': (["revisions", "promote", "worker", "deadline", "held", "heldlate"], 3, 1, 0, 1, True, True),
+ # The certification as a status write through the barrier, with a held object.
+ 'status-held-deep':  (["revisions", "promote", "leaders", "status", "held", "heldlate"], 3, 1, 0, 1, True, True),
+ # Revisions 3 and 4 both share revision 2's worker root: a held candidate is superseded.
+ 'held-supersede-deep': (["revisions", "promote", "held", "heldlate"], 4, 1, 0, 1, True, True),
  'compensation-deep': (["revisions", "promote", "worker", "leaders", "deadline"], 3, 1, 0, 1, True, True),
  'traffic':           (["revisions", "promote", "traffic", "routers"], 2, 1, 0, 1, True, True),
  'traffic-deep':      (["revisions", "promote", "traffic", "routers"], 3, 1, 0, 1, True, True),
+ # The stable route moves through a new routes root, whose IngressRoute the cell writes
+ # beside the replaced one; a router that holds both serves the old one (#1719).
+ 'reroute':           (["revisions", "promote", "traffic", "routers", "reroute"], 2, 1, 0, 1, True, True),
+ # A candidate that reuses roots of the confirmed revision and fails: the cell writes them
+ # again from the confirmed revision's content after it gives the candidate up.
+ 'progress-compensate-reuse': (["revisions", "promote", "worker"], 3, 1, 0, 1, True, True),
+ # The same, for the positive check: it explores the whole graph, past the five minutes of
+ # the quick profile, while the negative control stops at its counterexample in about one.
+ 'progress-compensate-reuse-deep': (["revisions", "promote", "worker"], 3, 1, 0, 1, True, True),
+ 'progress-reroute':  (["revisions", "promote", "routers", "reroute"], 2, 1, 0, 1, True, True),
+ # The same with a compensation (the candidate's worker fails, the core ends the operation)
+ # and with three revisions, where C reuses A's server and B's worker: (a) and (b) together.
+ 'reroute-compensation': (["revisions", "promote", "worker", "deadline", "routers", "reroute"], 2, 1, 0, 1, True, True),
+ 'reroute-reuse':     (["revisions", "promote", "routers", "reroute"], 3, 1, 0, 1, True, True),
+ 'progress-reroute-reuse-deep': (["revisions", "promote", "routers", "reroute"], 3, 1, 0, 1, True, True),
  'barrier':           (["b9", "deletion"], 2, 1, 0, 2, True, True),
  'barrier-deep':      (["b9", "deletion", "leaders", "promote"], 2, 1, 0, 2, True, True),
  'backend':           (["b9", "promote"], 2, 1, 0, 1, True, True),
+ # The weights of a canary are the one route to a backend before ACTIVE, so the readiness
+ # guard lives in StartCanary and its mutant needs the canary.
+ 'backend-canary':    (["b9", "promote", "canary"], 2, 1, 0, 1, True, True),
  'update':            (["update", "deletion", "leaders"], 1, 1, 0, 2, True, True),
  'handoff':           (["update", "handoff", "deletion", "leaders"], 1, 1, 0, 2, True, True),
  'handoff-deep':      (["update", "handoff", "deletion", "leaders"], 1, 1, 0, 2, True, True),
@@ -61,6 +89,10 @@ SCEN = {
  # leaves a compensated cell waiting on an operation nothing ends.
  'progress-nodeadline': (["promote", "worker"], 2, 1, 0, 1, True, True),
  'progress-clean':    (["revisions", "promote"], 3, 1, 0, 1, True, True),
+ # The same with an owner that holds an object the candidate defers on a root it reuses:
+ # revision 3 reuses revision 2's worker root, so it takes three revisions.
+ 'progress-held':     (["revisions", "promote", "held", "heldlate"], 3, 1, 0, 1, True, True),
+ 'progress-held-deadline': (["revisions", "promote", "held", "deadline"], 3, 1, 0, 1, True, True),
  'scale-two':         (["scale"], 2, 1, 0, 1, True, True),
  'progress-deletion': (["b9", "deletion"], 2, 1, 0, 1, True, True),
  'progress-canary':   (["promote", "canary", "loss", "analysis"], 2, 2, 2, 1, True, True),
@@ -94,7 +126,7 @@ CHECKS = []
 OP_FAILURES = {'handoff': 1, 'handoff-deep': 2, 'progress-handoff': 1}
 
 def cfg(name, scen, off=(), invs=None, props=None, spec='Spec', witness=0, feasible=None, evidence=None,
-        comment='', expect='pass'):
+        comment='', expect='pass', constraint=None, deep=False):
     mech, nrev, nsteps, ml, na, fe, ev = SCEN[scen]
     # scale-objects takes two steps of the scale chain in the quick profile and
     # three in the deep one. The deletion mutants violate with two; the
@@ -114,9 +146,10 @@ def cfg(name, scen, off=(), invs=None, props=None, spec='Spec', witness=0, feasi
     if spec == 'Spec': L.append('VIEW View')
     if invs: L.append('INVARIANTS ' + ' '.join(invs))
     if props: L.append('PROPERTIES ' + ' '.join(props))
+    if constraint: L.append('ACTION_CONSTRAINT ' + constraint)
     L.append('CHECK_DEADLOCK FALSE')
     open(os.path.join(OUT, f'apply-design-{name}.cfg'), 'w').write('\n'.join(L) + '\n')
-    CHECKS.append((name, scen, expect))
+    CHECKS.append((name, 'deep' if deep or scen.endswith('-deep') else 'quick', expect))
 
 
 # Mutants: guard off -> (scenario, kind, name). kind inv = invariant, prop = property.
@@ -164,14 +197,14 @@ MUTANTS = [
  ('GInvalidateOnLoss', 'canary', 'prop', 'CertifiedIsCurrent', 'evidence of the lost object survives'),
  ('GSingleWeightWriter', 'canary', 'inv', 'WeightsFollowCertification', 'a second writer of the weights'),
  ('GStableRoute', 'canary', 'inv', 'StablePathAvailable', 'stable route missing during the canary'),
- ('GBackendReady', 'backend', 'inv', 'StablePathAvailable', 'backend not ready receives traffic'),
+ ('GBackendReady', 'backend-canary', 'inv', 'StablePathAvailable', 'a canary weighs traffic to a backend that is not ready'),
  ('GDrainInflight', 'traffic', 'inv', 'NoTrafficCut', 'retirement with a request in flight'),
  ('GDrainInstalled', 'compensation', 'inv', 'NoLiveChildDeleted', 'retirement before the routers install the roll forward'),
  ('GAdmitLiveOwner', 'issuance', 'prop', 'NoLateDependent', 'a dependent admitted for a retiring owner'),
  ('GAnalysisBarrier', 'analysis-deletion', 'prop', 'NoLateEffect', 'AnalysisRun created outside the barrier'),
  ('GCreatePaused', 'scale-pause-two', 'inv', 'ScaleTransitionSafe', 'root created with replicas during a certified pause'),
  ('GFreshIdentity', 'activation', 'inv', 'RetirementIsMonotonic', 'reuse of a retiring root'),
- ('GProtectClosure', 'activation', 'inv', 'NoLiveChildDeleted', 'protection without the transitive closure'),
+ ('GRewriteFirst', 'activation', 'inv', 'NoLiveChildDeleted', 'retirement before the confirmed revision wrote again the roots it reuses'),
  ('GProtectedCheck', 'traffic', 'inv', 'NoLiveChildDeleted', 'retirement of a protected root'),
  ('GProtectedCheck', 'traffic', 'inv', 'ActiveContentKept', 'retirement of a protected root', 'activecontent'),
  ('GDecisionVersion', 'activation', 'inv', 'RetirementIsMonotonic', 'retirement written on a stale read'),
@@ -179,6 +212,17 @@ MUTANTS = [
  ('GRequery', 'compensation', 'inv', 'NoLiveChildDeleted', 'lost answer taken as a rejection'),
  ('GRequeryOutcome', 'compensation', 'inv', 'NoAbandonedActivation', 'the ACTIVE pointer read as the end of an operation still in flight'),
  ('GRestoreWorker', 'compensation', 'inv', 'CompensationRestoresContent', 'compensation leaves the candidate worker'),
+ ('GAbandonAfterRestore', 'compensation', 'inv', 'CompensationRestoresContent', 'candidate abandoned before the restore'),
+ ('GConfirmDeferred', 'activation', 'inv', 'ConfirmedServesItsOwn', 'confirmation before the deferred write'),
+ ('GCertifyDeferred', 'activation', 'inv', 'CertifiedIsConfirmable', 'certification ignores a deferred conflict'),
+ ('GCertifyDeferred', 'activation', 'inv', 'HeldIsNeverConfirmed', 'certification ignores a deferred conflict', 'held'),
+ ('GCertifyDeferred', 'status-held-deep', 'inv', 'HeldIsNeverConfirmed', 'the status write certifies over a deferred conflict', 'status'),
+ ('GCertifyDeferred', 'activation', 'prop', 'HeldStaysReported', 'the certification clears a reported deferred conflict', 'stays'),
+ ('GRecheckDeferred', 'activation', 'inv', 'HeldIsNeverConfirmed', 'a recertification skips the dry run'),
+ ('GConfirmRefused', 'activation', 'prop', 'NoConfirmWhileHeld', 'the confirmation goes over an object taken after the certification'),
+ ('GStableAfterActive', 'activation', 'inv', 'StableRouteServesActivated', 'the stable route moves to the candidate before the core activates it'),
+ ('GStableAfterActive', 'canary', 'inv', 'StableRouteServesActivated', "the canary's stable route moves to the candidate before the core activates it", 'canary'),
+ ('GCanaryOnlyWeights', 'activation', 'inv', 'WeightsOnlyInCanary', 'a promotion outside a canary weighs traffic to the candidate'),
  ('GStatusFenced', 'status', 'inv', 'NoStaleMutation', 'the status write passes the fence without staying pending'),
 ]
 WITNESSES = {1: 'barrier', 2: 'barrier', 3: 'issuance-deletion', 4: 'activation', 5: 'leaders', 6: 'scale',
@@ -194,16 +238,58 @@ def emit_all():
             cfg(f'{s}-safety', s, invs=invs, props=ACTION,
                 comment=f'Every guarantee on, scenario {s}: the safety properties hold.')
     for g, s, k, p, why, *suffix in MUTANTS:
-        cfg(f'mutant-{g[1:].lower()}' + ''.join('-' + x for x in suffix), s, off=(g,), invs=[p] if k == 'inv' else None,
+        # A mutant turns one guard off, or the guards of one mechanism, the first naming it.
+        off = g if isinstance(g, tuple) else (g,)
+        cfg(f'mutant-{off[0][1:].lower()}' + ''.join('-' + x for x in suffix), s, off=off, invs=[p] if k == 'inv' else None,
             props=[p] if k == 'prop' else None,
-            comment=f'Mutant: {why} ({g} = FALSE). Must violate {p}.',
+            comment=f'Mutant: {why} ({" and ".join(off)} = FALSE). Must violate {p}.',
             expect=('invariant:' if k == 'inv' else 'property:') + p)
+    # A witness searches only the behaviors that keep the order of its interleaving
+    # (WitnessGuide in ApplyDesign.tla); the deep profile searches it again without the guide.
     for w, s in WITNESSES.items():
-        cfg(f'witness-{w}', s, witness=w, invs=['WitnessUnreached'],
-            comment=f'Interleaving {w} of section 11.3: its monitor reaches the end (WitnessUnreached violated).',
+        cfg(f'witness-{w}', s, witness=w, invs=['WitnessUnreached'], constraint='WitnessGuide',
+            comment=f'Interleaving {w} of section 11.3: its monitor reaches the end (WitnessUnreached violated),\n'
+                    'searched in the order of the interleaving (WitnessGuide).',
+            expect='invariant:WitnessUnreached')
+    for w, s in WITNESSES.items():
+        cfg(f'witness-{w}-unguided-deep', s, witness=w, invs=['WitnessUnreached'], deep=True,
+            comment=f'Interleaving {w} of section 11.3 without WitnessGuide: its monitor reaches the end\n'
+                    '(WitnessUnreached violated) in a search of every behavior.',
             expect='invariant:WitnessUnreached')
     cfg('progress-converge', 'progress-clean', spec='FairSpec', props=['Converges', 'RetirementCompletes'],
         comment='Executable intent without failures: converges for good and unprotected roots are retired.')
+    cfg('progress-held-reported', 'progress-held', spec='FairSpec', props=['HeldIsReported'],
+        comment='An owner holds an object the candidate defers and may never let go: the status says so.')
+    cfg('progress-held-unreported', 'progress-held', spec='FairSpec', off=('GReportHeld',), props=['HeldIsReported'],
+        expect='property:HeldIsReported',
+        comment='Negative control: without the report the refusal stays in silence.')
+    cfg('progress-held-converge', 'progress-held', spec='FairSpecReleased', props=['Converges', 'RetirementCompletes', 'Resolves'],
+        comment='An owner that lets go at some point: the candidate converges once it does.')
+    cfg('progress-held-converge-never-released', 'progress-held', spec='FairSpec', props=['Converges'],
+        expect='property:Converges',
+        comment='Negative control: an owner that never lets go keeps the candidate from converging, so the held case is exercised.')
+    cfg('progress-held-deadline', 'progress-held-deadline', spec='FairSpecDeadline', props=['Resolves'],
+        comment='An owner that may never let go of an object taken before the certification: the core ends the operation and the cell compensates.')
+    cfg('progress-converge-without-content-protection', 'progress-clean', spec='FairSpec', off=('GContentProtect',),
+        props=['RetirementCompletes'], expect='property:RetirementCompletes',
+        comment='Negative control: protected by the references a root had at its creation, a server a reused worker\n'
+                'no longer refers to is never retired (#1719).')
+    cfg('progress-compensate-reuse-deep', 'progress-compensate-reuse-deep', spec='FairSpec', props=['RetirementCompletesOnceSettled'],
+        comment='A candidate reusing roots of the confirmed revision fails: once it is given up, the confirmed\n'
+                'revision writes them again and what the candidate made is retired (#1719).')
+    cfg('progress-compensate-reuse-without-confirmed-rewrite', 'progress-compensate-reuse', spec='FairSpec', off=('GConfirmedRewrite',),
+        props=['RetirementCompletesOnceSettled'], expect='property:RetirementCompletesOnceSettled',
+        comment='Negative control: a cell that writes only the revision the spec names never writes the confirmed\n'
+                "revision's reused roots again after it gave up the candidate, so nothing is retired (#1719).")
+    cfg('progress-reroute', 'progress-reroute', spec='FairSpec', props=['Converges', 'RetirementCompletes'],
+        comment='The route moves through a new routes root: the replaced IngressRoute goes, every router serves\n'
+                'the confirmed revision, and the instance it replaced is retired.')
+    cfg('progress-reroute-reuse-deep', 'progress-reroute-reuse-deep', spec='FairSpec', props=['Converges', 'RetirementCompletes'],
+        comment='The route moves through new routes roots across three revisions, C reusing roots of A and B.')
+    cfg('progress-reroute-without-stale-route-first', 'progress-reroute', spec='FairSpec', off=('GStaleRouteFirst',),
+        props=['Converges'], expect='property:Converges',
+        comment='Negative control: the replaced IngressRoute waits for the instance it leads to, which a router\n'
+                'that holds both keeps serving, so neither ever goes (#1719).')
     cfg('progress-resolve', 'progress', spec='FairSpec', props=['Resolves', 'RetirementCompletes'],
         comment='A transient failure: the intent ends active or compensated, serving its content.')
     cfg('progress-resolve-without-deadline', 'progress-nodeadline', spec='FairSpec', props=['Resolves'],
@@ -250,7 +336,7 @@ def emit_all():
         props=['LostStaysPending'], comment='Without evidence the deletion stays pending, reserve kept, no ACK.')
 
 emit_all()
-# The check.sh lines: deep scenarios run in the deep profile only.
+# The check.sh lines: deep scenarios and the unguided witnesses run in the deep profile only.
 with open(os.path.join(OUT, 'apply-design-checks.txt'), 'w') as f:
-    for name, scen, expect in CHECKS:
-        f.write(f"{'deep' if scen.endswith('-deep') else 'quick'} apply-design-{name} {expect}\n")
+    for name, profile, expect in CHECKS:
+        f.write(f"{profile} apply-design-{name} {expect}\n")

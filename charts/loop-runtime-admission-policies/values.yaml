@@ -138,6 +138,23 @@ cellDelivery:
   # The label the tenant controller sets to "true" on every namespace it creates for
   # delivery. The cell operator writes nowhere else.
   namespaceLabel: runtime.getloopscale.com/delivery-namespace
+  # The Traefik entry points a tenant IngressRoute may name, and must name at least one of:
+  # Traefik attaches a route that names none to every entry point it has. The same list as
+  # cellapi.IngressEntryPoints (pkg/cellapi), which the renderer writes and the operator's
+  # snapshot check reads; a test in operators/internal/celldelivery holds the two equal.
+  ingressEntryPoints:
+    - web
+    - websecure
+  # The router's private entry point, where the cell derives a twin of a stable route for a
+  # candidate instance, matched on instanceHeader with the instance's ID (#1967). The same names
+  # as cellapi.PreviewEntryPoint and cellapi.InstanceHeader; a test holds them equal.
+  previewEntryPoint: preview
+  instanceHeader: X-Loopscale-Instance
+  # Where the cell operator's prober asks a candidate through a port forward to a router pod,
+  # and the TLSOption a twin names: the router chart's preview entry point
+  # (infra/helm/traefik/values.yaml, 127.0.0.1:9002) and its TLSOption, held equal by a test.
+  routerPreviewPort: 9002
+  routerPreviewTLSOption: preview
   # The ServiceAccount every tenant pod of a delivery namespace runs as: the registry writer
   # creates it in each delivery namespace, and nothing else as a ServiceAccount there
   # (loop-runtime-registry-writer-serviceaccounts). The API's execution profile names the

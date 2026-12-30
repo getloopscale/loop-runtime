@@ -21,11 +21,15 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
 
 // RevisionHeader is the response header that names the workload instance a route served a
 // request from (celldelivery.RevisionHeader).
 const RevisionHeader = celldelivery.RevisionHeader
+
+// InstanceHeader is the header a preview route matches, naming the workload instance.
+const InstanceHeader = cellapi.InstanceHeader
 
 // ErrNotConverged is returned while a router of the cell does not serve the route from the
 // instance it leads to yet, or while that cannot be told.
@@ -41,6 +45,13 @@ type Served struct {
 	// Revision is the revision the serving instance was created for, the value its responses
 	// carry in RevisionHeader.
 	Revision int64
+	// Port is the routers' container port to ask; empty is the Prober's Port, the websecure
+	// entry point. A candidate's preview route is asked on the preview entry point's port.
+	Port string
+	// Instance is the instance ID a preview route matches in cellapi.InstanceHeader; each
+	// request carries it when it is not empty. A stable route matches the host alone, so its
+	// requests carry none.
+	Instance string
 }
 
 // Prober tells whether every router of the cell serves a route from the instance it leads to.
@@ -63,11 +74,11 @@ type Prober struct {
 	Attempts int
 	// RequestTimeout bounds each request; zero means DefaultProbeTimeout.
 	RequestTimeout time.Duration
-	// Forward opens a way to Port of a pod and returns its address and how to close it; nil
+	// Forward opens a way to port of a pod and returns its address and how to close it; nil
 	// forwards a local port through the API server with Config. The probe goes through a port
 	// forward, as Routers reads a pod's configuration: the operator's namespace may deny its
 	// egress to the router pods, and a forward is held to the pods/portforward grant instead.
-	Forward func(ctx context.Context, pod corev1.Pod) (address string, stop func(), err error)
+	Forward func(ctx context.Context, pod corev1.Pod, port string) (address string, stop func(), err error)
 }
 
 // DefaultProbeTimeout bounds a request of the probe when Prober.RequestTimeout is zero.
@@ -122,19 +133,23 @@ func (p Prober) servesPod(ctx context.Context, pod corev1.Pod, route Served) err
 	// Every request to the pod, and the forward's setup, within this.
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(len(route.Hosts)*attempts)*timeout+DefaultReadTimeout)
 	defer cancel()
+	port := route.Port
+	if port == "" {
+		port = p.Port
+	}
 	forward := p.Forward
 	if forward == nil {
-		forward = func(ctx context.Context, pod corev1.Pod) (string, func(), error) {
-			return forwardPort(ctx, p.Kube, p.Config, pod, p.Port)
+		forward = func(ctx context.Context, pod corev1.Pod, port string) (string, func(), error) {
+			return forwardPort(ctx, p.Kube, p.Config, pod, port)
 		}
 	}
-	way := &forwarded{open: func() (string, func(), error) { return forward(ctx, pod) }}
+	way := &forwarded{open: func() (string, func(), error) { return forward(ctx, pod, port) }}
 	if _, err := way.address(); err != nil {
 		return fmt.Errorf("%w: router pod %s/%s cannot be reached: %w", ErrNotConverged, pod.Namespace, pod.Name, err)
 	}
 	defer way.close()
 	for _, host := range route.Hosts {
-		if err := p.servesOn(ctx, pod, way, host, route.Revision); err != nil {
+		if err := p.servesOn(ctx, pod, way, host, route.Revision, route.Instance); err != nil {
 			return err
 		}
 	}
@@ -187,7 +202,7 @@ func (p Prober) timeout() time.Duration {
 
 // servesOn asks one router pod, through way, about one host until Consecutive answers in a row
 // come from the instance of revision, or the attempts run out.
-func (p Prober) servesOn(ctx context.Context, pod corev1.Pod, way *forwarded, host string, revision int64) error {
+func (p Prober) servesOn(ctx context.Context, pod corev1.Pod, way *forwarded, host string, revision int64, instance string) error {
 	attempts, timeout := p.attempts(), p.timeout()
 	transport := &http.Transport{
 		// The pod, whatever the host resolves to.
@@ -218,7 +233,7 @@ func (p Prober) servesOn(ctx context.Context, pod corev1.Pod, way *forwarded, ho
 	want := strconv.FormatInt(revision, 10)
 	run, last := 0, ""
 	for i := 0; i < attempts && run < p.Consecutive; i++ {
-		got, err := p.ask(ctx, client, host)
+		got, err := p.ask(ctx, client, host, instance)
 		switch {
 		case err != nil:
 			// The forward may have died with the request: the next one opens another.
@@ -231,10 +246,18 @@ func (p Prober) servesOn(ctx context.Context, pod corev1.Pod, way *forwarded, ho
 		}
 	}
 	if run < p.Consecutive {
-		return fmt.Errorf("%w: router pod %s/%s answered host %s with %d in a row from revision %d of the %d needed in %d attempts (last: %s)",
-			ErrNotConverged, pod.Namespace, pod.Name, host, run, revision, p.Consecutive, attempts, last)
+		return fmt.Errorf("%w: router pod %s/%s answered host %s%s with %d in a row from revision %d of the %d needed in %d attempts (last: %s)",
+			ErrNotConverged, pod.Namespace, pod.Name, host, forInstance(instance), run, revision, p.Consecutive, attempts, last)
 	}
 	return nil
+}
+
+// forInstance names the instance a request asked for in an error, if it asked for one.
+func forInstance(instance string) string {
+	if instance == "" {
+		return ""
+	}
+	return " for instance " + instance
 }
 
 type answer struct {
@@ -242,10 +265,13 @@ type answer struct {
 	revision []string
 }
 
-func (p Prober) ask(ctx context.Context, client *http.Client, host string) (answer, error) {
+func (p Prober) ask(ctx context.Context, client *http.Client, host, instance string) (answer, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/", nil)
 	if err != nil {
 		return answer{}, err
+	}
+	if instance != "" {
+		req.Header.Set(InstanceHeader, instance)
 	}
 	resp, err := client.Do(req)
 	if err != nil {

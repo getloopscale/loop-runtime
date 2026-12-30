@@ -2,9 +2,12 @@
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package postgresrestore proves that the platform's PostgreSQL can be recovered from
-// its backups. It writes a marker row to the running cluster, waits for the WAL that
-// carries it to reach the bucket, recovers a second, temporary cluster from the bucket
-// and checks that the marker and the tables came back. The running cluster is only
+// its backups. It counts the marker rows written before the latest base backup started,
+// writes a new marker row to the running cluster, waits for the WAL that carries it to
+// reach the bucket, recovers a second, temporary cluster from the bucket and checks that
+// the rows from before the base, the new marker and the tables came back. The rows from
+// before the base come back from the base backup; the new marker only through the WAL
+// replayed on top of it. The running cluster is only
 // written to (one row); the temporary cluster archives nothing and is deleted at the end.
 package postgresrestore
 
@@ -36,6 +39,9 @@ var (
 	ErrRecoveryTimeout = errors.New("recovery timed out")
 	// ErrDataMismatch: the recovered cluster does not hold what the source held.
 	ErrDataMismatch = errors.New("recovered data differs")
+	// ErrNoControl: no marker row predates the latest base backup, so nothing proves what
+	// the base itself restores. Seed writes one; the next base backup then holds it.
+	ErrNoControl = errors.New("no row predates the base backup")
 )
 
 // Source is what the drill reads from the running cluster to build the temporary one.
@@ -56,6 +62,8 @@ type Source struct {
 type Platform interface {
 	Source(ctx context.Context) (Source, error)
 	HasCompletedBackup(ctx context.Context) (bool, error)
+	// LatestBackupStart is when the latest completed base backup of the cluster started.
+	LatestBackupStart(ctx context.Context) (time.Time, error)
 	// SQL runs one statement as the superuser in a pod and returns the trimmed output.
 	SQL(ctx context.Context, pod, database, query string) (string, error)
 	Apply(ctx context.Context, manifest []byte) error
@@ -74,6 +82,10 @@ type Options struct {
 	// RunID identifies the marker row. It is spliced into SQL, so the caller derives it
 	// from the clock, never from input.
 	RunID string
+	// RequireControl fails the drill when no marker row predates the latest base backup.
+	// Without it a fresh cluster, whose only base backup came before any marker (staging
+	// after its nightly rebuild), still compares the rows it has: none.
+	RequireControl bool
 }
 
 // Report is what one drill observed.
@@ -84,6 +96,10 @@ type Report struct {
 	ArchiveWait     time.Duration `json:"archive_wait_ns"`
 	RecoveryTime    time.Duration `json:"recovery_time_ns"`
 	MarkerRecovered bool          `json:"marker_recovered"`
+	// BaseBackupStart is the start of the base backup the recovery begins from, and
+	// ControlRows the marker rows written before it, the same on both clusters.
+	BaseBackupStart time.Time `json:"base_backup_start"`
+	ControlRows     string    `json:"control_rows"`
 	// Tables is the number of user tables per database, the same on both clusters.
 	Tables string `json:"tables"`
 }
@@ -108,14 +124,24 @@ func Run(ctx context.Context, p Platform, opts Options) (Report, error) {
 		return report, fmt.Errorf("list the backups of %s: %w", src.Name, err)
 	}
 
-	for _, q := range []string{
-		"CREATE TABLE IF NOT EXISTS " + markerTable + " (run text PRIMARY KEY, at timestamptz NOT NULL DEFAULT now())",
-		"DELETE FROM " + markerTable + " WHERE at < now() - interval '30 days'",
-		"INSERT INTO " + markerTable + " (run) VALUES ('" + opts.RunID + "')",
-	} {
-		if _, err := p.SQL(ctx, src.Primary, markerDB, q); err != nil {
-			return report, fmt.Errorf("write the marker on %s: %w", src.Primary, err)
-		}
+	base, err := p.LatestBackupStart(ctx)
+	if err != nil {
+		return report, fmt.Errorf("read the latest base backup of %s: %w", src.Name, err)
+	}
+	report.BaseBackupStart = base
+	if err := ensureMarkerTable(ctx, p, src.Primary); err != nil {
+		return report, err
+	}
+	report.ControlRows, err = p.SQL(ctx, src.Primary, markerDB, controlQuery(base))
+	if err != nil {
+		return report, fmt.Errorf("count the rows before the base backup on %s: %w", src.Primary, err)
+	}
+	if report.ControlRows == "0" && opts.RequireControl {
+		return report, fmt.Errorf("%w of %s started %s: run the drill with --seed-control, then again after the next base backup",
+			ErrNoControl, src.Name, base.Format(time.RFC3339))
+	}
+	if _, err := p.SQL(ctx, src.Primary, markerDB, insertMarker(opts.RunID)); err != nil {
+		return report, fmt.Errorf("write the marker on %s: %w", src.Primary, err)
 	}
 	tables, err := tableCounts(ctx, p, src.Primary)
 	if err != nil {
@@ -171,6 +197,13 @@ func verify(ctx context.Context, p Platform, src Source, drill, tables string, o
 	if !report.MarkerRecovered {
 		return fmt.Errorf("%w: marker %s is not in the cluster recovered from %s", ErrDataMismatch, opts.RunID, src.ServerName)
 	}
+	control, err := p.SQL(ctx, pod, markerDB, controlQuery(report.BaseBackupStart))
+	if err != nil {
+		return fmt.Errorf("count the rows before the base backup on %s: %w", pod, err)
+	}
+	if control != report.ControlRows {
+		return fmt.Errorf("%w: %s rows predate the base backup on %s and %s recovered", ErrDataMismatch, report.ControlRows, src.Name, control)
+	}
 	restored, err := tableCounts(ctx, p, pod)
 	if err != nil {
 		return err
@@ -180,6 +213,47 @@ func verify(ctx context.Context, p Platform, src Source, drill, tables string, o
 		return fmt.Errorf("%w: tables per database are %q on %s and %q recovered", ErrDataMismatch, tables, src.Name, restored)
 	}
 	return nil
+}
+
+// Seed writes a marker row and nothing else, for a cluster whose base backup predates every
+// marker: the next base backup holds it, and the drill after that compares it.
+func Seed(ctx context.Context, p Platform, runID string) error {
+	src, err := p.Source(ctx)
+	if err != nil {
+		return fmt.Errorf("read the source cluster: %w", err)
+	}
+	if err := ensureMarkerTable(ctx, p, src.Primary); err != nil {
+		return err
+	}
+	if _, err := p.SQL(ctx, src.Primary, markerDB, insertMarker(runID)); err != nil {
+		return fmt.Errorf("write the marker on %s: %w", src.Primary, err)
+	}
+	return nil
+}
+
+// ensureMarkerTable makes sure the marker table exists and drops rows older than 30 days.
+func ensureMarkerTable(ctx context.Context, p Platform, pod string) error {
+	for _, q := range []string{
+		"CREATE TABLE IF NOT EXISTS " + markerTable + " (run text PRIMARY KEY, at timestamptz NOT NULL DEFAULT now())",
+		"DELETE FROM " + markerTable + " WHERE at < now() - interval '30 days'",
+	} {
+		if _, err := p.SQL(ctx, pod, markerDB, q); err != nil {
+			return fmt.Errorf("write the marker on %s: %w", pod, err)
+		}
+	}
+	return nil
+}
+
+// insertMarker writes the row of one run. runID is spliced into SQL: callers derive it from
+// the clock, never from input.
+func insertMarker(runID string) string {
+	return "INSERT INTO " + markerTable + " (run) VALUES ('" + runID + "')"
+}
+
+// controlQuery counts the marker rows written before the base backup started. The time
+// comes from the Backup's status, parsed, never from input.
+func controlQuery(base time.Time) string {
+	return "SELECT count(*) FROM " + markerTable + " WHERE at < '" + base.UTC().Format(time.RFC3339) + "'"
 }
 
 // tableCounts is "db=n" for every user database, in name order.

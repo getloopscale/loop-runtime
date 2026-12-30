@@ -215,16 +215,26 @@ func (f *componentFixture) ready(t *testing.T) (*metav1.Condition, loopruntimev1
 // EndpointSlice of its Service. The objects are the cluster's, written as the admin.
 func (f *componentFixture) rollOut(t *testing.T, server bool) {
 	t.Helper()
+	ns := f.release.Namespace
+	var svc *corev1.Service
+	if server {
+		svc = serviceOf(t, ns, "app")
+	}
+	f.rollOutInstance(t, deploymentOf(t, ns, "app"), svc, "h1", "10.0.0.1")
+}
+
+// rollOutInstance is rollOut for one instance: its Deployment, and for a server its Service,
+// with the ReplicaSet of the hash given and one pod at ip.
+func (f *componentFixture) rollOutInstance(t *testing.T, dep *appsv1.Deployment, svc *corev1.Service, hash, ip string) {
+	t.Helper()
 	ctx, ns := context.Background(), f.release.Namespace
-	dep := deploymentOf(t, ns, "app")
-	const hash = "h1"
 	tmpl := *dep.Spec.Template.DeepCopy()
 	tmpl.Labels = map[string]string{appsv1.DefaultDeploymentUniqueLabelKey: hash}
 	for k, v := range dep.Spec.Template.Labels {
 		tmpl.Labels[k] = v
 	}
 	rs := &appsv1.ReplicaSet{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "app-" + hash, Labels: tmpl.Labels,
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: dep.Name + "-" + hash, Labels: tmpl.Labels,
 			Annotations:     map[string]string{"deployment.kubernetes.io/revision": "1"},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(dep, appsv1.SchemeGroupVersion.WithKind("Deployment"))}},
 		Spec: appsv1.ReplicaSetSpec{Replicas: ptr.To(int32(1)),
@@ -234,16 +244,16 @@ func (f *componentFixture) rollOut(t *testing.T, server bool) {
 		t.Fatal(err)
 	}
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "app-" + hash + "-a", Labels: tmpl.Labels,
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: dep.Name + "-" + hash + "-a", Labels: tmpl.Labels,
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}},
 		Spec: tmpl.Spec,
 	}
 	if err := admin.Create(ctx, pod); err != nil {
 		t.Fatal(err)
 	}
-	pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.1", PodIPs: []corev1.PodIP{{IP: "10.0.0.1"}},
+	pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, PodIP: ip, PodIPs: []corev1.PodIP{{IP: ip}},
 		Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}, {Type: corev1.ContainersReady, Status: corev1.ConditionTrue}},
-		ContainerStatuses: []corev1.ContainerStatus{{Name: "app", Image: appImage, ImageID: appImageID, Ready: true,
+		ContainerStatuses: []corev1.ContainerStatus{{Name: "app", Image: tmpl.Spec.Containers[0].Image, ImageID: tmpl.Spec.Containers[0].Image, Ready: true,
 			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}}
 	if err := admin.Status().Update(ctx, pod); err != nil {
 		t.Fatal(err)
@@ -259,16 +269,15 @@ func (f *componentFixture) rollOut(t *testing.T, server bool) {
 	if err := admin.Status().Update(ctx, dep); err != nil {
 		t.Fatal(err)
 	}
-	if !server {
+	if svc == nil {
 		return
 	}
-	svc := serviceOf(t, ns, "app")
 	slice := &discoveryv1.EndpointSlice{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "app-x", Labels: map[string]string{discoveryv1.LabelServiceName: svc.Name},
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: svc.Name + "-x", Labels: map[string]string{discoveryv1.LabelServiceName: svc.Name},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(svc, corev1.SchemeGroupVersion.WithKind("Service"))}},
 		AddressType: discoveryv1.AddressTypeIPv4,
 		Ports:       []discoveryv1.EndpointPort{{Name: ptr.To("http"), Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(int32(8080))}},
-		Endpoints: []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.1"}, Conditions: discoveryv1.EndpointConditions{Ready: ptr.To(true)},
+		Endpoints: []discoveryv1.Endpoint{{Addresses: []string{ip}, Conditions: discoveryv1.EndpointConditions{Ready: ptr.To(true)},
 			TargetRef: &corev1.ObjectReference{Kind: "Pod", Namespace: ns, Name: pod.Name, UID: pod.UID}}},
 	}
 	if err := admin.Create(ctx, slice); err != nil {
@@ -649,4 +658,84 @@ func serviceOf(t *testing.T, namespace, base string) *corev1.Service {
 	}
 	t.Fatalf("no Service of %s in %s", base, namespace)
 	return nil
+}
+
+// withImage is snapshot with its one workload running image: the workload root's content
+// changes with it. With newRoutes the routes root's content changes too, and the next
+// revision has a routes root of its own; without it, the next revision keeps the routes root
+// of the one before.
+func withImage(t *testing.T, snapshot []byte, image string, newRoutes bool) []byte {
+	t.Helper()
+	snap, err := celldelivery.ParseSnapshot(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range snap.Roots {
+		switch {
+		case r.Unit == loopruntimev1.OwnershipUnitWorkload:
+			snap.Roots[i].Content = strings.Repeat("e", 64)
+		case r.Unit == loopruntimev1.OwnershipUnitRoutes && newRoutes:
+			snap.Roots[i].Content = strings.Repeat("f", 64)
+		}
+	}
+	for _, o := range snap.Objects {
+		if o.Manifest["kind"] != "Deployment" {
+			continue
+		}
+		containers, _, _ := unstructured.NestedSlice(o.Manifest, "spec", "template", "spec", "containers")
+		containers[0].(map[string]any)["image"] = image
+		if err := unstructured.SetNestedSlice(o.Manifest, containers, "spec", "template", "spec", "containers"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := celldelivery.EncodeSnapshot(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// A second revision of a server, whether it keeps the routes root of the first or has one of
+// its own, has routes that lead to the confirmed instance until the promotion (#1505). Its
+// component is still a server with a route: the expectation carries the digest of the routes
+// the revision publishes, and the component waits for the proof of that route instead of
+// being refused as an invalid expectation.
+func TestASecondRevisionOfAServerHasARoute(t *testing.T) {
+	for _, newRoutes := range []bool{false, true} {
+		name := "keeps its routes root"
+		if newRoutes {
+			name = "has routes of its own"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := componentFor(t, true, nil)
+			f.passes(t)
+			ctx, env := context.Background(), releaseapply.Environment(f.release)
+			if err := f.roots.Confirm(ctx, env, f.applier.Generation, 1); err != nil {
+				t.Fatalf("confirm revision 1: %v", err)
+			}
+			f.deliver(t, 2, withImage(t, componentSnapshot(t, f.release.Namespace, true), "registry.example/app@sha256:"+strings.Repeat("b", 64), newRoutes))
+			var comp loopruntimev1.ComponentStatus
+			for pass := 0; ; pass++ {
+				if pass == 10 {
+					t.Fatalf("no pass recorded the health of revision 2: %+v", read(t, f.key).Status)
+				}
+				if _, err := f.reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: f.key}); err != nil {
+					t.Fatalf("reconcile: %v", err)
+				}
+				if st := read(t, f.key).Status; len(st.Components) == 1 && st.Components[0].Revision == 2 {
+					comp = st.Components[0]
+					break
+				}
+			}
+			rec := f.record(t)
+			if rec.Candidate != 2 || rec.Snapshots[2]["app-workload"] == rec.Snapshots[1]["app-workload"] ||
+				(rec.Snapshots[2]["app-routes"] == rec.Snapshots[1]["app-routes"]) == newRoutes {
+				t.Fatalf("record candidate %d with snapshots %v, want revision 2 under a workload root of its own, and a routes root of its own %v",
+					rec.Candidate, rec.Snapshots, newRoutes)
+			}
+			if comp.Role != string(health.RoleServerDirect) || comp.Reason == string(health.ReasonInvalidExpectation) {
+				t.Fatalf("component of revision 2 %+v, want a server whose expectation holds the digest of its route", comp)
+			}
+		})
+	}
 }

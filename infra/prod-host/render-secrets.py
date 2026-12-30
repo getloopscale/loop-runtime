@@ -148,6 +148,15 @@ def render(manifest, directory):
     for name in declared_files:
         with open(os.path.join(directory, name), encoding="utf-8") as f:
             files[name] = f.read()
+    # A one-line value (a key or a token) is used as it is written, so a newline `echo` or an
+    # editor left at its end would reach the Secret and be refused by whoever reads it. Such a
+    # value is refused here, naming the file and never the value. A multi-line value (a PEM
+    # certificate or key) may end with a newline: its parser ignores it.
+    padded = [name for name, value in files.items()
+              if "\n" not in value.rstrip("\r\n") and value != value.strip()]
+    if padded:
+        raise SecretsError(f"in {directory}, a one-line value starts or ends with whitespace (write it "
+                           f"with printf '%s', not echo): {', '.join(sorted(padded))}")
     generated = load_generated(directory, wanted)
 
     labels = {"app.kubernetes.io/managed-by": MANAGED_BY}

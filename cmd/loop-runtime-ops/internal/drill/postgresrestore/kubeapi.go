@@ -143,6 +143,22 @@ func (k KubeAPI) HasCompletedBackup(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
+// LatestBackupStart is when the latest completed base backup of the cluster started.
+func (k KubeAPI) LatestBackupStart(ctx context.Context) (time.Time, error) {
+	list, err := k.Dynamic.Resource(backupsGVR).Namespace(k.Namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("list backups: %w", err)
+	}
+	var b strings.Builder
+	for _, item := range list.Items {
+		cluster, _, _ := unstructured.NestedString(item.Object, "spec", "cluster", "name")
+		phase, _, _ := unstructured.NestedString(item.Object, "status", "phase")
+		started, _, _ := unstructured.NestedString(item.Object, "status", "startedAt")
+		fmt.Fprintf(&b, "%s %s %s\n", cluster, phase, started)
+	}
+	return latestCompletedStart(b.String(), k.Cluster)
+}
+
 // BackupBefore reports whether a completed Backup of the cluster stopped at or before t.
 func (k KubeAPI) BackupBefore(ctx context.Context, t time.Time) (bool, error) {
 	lines, err := k.backupLines(ctx)

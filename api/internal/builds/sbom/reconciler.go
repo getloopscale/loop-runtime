@@ -10,6 +10,7 @@
 // every row of an image moves together, so a release that reused an image gets the same
 // SBOM whichever of the two was written first. Each pass, for each image with a pending row:
 //
+//   - an image of a project being deleted fails, with no scan;
 //   - a row of the image that already has an SBOM gives it to the others;
 //   - otherwise the scan of the image's current attempt is read: absent, it is submitted;
 //     succeeded, the rows get its SBOM; the image gone, they fail; failed otherwise, the
@@ -46,7 +47,7 @@ const pageSize = 50
 // SBOMsTotal counts the SBOMs the reconciler settled, by result.
 var SBOMsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "loop_runtime_sbom_total",
-	Help: "SBOMs of release images the SBOM reconciler settled, by result (ready, copied, failed).",
+	Help: "SBOMs of release images the SBOM reconciler settled, by result (ready, copied, failed, project_deleted).",
 }, []string{"result"})
 
 // PendingImages is the number of images with a pending SBOM the last pass saw.
@@ -163,6 +164,19 @@ func (r *Reconciler) Pass(ctx context.Context) error {
 func (r *Reconciler) settle(ctx context.Context, img store.SBOMImage) (string, int, error) {
 	if img.ProjectRef == "" {
 		return "", 0, r.fail(ctx, img, "the build of this release names no project row, so its image has no repository to scan")
+	}
+	if img.ProjectDeleting {
+		// The deletion removes the image's repository before the project row, so a scan now
+		// is refused, not answered "gone" (#1966). A scan of the current attempt is deleted
+		// with no attempt counted; one of a past attempt is the sweep's.
+		// The row reads failed, the one final state without an SBOM, but the metric counts it
+		// apart: no scan failed.
+		if _, err := r.Store.MarkFailed(ctx, img, "the project of this image is being deleted, and its repository with it"); err != nil {
+			return "", 0, err
+		}
+		SBOMsTotal.WithLabelValues("project_deleted").Inc()
+		return "", 0, r.Scans.DeleteSBOMScan(ctx, argo.SBOMScan{TenantID: img.TenantID, ProjectRef: naming.ProjectRef(img.ProjectRef),
+			AppName: img.AppName, Digest: img.Digest, Attempt: img.Attempts}.Name())
 	}
 	if sbom, ok, err := r.Store.ReadySBOM(ctx, img); err != nil {
 		return "", 0, err

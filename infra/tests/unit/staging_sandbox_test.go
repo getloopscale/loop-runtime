@@ -80,7 +80,9 @@ func newSandboxHost(t *testing.T) sandboxHost {
 func (h sandboxHost) run(env []string, args ...string) (stdout, stderr string, err error) {
 	h.t.Helper()
 	cmd := exec.Command("bash", append([]string{filepath.Join(repoRoot(), "infra", "staging", "sandbox.sh")}, args...)...)
-	cmd.Env = append(append(os.Environ(), "PATH="+h.bin+":"+os.Getenv("PATH"), "FAKE_STATE="+h.state,
+	// DOCKER_HOST empty, as on CI's runner: the host's daemon is the default socket, and a
+	// runner that gives its jobs a daemon of their own sets one.
+	cmd.Env = append(append(os.Environ(), "DOCKER_HOST=", "PATH="+h.bin+":"+os.Getenv("PATH"), "FAKE_STATE="+h.state,
 		"SANDBOX_STATE_DIR="+filepath.Join(h.state, "sandbox"), "SANDBOX_DOCKER_HOST="+sandboxRootlessHost), env...)
 	var out, errOut strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errOut
@@ -495,5 +497,22 @@ func TestTheMCPServerReleaseDoesNotWaitForSecretsMadeLater(t *testing.T) {
 	}
 	if !regexp.MustCompile(`(?m)^\s+needs:\n\s+- loop-runtime-system/loop-runtime-api$`).MatchString(release) {
 		t.Errorf("the loop-runtime-mcp release does not need loop-runtime-api:\n%s", release)
+	}
+}
+
+// A runner that hands its jobs a Docker daemon of their own sets DOCKER_HOST (heavy-run's
+// HEAVY_RUN_DOCKER=1 does), and CI's runner does not. The script reads the host's daemon from
+// the default socket, so the caller's DOCKER_HOST must not reach it: with it, the calls meant
+// for the host went to the job's daemon and three tests failed on the head and the base alike.
+func TestSandboxUpReadsTheHostsDaemonWhateverTheCallersDockerHost(t *testing.T) {
+	t.Setenv("DOCKER_HOST", "unix:///run/heavy-docker/docker.sock")
+	h := newSandboxHost(t)
+	if _, stderr, err := h.run([]string{"LOOP_RUNTIME_VPC_ID=vpc-core", "SANDBOX_GATEWAY_PUBKEY=cHVibGlj", "FAKE_IMAGE_MISSING=1"}, "up"); err != nil {
+		t.Fatalf("sandbox.sh up: %v\n%s", err, stderr)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(h.file("daemons")), "\n") {
+		if daemon, call, _ := strings.Cut(line, " "); strings.HasPrefix(call, "network ") && daemon != "host" {
+			t.Errorf("%q ran on %s with the caller's DOCKER_HOST set, want the host's daemon", call, daemon)
+		}
 	}
 }

@@ -10,6 +10,7 @@
 1	TestMutationsAreCaught/the stats policy admits every pod of the operator's namespace	56.20
 1	TestRootCreatedDuringThePauseNeverStarts	2.56
 2	TestARequestBalancedToADeadPodIsServedByTheLiveOne	13.91
+2	TestARouteSwapUnderTrafficLeavesNoRouterWithoutTheHost	40.00
 2	TestAServersRouteIsProvenByTheCellsRouters	5.86
 2	TestAnalysisRunNeverOutlivesDeletion	11.22
 2	TestKEDAReconcilesScaledObjectNamesUpToSixtyThreeCharacters	0.60
@@ -20,6 +21,7 @@
 2	TestSidecarCarriesTheProtocols	4.20
 3	TestAHeldRouterIsGoneWhenItsTestEnds	7.07
 3	TestAWorkersReleaseBecomesReadyInTheCell	2.92
+3	TestEveryRouterServesTheNewRoutesRootOnceItsRevisionIsConfirmed	40.00
 3	TestMutationsAreCaught/the barrier admits a dependent of a root that is not live	7.70
 3	TestMutationsAreCaught/the barrier fences the platform namespace	5.20
 3	TestMutationsAreCaught/the barrier is registered for the core group only	19.67
@@ -31,6 +33,7 @@
 4	TestMutationsAreCaught/a root created during the pause starts with its ScaledObject running	5.84
 4	TestMutationsAreCaught/the barrier selects namespaces by the environment label	3.76
 4	TestMutationsAreCaught/the exclusive issuer policy matches the Secret by prefix	5.90
+4	TestMutationsAreCaught/the operator retires an instance a router still leads to	40.00
 4	TestOnlyTheOperatorReadsTheSidecarStats	29.43
 4	TestRateLimitCountsEachRouteAlone	23.67
 4	TestRetirementWaitsForEveryRouterInstall	11.98
@@ -44,3 +47,9 @@
 5	TestMutationsAreCaught/CreateRoot creates the ScaledObject before its Deployment	7.75
 5	TestMutationsAreCaught/the barrier admits a route to a retiring root	27.51
 5	TestObjectStoredInAGoneNamespaceCanBeDeleted	5.72
+5	TestTheReplacedInstanceStaysWhileARouterLeadsToIt	40.00
+1	TestARouteOnAnEntryPointTheRoutersLackIsDisabledByEveryRouter	3.20
+1	TestThePreviewEntryPointServesAHostWithoutTheClientCertificateWebsecureRequires	2.47
+6	TestASecondRevisionOfAServerIsProvenThroughItsPreviewTwinBeforeTheRouteMoves	12.12
+1	TestMutationsAreCaught/every pass restates the record and applies nothing	17.00
+6	TestMutationsAreCaught/a restatement asks for no next pass	97.47

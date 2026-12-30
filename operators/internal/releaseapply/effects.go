@@ -115,6 +115,27 @@ type Applier struct {
 	// Events reports on a release the attempts that hold it. Its status cannot say so: the
 	// status write is itself fenced until those attempts end.
 	Events events.EventRecorder
+	// RouteConvergence tells whether the routers serve a route from the instance it leads to: no root
+	// is retired before they serve the confirmed revision's routes. Nil proves nothing, so
+	// nothing is retired.
+	RouteConvergence RouteServing
+	// Dependents lists the dependents of a root being deleted (barrier.Verifier).
+	Dependents roots.Dependents
+	// PreviewPort is the routers' container port of their preview entry point, which a
+	// candidate's own instance is proven through (#1967): while the confirmed instance
+	// serves the stable routes, each pass writes a preview twin of each of them that leads to
+	// the candidate's instance (celldelivery.PreviewTwins), and the prober asks it on this
+	// port. Empty writes no twin, and a candidate's route is proven only once it serves the
+	// stable routes. PreviewTLSOption and RouterNamespace name the TLSOption the twins
+	// terminate TLS with, a TLSOption of the routers' namespace.
+	PreviewPort      string
+	PreviewTLSOption string
+	RouterNamespace  string
+	// RouteDeadline is how long the routers may take before the release says
+	// RouteNotConverged; zero means DefaultRouteDeadline. Now is the clock it is counted on;
+	// nil is time.Now.
+	RouteDeadline time.Duration
+	Now           func() time.Time
 }
 
 // Environment is the name of a release's environment in the barrier's record.
@@ -142,7 +163,12 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		} else if err != nil {
 			return reconcile.Result{}, err
 		}
-		return reconcile.Result{}, nil
+		// Once its candidate is given up (its operation ended, or the API failed it on the
+		// stall) and the confirmed revision's content restored, what the candidate made is
+		// retired from the confirmed revision's copy, as its own pass would, since no pass of
+		// the confirmed revision runs while the spec names the stalled one. While it is still
+		// the candidate, retireConfirmed retires nothing.
+		return a.retireConfirmed(ctx, release)
 	}
 	canonical, err := cellapi.DecodeStoredSnapshot(release.Spec.Snapshot)
 	if err != nil {
@@ -201,7 +227,12 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if why, err := a.ended(ctx, env, release); err != nil {
 		return reconcile.Result{}, err
 	} else if why != "" {
-		return a.stall(ctx, release, ReasonRevisionEnded, errors.New(why))
+		if res, err := a.stall(ctx, release, ReasonRevisionEnded, errors.New(why)); err != nil {
+			return res, err
+		}
+		// The passes of the ended revision retire what its candidate made (retireConfirmed),
+		// and the status write raises no event that would start the next one.
+		return reconcile.Result{RequeueAfter: nextStep}, nil
 	}
 	// The hold is what the absence proof stands on: every namespace has it before the first
 	// write the proof has to account for, and a record a pass before this one opened without
@@ -209,13 +240,21 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if err := w.HoldAll(ctx, namespaces, a.Operator); err != nil {
 		return reconcile.Result{}, err
 	}
-	components := make([]roots.Component, 0, len(snap.Roots))
-	for _, r := range snap.Roots {
-		components = append(components, roots.Component{Name: r.Name, Content: r.Content, GVR: ownershipRoots, RefersTo: r.RefersTo})
-	}
+	components := rootComponentsOf(snap)
 	names, err := a.rootsOf(ctx, env, release.Spec.Revision, components)
 	if err != nil {
 		return reconcile.Result{}, err
+	}
+	// The candidate's copy goes to its slot before any root or object of it is written: a
+	// restore after its abandonment, or after its confirmation and a later candidate, reads it.
+	if rec, err := a.Roots.Get(ctx, env); err != nil {
+		return reconcile.Result{}, err
+	} else if rec.Candidate == release.Spec.Revision {
+		if err := a.keepSnapshot(ctx, w, release, rec); errors.Is(err, ErrNotOwned) || errors.Is(err, celldelivery.ErrSnapshotInvalid) {
+			return a.stall(ctx, release, ReasonSnapshotInvalid, err)
+		} else if err != nil {
+			return reconcile.Result{}, err
+		}
 	}
 	owners := map[string]*loopruntimev1.OwnershipRoot{}
 	for _, r := range snap.Roots {
@@ -236,62 +275,207 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if err != nil {
 		return a.stall(ctx, release, ReasonSnapshotInvalid, err)
 	}
+	if a.PreviewPort != "" {
+		twins, err := celldelivery.PreviewTwins(snap, placement, celldelivery.PreviewOptions{RouterNamespace: a.RouterNamespace, TLSOption: a.PreviewTLSOption})
+		if err != nil {
+			return a.stall(ctx, release, ReasonSnapshotInvalid, err)
+		}
+		objects = append(objects, twins...)
+	}
+	objects, running, err := a.deferredOnSharedRoots(ctx, release, names, objects)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
 	// The Deployment each ScaledObject scales, by the instance names the cell applies them
 	// under: the snapshot's own names are not the ones in the cell.
 	scaled := celldelivery.Snapshot{Roots: snap.Roots, Objects: objects}.ScaledDeployments()
-	applied := map[string][]*unstructured.Unstructured{}
-	for _, o := range workloadsFirst(snap, objects) {
-		doc, err := json.Marshal(o.Manifest)
+	end, applied, err := a.applyObjects(ctx, w, release, scaled, workloadsFirst(snap, objects), owners)
+	switch {
+	case err != nil:
+		return reconcile.Result{}, err
+	case end.stall != "":
+		return a.stall(ctx, release, end.stall, end.cause)
+	case end.requeue > 0:
+		return reconcile.Result{RequeueAfter: end.requeue}, nil
+	}
+	// A deferred root runs the confirmed revision's objects, which the candidate's component
+	// is read from, written by nobody here.
+	for _, o := range running {
+		obj, err := a.prepared(release, o, owners)
 		if err != nil {
 			return a.stall(ctx, release, ReasonObjectInvalid, err)
+		}
+		applied[o.Root] = append(applied[o.Root], obj)
+	}
+	// Every object of the revision is written: a root it reuses references what its content
+	// refers to, and the record says so before anything is retired on it (roots.Store.Written).
+	if err := a.Roots.Written(ctx, env, a.Generation, release.Spec.Revision, components); err != nil {
+		return reconcile.Result{}, fmt.Errorf("record the pass of revision %d: %w", release.Spec.Revision, err)
+	}
+	// Every object of the revision is applied: its health decides whether it is Ready.
+	long, err := componentsOf(release, snap, owners, applied, objects, placement, rec, a.PreviewPort)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	certified, err := a.certify(ctx, release, long)
+	if err != nil {
+		return certified, err
+	}
+	// The certification may have written the status, so the retirement's own status write
+	// follows a fresh read; a release whose spec moved since the pass read it is the next
+	// pass's to retire on.
+	current, err := a.sameSpec(ctx, release)
+	if err != nil || current == nil {
+		return certified, err
+	}
+	// Once it is the confirmed one, its routes lead to its instances, and what no revision
+	// uses is retired.
+	retired, err := a.retire(ctx, current, snap, objects, placement)
+	if err != nil {
+		return retired, err
+	}
+	return sooner(certified, retired), nil
+}
+
+// leaveReplicas drops the replicas of a Deployment a ScaledObject scales (scaled, by root)
+// when the live one already runs, so a write of the root leaves them to the autoscaler.
+// The write and its dry run prepare the object the same way.
+func (a *Applier) leaveReplicas(ctx context.Context, obj *unstructured.Unstructured, root string, scaled map[string]string) error {
+	if scaled[root] != obj.GetName() || obj.GetKind() != "Deployment" {
+		return nil
+	}
+	live := &appsv1.Deployment{}
+	switch err := a.Reader.Get(ctx, client.ObjectKey{Namespace: obj.GetNamespace(), Name: obj.GetName()}, live); {
+	case apierrors.IsNotFound(err):
+		live = nil
+	case err != nil:
+		return fmt.Errorf("read deployment %s/%s: %w", obj.GetNamespace(), obj.GetName(), err)
+	}
+	celldelivery.LeaveReplicasToTheAutoscaler(obj, root, scaled, live)
+	return nil
+}
+
+// prepared is a snapshot object as the cell writes it: in the release's namespace, with its
+// identity, and hanging from the owner of its root.
+func (a *Applier) prepared(release *loopruntimev1.EnvironmentRelease, o celldelivery.SnapshotObject, owners map[string]*loopruntimev1.OwnershipRoot) (*unstructured.Unstructured, error) {
+	doc, err := json.Marshal(o.Manifest)
+	if err != nil {
+		return nil, err
+	}
+	obj, err := celldelivery.Prepare(doc, celldelivery.Target{Namespace: release.Namespace, Identity: release.Spec.Identity})
+	if err != nil {
+		return nil, err
+	}
+	if err := celldelivery.OwnedBy(obj, owners[o.Root]); err != nil {
+		return nil, err
+	}
+	return obj, nil
+}
+
+// rootComponentsOf is the root of each component of a snapshot, as the record keeps them.
+func rootComponentsOf(snap celldelivery.Snapshot) []roots.Component {
+	components := make([]roots.Component, 0, len(snap.Roots))
+	for _, r := range snap.Roots {
+		components = append(components, roots.Component{Name: r.Name, Content: r.Content, GVR: ownershipRoots, RefersTo: r.RefersTo})
+	}
+	return components
+}
+
+// passEnd is how a write of objects ended short of writing them all: on a stall, with its
+// reason and cause, or on a wait for the next read.
+type passEnd struct {
+	stall   string
+	cause   error
+	requeue time.Duration
+}
+
+// applyObjects writes objects in order, each hanging from the owner of its snapshot root,
+// through the barrier, and stops at the first that does not go. A Deployment a ScaledObject
+// scales (scaled, by root) keeps the replicas the autoscaler set. It returns the objects it
+// wrote, by root.
+func (a *Applier) applyObjects(ctx context.Context, w *barrier.Writer, release *loopruntimev1.EnvironmentRelease, scaled map[string]string, objects []celldelivery.SnapshotObject, owners map[string]*loopruntimev1.OwnershipRoot) (passEnd, map[string][]*unstructured.Unstructured, error) {
+	env, ns := Environment(release), release.Namespace
+	applied := map[string][]*unstructured.Unstructured{}
+	for _, o := range objects {
+		doc, err := json.Marshal(o.Manifest)
+		if err != nil {
+			return passEnd{stall: ReasonObjectInvalid, cause: err}, nil, nil
 		}
 		obj, err := celldelivery.Prepare(doc, celldelivery.Target{Namespace: ns, Identity: release.Spec.Identity})
 		if err == nil {
 			err = celldelivery.OwnedBy(obj, owners[o.Root])
 		}
 		if err != nil {
-			return a.stall(ctx, release, ReasonObjectInvalid, err)
+			return passEnd{stall: ReasonObjectInvalid, cause: err}, nil, nil
 		}
-		if scaled[o.Root] == obj.GetName() && obj.GetKind() == "Deployment" {
-			live := &appsv1.Deployment{}
-			switch err := a.Reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: obj.GetName()}, live); {
-			case apierrors.IsNotFound(err):
-				live = nil
-			case err != nil:
-				return reconcile.Result{}, fmt.Errorf("read deployment %s/%s: %w", ns, obj.GetName(), err)
-			}
-			celldelivery.LeaveReplicasToTheAutoscaler(obj, o.Root, scaled, live)
+		if err := a.leaveReplicas(ctx, obj, o.Root, scaled); err != nil {
+			return passEnd{}, nil, err
 		}
 		applied[o.Root] = append(applied[o.Root], obj.DeepCopy())
 		root := owners[o.Root]
 		owned := barrier.Expect(func(live *unstructured.Unstructured) error { return ownedByRoot(live, root) })
 		_, err = w.Apply(ctx, obj, FieldManagerObjects, owned)
 		if err := a.resolve(ctx, env, err); err != nil {
-			return reconcile.Result{}, err
+			return passEnd{}, nil, err
 		}
 		switch {
 		case errors.Is(err, ErrNotOwned):
-			return a.stall(ctx, release, ReasonObjectNotOwned, err)
+			return passEnd{stall: ReasonObjectNotOwned, cause: err}, nil, nil
 		case errors.Is(err, barrier.ErrFieldOwned):
-			return a.stall(ctx, release, ReasonFieldOwned, err)
+			return passEnd{stall: ReasonFieldOwned, cause: err}, nil, nil
 		case apierrors.IsInvalid(err):
 			// The API server refuses the object as written: a new read does not change that.
-			return a.stall(ctx, release, ReasonObjectInvalid, err)
+			return passEnd{stall: ReasonObjectInvalid, cause: err}, nil, nil
 		case errors.Is(err, barrier.ErrAttemptPending), errors.Is(err, barrier.ErrHandBackIncomplete):
-			return reconcile.Result{RequeueAfter: pendingRetry}, nil
+			return passEnd{requeue: pendingRetry}, nil, nil
 		case errors.Is(err, barrier.ErrApplyConflict):
 			// The object moved since the read: read and decide again, at once.
-			return reconcile.Result{RequeueAfter: nextStep}, nil
+			return passEnd{requeue: nextStep}, nil, nil
 		case err != nil:
-			return reconcile.Result{}, fmt.Errorf("apply %s %s/%s: %w", obj.GetKind(), ns, obj.GetName(), err)
+			return passEnd{}, nil, fmt.Errorf("apply %s %s/%s: %w", obj.GetKind(), ns, obj.GetName(), err)
 		}
 	}
-	// Every object of the revision is applied: its health decides whether it is Ready.
-	long, err := componentsOf(release, snap, owners, applied, objects, placement, rec)
-	if err != nil {
+	return passEnd{}, applied, nil
+}
+
+// restateAfter ends a pass that certifies no component and asks for no other: the pass may
+// have prepared a candidate,
+// which only the record names yet, and no watch event would bring the release back. The
+// record's revisions go on the status, conditional on the pass's read, and the next pass
+// starts at once. A release that moved since refuses the write: like an object write that
+// conflicts, the pass ends and the next one reads it again at once, and restates the record
+// first, in Settle.
+//
+// No attempt is open here. Apply ends its pass with pendingRetry before any write while the
+// record holds an open attempt (the openAttempts check after Roots.Open), and every write of
+// the pass after it ends its own attempt or fails the pass before restateAfter. So, unlike
+// Settle's restatement, this write never meets barrier.ErrAttemptPending. A hand back that
+// does not finish is an error the controller retries with backoff, as certify's write is.
+func (a *Applier) restateAfter(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (reconcile.Result, error) {
+	st := *release.Status.DeepCopy()
+	changed, err := a.restate(ctx, release, &st)
+	if err != nil || !changed {
 		return reconcile.Result{}, err
 	}
-	return a.certify(ctx, release, long)
+	switch err := a.RecordStatus(ctx, release, st); {
+	case errors.Is(err, barrier.ErrApplyConflict):
+		return reconcile.Result{RequeueAfter: nextStep}, nil
+	case err != nil:
+		return reconcile.Result{}, err
+	}
+	return reconcile.Result{RequeueAfter: nextStep}, nil
+}
+
+// restate sets the record's confirmed and candidate revisions on st, and reports whether
+// that changed st. Before the environment has a record, st is left as it is.
+func (a *Applier) restate(ctx context.Context, release *loopruntimev1.EnvironmentRelease, st *loopruntimev1.EnvironmentReleaseStatus) (bool, error) {
+	rec, ok, err := a.Roots.Lookup(ctx, Environment(release))
+	if err != nil || !ok {
+		return false, err
+	}
+	changed := st.ConfirmedRevision != rec.Confirmed || st.CandidateRevision != rec.Candidate
+	st.ConfirmedRevision, st.CandidateRevision = rec.Confirmed, rec.Candidate
+	return changed, nil
 }
 
 // root returns the OwnershipRoot of one root of the snapshot, created if need be, once the
@@ -369,33 +553,216 @@ func (a *Applier) root(ctx context.Context, w *barrier.Writer, release *looprunt
 // a terminal outcome of that very revision moves the record; the epoch was matched by the
 // API, and a revision names one operation of the environment.
 //
-// The step ends after the record changed, and while the spec names another revision than
-// the candidate and the candidate's outcome is not recorded: the candidate holds the record
-// until it is, and the agent writes the next revision only after it recorded that outcome.
+// Settle also keeps status.confirmedRevision and status.candidateRevision on the record:
+// the pass that confirms or gives the candidate up writes them as the record holds them
+// after the change, and a pass that finds them behind the record (that status write failed,
+// or the operator stopped before it) writes them before anything else. The step ends after
+// each of those writes, so no effect a confirmation or a give up allowed goes out while the
+// status differs from the record, and the status never names a revision before the record
+// does. A candidate Apply prepares is named at the end of that pass: in the status write of
+// certify, in restateAfter when no component is there to certify, or in the stall's own write.
+//
+// The step also ends while the spec names another revision than the candidate and the
+// candidate's outcome is not recorded: the candidate holds the record until it is, and the
+// agent writes the next revision only after it recorded that outcome.
 func (a *Applier) Settle(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (reconcile.Result, bool, error) {
 	env := Environment(release)
 	rec, ok, err := a.Roots.Lookup(ctx, env)
 	if err != nil {
 		return reconcile.Result{}, true, err
 	}
+	if !ok {
+		return reconcile.Result{}, false, nil
+	}
+	owners, foreign := foreignRevisionOwners(release)
+	switch {
+	case len(owners) > 0 && release.DeletionTimestamp != nil:
+		// A release being deleted is not held for them: its Deleting status goes out, and
+		// nothing restates the record over another manager's fields.
+		return reconcile.Result{}, false, nil
+	case len(owners) > 0:
+		return a.refuseForeignRevisions(ctx, release, owners, foreign)
+	case meta.FindStatusCondition(release.Status.Conditions, TypeRevisionFieldsOwned) != nil:
+		return a.publishRevisions(ctx, release, rec)
+	}
+	if restatesRecord(release, rec) != nil {
+		return a.publishRevisions(ctx, release, rec)
+	}
+	// A release being deleted confirms and gives up nothing: its status still restates the
+	// record above, so its last status names what the record holds.
+	if release.DeletionTimestamp != nil {
+		return reconcile.Result{}, false, nil
+	}
 	candidate := rec.Candidate
-	if !ok || candidate == 0 {
+	if candidate == 0 {
 		return reconcile.Result{}, false, nil
 	}
 	if out := release.Status.CandidateOutcome; out != nil && out.Revision == candidate {
+		// Confirm writes the objects the candidate deferred on the roots it shares with the
+		// confirmed revision, and Abandon writes the confirmed revision's back there, before
+		// the record moves. A refused confirmation (ErrConfirmRefused, Stalled) is retried
+		// with the controller's backoff: the API activated the candidate, so it is never
+		// given up for it (ApplyDesign.tla NoAbandonedActivation).
 		if out.Outcome == loopruntimev1.CandidateSucceeded {
-			err = a.Roots.Confirm(ctx, env, a.Generation, candidate)
+			err = a.Confirm(ctx, release, candidate)
 		} else {
-			err = a.Roots.Abandon(ctx, env, a.Generation, candidate)
+			err = a.Abandon(ctx, release, candidate)
 		}
 		if err != nil {
 			return reconcile.Result{}, true, fmt.Errorf("settle candidate revision %d on its outcome %s: %w", candidate, out.Outcome, err)
 		}
-		return reconcile.Result{RequeueAfter: nextStep}, true, nil
+		// The status restates the record as it is now, never what the pass meant it to be, over
+		// the release as it is now: Confirm and Abandon write its status (a stall, or the end
+		// of one), and an apply over the copy read before would conflict, or bring back the
+		// condition they removed.
+		if rec, err = a.Roots.Get(ctx, env); err != nil {
+			return reconcile.Result{}, true, err
+		}
+		live := &loopruntimev1.EnvironmentRelease{}
+		if err := a.Reader.Get(ctx, client.ObjectKeyFromObject(release), live); err != nil {
+			return reconcile.Result{}, true, fmt.Errorf("read release %s/%s again after settling candidate revision %d: %w", release.Namespace, release.Name, candidate, err)
+		}
+		return a.publishRevisions(ctx, live, rec)
 	}
 	// The agent records the outcome of the revision it replaces before it writes the next
 	// one, and the update that records it queues the release again (ReleaseChanged).
 	return reconcile.Result{}, candidate != release.Spec.Revision, nil
+}
+
+// ErrRevisionFieldsOwned is a pass over a release whose status.confirmedRevision or
+// status.candidateRevision another field manager owns: the operator cannot restate the record
+// over it, so it writes nothing else and fails, and the controller's backoff spaces the
+// passes until that manager's fields are gone.
+var ErrRevisionFieldsOwned = errors.New("another field manager owns a revision the status restates from the roots record")
+
+// TypeRevisionFieldsOwned is the condition a release carries while another field manager
+// owns one of its restated revisions; its message names the managers and the fields. The
+// pass that finds them gone removes it, in the write that restates the record.
+const TypeRevisionFieldsOwned = "RevisionFieldsOwned"
+
+// ReasonForeignFieldManager is the reason of TypeRevisionFieldsOwned.
+const ReasonForeignFieldManager = "ForeignFieldManager"
+
+// foreignRevisionOwners returns the managers of the release's status, other than the
+// operator's status manager, that own confirmedRevision or candidateRevision, and which of
+// the two they own. The reconciler hands back the entries of the operator's attempts before
+// Settle runs (RecoverStatus), so none is left to read here.
+func foreignRevisionOwners(release *loopruntimev1.EnvironmentRelease) ([]string, map[string]bool) {
+	var owners []string
+	foreign := map[string]bool{}
+	for _, e := range release.ManagedFields {
+		if e.Subresource != "status" || e.FieldsV1 == nil || e.Manager == FieldManagerStatus {
+			continue
+		}
+		var fields struct {
+			Status map[string]json.RawMessage `json:"f:status"`
+		}
+		if err := json.Unmarshal(e.FieldsV1.Raw, &fields); err != nil {
+			// An entry the API server wrote is valid JSON; one that is not owns nothing readable.
+			continue
+		}
+		owned := false
+		for _, field := range projectionFields {
+			if _, ok := fields.Status["f:"+field]; ok {
+				foreign[field], owned = true, true
+			}
+		}
+		if owned {
+			owners = append(owners, e.Manager)
+		}
+	}
+	return owners, foreign
+}
+
+// ownsRevision reports whether the operator's status manager owns field of the release's
+// status.
+func ownsRevision(release *loopruntimev1.EnvironmentRelease, field string) bool {
+	for _, e := range release.ManagedFields {
+		if e.Subresource != "status" || e.FieldsV1 == nil || e.Manager != FieldManagerStatus {
+			continue
+		}
+		var fields struct {
+			Status map[string]json.RawMessage `json:"f:status"`
+		}
+		if json.Unmarshal(e.FieldsV1.Raw, &fields) == nil {
+			if _, ok := fields.Status["f:"+field]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// refuseForeignRevisions sets TypeRevisionFieldsOwned on the release, naming the managers
+// and the fields they own, and fails the pass with ErrRevisionFieldsOwned. The condition's
+// write sends neither of those fields, so it cannot conflict with their managers, and keeps
+// the revision the operator still owns alone as it is. It is skipped once the condition
+// already says so: a pass that repeats writes nothing.
+func (a *Applier) refuseForeignRevisions(ctx context.Context, release *loopruntimev1.EnvironmentRelease, owners []string, foreign map[string]bool) (reconcile.Result, bool, error) {
+	var fields []string
+	for _, field := range projectionFields {
+		if foreign[field] {
+			fields = append(fields, "status."+field)
+		}
+	}
+	msg := fmt.Sprintf("%s owned by %s: only %s writes them, as the roots record holds them; remove that manager's write",
+		strings.Join(fields, " and "), strings.Join(owners, ", "), FieldManagerStatus)
+	st := *release.Status.DeepCopy()
+	if foreign["confirmedRevision"] {
+		st.ConfirmedRevision = 0
+	}
+	if foreign["candidateRevision"] {
+		st.CandidateRevision = 0
+	}
+	if setCondition(&st, release.Generation, TypeRevisionFieldsOwned, metav1.ConditionTrue, ReasonForeignFieldManager, msg) {
+		if err := a.RecordStatus(ctx, release, st); err != nil {
+			return reconcile.Result{}, true, fmt.Errorf("record that %s own the restated revisions of release %s/%s: %w",
+				strings.Join(owners, ", "), release.Namespace, release.Name, err)
+		}
+	}
+	return reconcile.Result{}, true, fmt.Errorf("release %s/%s: %w: %s", release.Namespace, release.Name, ErrRevisionFieldsOwned, msg)
+}
+
+// restatesRecord is why the release's status does not restate the revisions of the
+// environment's roots record, or nil.
+func restatesRecord(release *loopruntimev1.EnvironmentRelease, rec roots.Record) error {
+	st := release.Status
+	if st.ConfirmedRevision == rec.Confirmed && st.CandidateRevision == rec.Candidate {
+		return nil
+	}
+	return fmt.Errorf("the status names confirmed revision %d and candidate %d, the record %d and %d",
+		st.ConfirmedRevision, st.CandidateRevision, rec.Confirmed, rec.Candidate)
+}
+
+// publishRevisions writes the record's confirmed and candidate revisions on the release's
+// status, and ends the step: the next one starts from a fresh read.
+func (a *Applier) publishRevisions(ctx context.Context, release *loopruntimev1.EnvironmentRelease, rec roots.Record) (reconcile.Result, bool, error) {
+	st := *release.Status.DeepCopy()
+	st.ConfirmedRevision, st.CandidateRevision = rec.Confirmed, rec.Candidate
+	// No other manager owns the two fields now (Settle checked): the same write ends the
+	// condition that said one did.
+	meta.RemoveStatusCondition(&st.Conditions, TypeRevisionFieldsOwned)
+	// An apply removes only a field its manager owns. A revision the record no longer holds,
+	// left on the status with no manager (that manager's entry was removed), would outlast
+	// every write that omits it: this write takes it as it is, and the next one, which owns
+	// it, removes it.
+	sent := map[string]*int64{"confirmedRevision": &st.ConfirmedRevision, "candidateRevision": &st.CandidateRevision}
+	held := map[string]int64{"confirmedRevision": release.Status.ConfirmedRevision, "candidateRevision": release.Status.CandidateRevision}
+	for _, field := range projectionFields {
+		if *sent[field] == 0 && held[field] != 0 && !ownsRevision(release, field) {
+			*sent[field] = held[field]
+		}
+	}
+	err := a.RecordStatus(ctx, release, st)
+	switch {
+	case errors.Is(err, barrier.ErrAttemptPending), errors.Is(err, barrier.ErrHandBackIncomplete):
+		// An attempt of a pass before still holds the namespace: the restatement waits for it
+		// to end, as an effect does, and nothing else goes out meanwhile.
+		return reconcile.Result{RequeueAfter: pendingRetry}, true, nil
+	case err != nil:
+		return reconcile.Result{}, true, fmt.Errorf("restate the record's revisions on the status (confirmed %d, candidate %d): %w", rec.Confirmed, rec.Candidate, err)
+	}
+	return reconcile.Result{RequeueAfter: nextStep}, true, nil
 }
 
 // ended is why the spec's revision has no further effect, or "": its operation ended
@@ -603,7 +970,13 @@ func pendingNote(env string, waits []string) string {
 
 func (a *Applier) stall(ctx context.Context, release *loopruntimev1.EnvironmentRelease, reason string, cause error) (reconcile.Result, error) {
 	st := *release.Status.DeepCopy()
-	changed := setCondition(&st, release.Generation, loopruntimev1.TypeStalled, metav1.ConditionTrue, reason, cause.Error())
+	// The pass may have prepared the stalled revision as the candidate: the same write
+	// names it, since no other pass follows a stall.
+	changed, err := a.restate(ctx, release, &st)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	changed = setCondition(&st, release.Generation, loopruntimev1.TypeStalled, metav1.ConditionTrue, reason, cause.Error()) || changed
 	changed = setCondition(&st, release.Generation, loopruntimev1.TypeReady, metav1.ConditionFalse, reason, cause.Error()) || changed
 	if !changed {
 		return reconcile.Result{}, nil
@@ -747,6 +1120,19 @@ func (a *Applier) RecoverStatus(ctx context.Context, release *loopruntimev1.Envi
 		return fmt.Errorf("recover the status of release %s/%s: %w", release.Namespace, release.Name, err)
 	}
 	return nil
+}
+
+// sameSpec reads release again and returns it, or nil when the object is another one or its
+// spec moved since release was read.
+func (a *Applier) sameSpec(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (*loopruntimev1.EnvironmentRelease, error) {
+	live := &loopruntimev1.EnvironmentRelease{}
+	if err := a.Reader.Get(ctx, client.ObjectKeyFromObject(release), live); err != nil {
+		return nil, fmt.Errorf("read release %s/%s again: %w", release.Namespace, release.Name, err)
+	}
+	if live.UID != release.UID || live.Generation != release.Generation {
+		return nil, nil
+	}
+	return live, nil
 }
 
 // RecordStatus writes the apply RecordStatus builds as an attempt of the barrier, to the

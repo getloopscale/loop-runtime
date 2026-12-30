@@ -1,0 +1,1 @@
+prod-host: `prod-host.sh secrets` writes the console's Stripe key and webhook signing secret from the owner's files `stripe-api-key` and `stripe-webhook-secret`. loop-console refuses to start in production without them. (#1910)

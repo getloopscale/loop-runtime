@@ -361,3 +361,14 @@ func TestKubeAPIPrimaryIsTheClustersCurrentPrimary(t *testing.T) {
 		t.Errorf("Primary = %q for a cluster that reports none, want an error", primary)
 	}
 }
+
+func TestKubeAPILatestBackupStartReadsTheBackupsStart(t *testing.T) {
+	b := backup("b", "tenant-postgres-1", "completed", "2026-12-30T03:05:00Z")
+	if err := unstructured.SetNestedField(b.Object, "2026-12-30T03:00:04Z", "status", "startedAt"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := kubeAPI(fakeDynamic(b), nil).LatestBackupStart(context.Background())
+	if err != nil || !got.Equal(time.Date(2026, 12, 30, 3, 0, 4, 0, time.UTC)) {
+		t.Errorf("LatestBackupStart = %v, %v", got, err)
+	}
+}

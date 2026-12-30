@@ -166,6 +166,39 @@ func (k Kubectl) BackupBefore(ctx context.Context, t time.Time) (bool, error) {
 	return completedBackupBefore(out, k.Cluster, t), nil
 }
 
+// LatestBackupStart is when the latest completed base backup of the cluster started.
+func (k Kubectl) LatestBackupStart(ctx context.Context) (time.Time, error) {
+	out, err := k.run(ctx, "get", "backups.postgresql.cnpg.io", "-o",
+		`jsonpath={range .items[*]}{.spec.cluster.name} {.status.phase} {.status.startedAt}{"\n"}{end}`)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return latestCompletedStart(out, k.Cluster)
+}
+
+// latestCompletedStart reads "<cluster> <phase> <startedAt>" lines and returns the latest
+// start of a completed backup of the cluster.
+func latestCompletedStart(lines, cluster string) (time.Time, error) {
+	var latest time.Time
+	for _, line := range strings.Split(lines, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 || f[0] != cluster || f[1] != "completed" {
+			continue
+		}
+		started, err := time.Parse(time.RFC3339, f[2])
+		if err != nil {
+			return time.Time{}, fmt.Errorf("backup of %s started at %q: %w", cluster, f[2], err)
+		}
+		if started.After(latest) {
+			latest = started
+		}
+	}
+	if latest.IsZero() {
+		return time.Time{}, fmt.Errorf("%w for cluster %s", ErrNoBackup, cluster)
+	}
+	return latest, nil
+}
+
 // completedBackupBefore reads "<cluster> <phase> <stoppedAt>" lines.
 func completedBackupBefore(lines, cluster string, t time.Time) bool {
 	for _, line := range strings.Split(lines, "\n") {

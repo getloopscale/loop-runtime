@@ -217,7 +217,10 @@ platformImages:
     # 0045 and empties the table embeddings, so an older build finds nothing on this database.
     # Build 509267c is 0.0.0-rc.105: an answer is written from the passages that the model chose, after
     # up to two more searches (getloopscale/loop-rag#475). Migration 0046 changes one function.
-    looprag: "develop-509267c"
+    # Build 2b9b84f is the code of 0.0.0-rc.107: an answer chooses its passages from 50 and not five
+    # (getloopscale/loop-rag#496), and a very large document is indexed (getloopscale/loop-rag#497).
+    # It has no migration.
+    looprag: "develop-2b9b84f"
     # loop-guardrails develop 543608a matches the PII email pattern in linear time
     # (getloopscale/loop-guardrails#106), runs tenant patterns on RE2
     # (getloopscale/loop-guardrails#107), names the content cap when it refuses

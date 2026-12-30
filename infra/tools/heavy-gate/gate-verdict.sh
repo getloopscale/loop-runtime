@@ -5,11 +5,20 @@
 # gate-verdict.sh <head-dir> <base-dir> [<docker-dir>]: the verdict of a heavy-run gate, from the
 # directories gate-job.sh wrote. It prints the failures only the head has and those only the
 # base has, then VERDICT GREEN (exit 0) or VERDICT RED (exit 1). GREEN needs every side to have
-# run to the end, no GATE-BLIND line on the head or the Docker job, no failure the base lacks
-# and, when the head ran infra, a Docker job with no failure. A test that could not run is never
+# run to the end, no GATE-BLIND line on either side or in the Docker job, no failure the base lacks
+# and, for infra and api on the head, a Docker job that ran their Docker suites with no failure. A test that could not run is never
 # green.
+#
+# GATE_BASE_CI (gate-base-ci.sh) says whether the base passed CI on GitHub. When it is "green",
+# CI ran the base's suites without a failure, so a test that fails on both sides here fails for
+# the gate's environment, not for the change: GATE-BLIND, with the test's name. When it is
+# "not-green", a failure both sides share is the base's own and the head may keep it.
 set -uo pipefail
 [ $# -ge 2 ] && [ $# -le 3 ] || { echo "usage: gate-verdict.sh <head-dir> <base-dir> [<docker-dir>]" >&2; exit 2; }
+case ${GATE_BASE_CI-} in
+  green | not-green) ;;
+  *) echo "gate-verdict.sh: GATE_BASE_CI is '${GATE_BASE_CI-}', want green or not-green (gate-base-ci.sh)" >&2; exit 2 ;;
+esac
 head=$1 base=$2 docker=${3:-}
 verdict=GREEN
 red() { echo "RED: $1"; verdict=RED; }
@@ -21,6 +30,7 @@ for f in "$head"/*.fails; do
   [ -e "$f" ] || { red "$head has no suite"; break; }
   s=$(basename "$f" .fails)
   [ -s "$head/$s.blind" ] && red "$s on the head has GATE-BLIND lines ($head/$s.blind)"
+  [ -s "$base/$s.blind" ] && red "$s on the base has GATE-BLIND lines ($base/$s.blind): a failure both sides share there proves nothing"
   if [ ! -f "$base/$s.fails" ]; then
     red "the base ran no $s"
     continue
@@ -30,13 +40,22 @@ for f in "$head"/*.fails; do
   [ -z "$only" ] || { echo "$only"; red "$s fails on the head and not on the base"; }
   echo "base-only $s:"
   comm -23 "$base/$s.fails" "$f"
+  if [ "$GATE_BASE_CI" = green ]; then
+    shared=$(comm -12 "$base/$s.fails" "$f" | sed -n 's/^--- FAIL: //p')
+    [ -z "$shared" ] || red "GATE-BLIND: $s fails on both sides, and CI passed the base: the gate's environment is not CI's for $(echo "$shared" | paste -sd ' ' -)"
+  fi
 done
-if [ -n "$docker" ]; then
-  [ -f "$docker/infra-docker.fails" ] || red "the Docker job ran no infra-docker"
-  [ -s "$docker/infra-docker.blind" ] && red "the Docker job has GATE-BLIND lines"
-  [ -s "$docker/infra-docker.fails" ] && { cat "$docker/infra-docker.fails"; red "the Docker tests fail"; }
-elif [ -f "$head/infra.fails" ]; then
-  red "the head ran infra and no Docker job ran its Docker tests"
-fi
+# The suites of the head whose tests need a Docker daemon, and the Docker job's suite for each:
+# infra's Docker tests, and api's tests against PostgreSQL and Gitea, which skip without them.
+for pair in infra:infra-docker api:api-db; do
+  s=${pair%%:*} d=${pair#*:}
+  [ -f "$head/$s.fails" ] || continue
+  if [ -z "$docker" ] || [ ! -f "$docker/$d.fails" ]; then
+    red "the head ran $s and no Docker job ran $d"
+    continue
+  fi
+  [ -s "$docker/$d.blind" ] && red "the Docker job's $d has GATE-BLIND lines ($docker/$d.blind)"
+  [ -s "$docker/$d.fails" ] && { cat "$docker/$d.fails"; red "the Docker job's $d fails"; }
+done
 echo "VERDICT $verdict"
 [ $verdict = GREEN ]

@@ -64,7 +64,7 @@ func TestNoEffectBeforeTheIntentIsRecorded(t *testing.T) {
 func TestNewRevisionInvalidatesReadiness(t *testing.T) {
 	r := accepted(t, release(1, 3, 1, "snapshot-3"))
 	r.Status.Components = []loopruntimev1.ComponentStatus{{Name: "web", Role: "server-direct", Epoch: 1, Revision: 3, Generation: 1, State: loopruntimev1.ComponentReady, Reason: "Ready"}}
-	if !Certify(r, &r.Status, []string{"web"}) {
+	if !Certify(r, &r.Status, []string{"web"}, "") {
 		t.Fatal("certifying revision 3 changed nothing")
 	}
 	if c := condition(r.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionTrue {
@@ -93,7 +93,7 @@ func TestNewRevisionInvalidatesReadiness(t *testing.T) {
 				t.Fatalf("the observations of revision 3 survived the new intent: %+v", d.Status.Components)
 			}
 			next.Status = d.Status
-			if Certify(next, &next.Status, []string{"web"}); condition(next.Status, loopruntimev1.TypeReady).Status == metav1.ConditionTrue {
+			if Certify(next, &next.Status, []string{"web"}, ""); condition(next.Status, loopruntimev1.TypeReady).Status == metav1.ConditionTrue {
 				t.Fatal("the new revision is certified with no observation of its own")
 			}
 		})
@@ -138,7 +138,7 @@ func certified(t *testing.T, r *loopruntimev1.EnvironmentRelease) *loopruntimev1
 	t.Helper()
 	r = accepted(t, r)
 	r.Status.Components = []loopruntimev1.ComponentStatus{observed("web", *r.Status.Intent, loopruntimev1.ComponentReady)}
-	Certify(r, &r.Status, []string{"web"})
+	Certify(r, &r.Status, []string{"web"}, "")
 	if c := condition(r.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionTrue {
 		t.Fatalf("a release with its component ready: Ready %+v, want True", c)
 	}
@@ -203,7 +203,7 @@ func TestReadyNeedsObservationsOfTheIntent(t *testing.T) {
 			obs := observed("web", intent, loopruntimev1.ComponentReady)
 			tc.change(&obs)
 			next.Status.Components = []loopruntimev1.ComponentStatus{obs}
-			Certify(next, &next.Status, []string{"web"})
+			Certify(next, &next.Status, []string{"web"}, "")
 			if c := condition(next.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonComponentsNotReady {
 				t.Fatalf("%s certified: Ready %+v, want False/%s", tc.name, c, ReasonComponentsNotReady)
 			}
@@ -215,7 +215,7 @@ func TestReadyNeedsTheObservedRevisionOfTheIntent(t *testing.T) {
 	r := accepted(t, release(1, 3, 1, "snapshot-3"))
 	r.Status.ObservedRevision = 1
 	r.Status.Components = []loopruntimev1.ComponentStatus{observed("web", *r.Status.Intent, loopruntimev1.ComponentReady)}
-	Certify(r, &r.Status, []string{"web"})
+	Certify(r, &r.Status, []string{"web"}, "")
 	if c := condition(r.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonGenerationChanged {
 		t.Fatalf("a status that observed revision 1 certified revision 3: Ready %+v, want False/%s", c, ReasonGenerationChanged)
 	}
@@ -233,7 +233,7 @@ func TestDeletingReleaseIsNeverReady(t *testing.T) {
 			r := accepted(t, release(1, 3, 1, "snapshot-3"))
 			r.Status.Components = []loopruntimev1.ComponentStatus{observed("web", *r.Status.Intent, loopruntimev1.ComponentReady)}
 			tc.change(r)
-			Certify(r, &r.Status, []string{"web"})
+			Certify(r, &r.Status, []string{"web"}, "")
 			if c := condition(r.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonDeleting {
 				t.Fatalf("%s certified: Ready %+v, want False/%s", tc.name, c, ReasonDeleting)
 			}
@@ -248,7 +248,7 @@ func TestCertifiedReleaseIsNotReconciling(t *testing.T) {
 		t.Fatalf("a certified release: Reconciling %+v, want False", c)
 	}
 	r.Status.Components[0].State = loopruntimev1.ComponentProgressing
-	Certify(r, &r.Status, []string{"web"})
+	Certify(r, &r.Status, []string{"web"}, "")
 	if c := condition(r.Status, loopruntimev1.TypeReconciling); c == nil || c.Status != metav1.ConditionTrue {
 		t.Fatalf("a release with a component progressing: Reconciling %+v, want True", c)
 	}
@@ -294,7 +294,7 @@ func TestReadyNeedsEveryDeclaredComponentOfTheRevision(t *testing.T) {
 			r := accepted(t, release(1, 3, 1, "snapshot-3"))
 			r.Status.Components = tc.components
 			r.Generation = tc.generation
-			Certify(r, &r.Status, tc.declared)
+			Certify(r, &r.Status, tc.declared, "")
 			c := condition(r.Status, loopruntimev1.TypeReady)
 			if c == nil || c.Status != tc.want || c.Reason != tc.reason || c.ObservedGeneration != tc.generation {
 				t.Fatalf("%s: Ready %+v, want %s/%s at generation %d", tc.name, c, tc.want, tc.reason, tc.generation)
@@ -307,7 +307,7 @@ func TestReadyNeedsTheObservedGenerationOfTheRelease(t *testing.T) {
 	r := accepted(t, release(1, 3, 1, "snapshot-3"))
 	r.Status.Components = []loopruntimev1.ComponentStatus{{Name: "web", Role: "server-direct", Epoch: 1, Revision: 3, Generation: 1, State: loopruntimev1.ComponentReady, Reason: "Ready"}}
 	r.Status.ObservedGeneration = 0
-	Certify(r, &r.Status, []string{"web"})
+	Certify(r, &r.Status, []string{"web"}, "")
 	if c := condition(r.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonGenerationChanged {
 		t.Fatalf("a status computed from generation 0 for a release at generation 1: Ready %+v, want False/%s", c, ReasonGenerationChanged)
 	}
@@ -320,7 +320,7 @@ func TestReadyNeedsTheIntentOfTheSpec(t *testing.T) {
 	// and the observations of revision 3.
 	r.Spec.Revision, r.Spec.Snapshot, r.Generation = 4, []byte("snapshot-4"), 2
 	r.Status.ObservedGeneration = 2
-	Certify(r, &r.Status, []string{"web"})
+	Certify(r, &r.Status, []string{"web"}, "")
 	if c := condition(r.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonGenerationChanged {
 		t.Fatalf("revision 4 with the intent of revision 3: Ready %+v, want False/%s", c, ReasonGenerationChanged)
 	}
@@ -339,7 +339,7 @@ func TestReadyNeedsEveryFieldOfTheSpecsIntent(t *testing.T) {
 			r := accepted(t, release(1, 3, 1, "snapshot-3"))
 			tc.change(r.Status.Intent)
 			r.Status.Components = []loopruntimev1.ComponentStatus{observed("web", *r.Status.Intent, loopruntimev1.ComponentReady)}
-			Certify(r, &r.Status, []string{"web"})
+			Certify(r, &r.Status, []string{"web"}, "")
 			if c := condition(r.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonGenerationChanged {
 				t.Fatalf("%s certified: Ready %+v, want False/%s", tc.name, c, ReasonGenerationChanged)
 			}
@@ -368,5 +368,38 @@ func TestStatusMessagesStayWithinTheirBound(t *testing.T) {
 				t.Fatalf("a cut message of %d bytes ends with %q; want the ellipsis and the bound filled to its last character", len(m), m[len(m)-6:])
 			}
 		})
+	}
+}
+
+// A revision whose components are all Ready is not certified while the objects it defers on
+// a root it shares with the confirmed revision cannot be written: once the API activated it,
+// the cell could only stall on its confirmation, never give it up.
+func TestARevisionWhoseDeferredObjectsCannotBeWrittenIsNotCertified(t *testing.T) {
+	r := accepted(t, release(1, 3, 1, "snapshot-3"))
+	r.Status.Components = []loopruntimev1.ComponentStatus{observed("web", *r.Status.Intent, loopruntimev1.ComponentReady)}
+	refusal := "ObjectNotOwned: PodDisruptionBudget shop/web is not controlled by root web-workload-r1"
+	Certify(r, &r.Status, []string{"web"}, refusal)
+	c := condition(r.Status, loopruntimev1.TypeReady)
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonDeferredWriteRefused || !strings.Contains(c.Message, refusal) {
+		t.Fatalf("Ready with the deferred objects refused = %+v, want False, %s, naming the refusal", c, ReasonDeferredWriteRefused)
+	}
+	if rc := condition(r.Status, loopruntimev1.TypeReconciling); rc == nil || rc.Status != metav1.ConditionTrue {
+		t.Fatalf("Reconciling with the deferred objects refused = %+v, want True", rc)
+	}
+	Certify(r, &r.Status, []string{"web"}, "")
+	if c := condition(r.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("Ready once the deferred objects go = %+v, want True", c)
+	}
+}
+
+// The refusal stays the reason while a component is not Ready: it does not wait on the
+// component, so the status does not trade it for the component's reason.
+func TestADeferredRefusalOutranksAComponentNotReady(t *testing.T) {
+	r := accepted(t, release(1, 3, 1, "snapshot-3"))
+	r.Status.Components = []loopruntimev1.ComponentStatus{observed("web", *r.Status.Intent, loopruntimev1.ComponentProgressing)}
+	refusal := "ObjectNotOwned: PodDisruptionBudget shop/web is not controlled by root web-workload-r1"
+	Certify(r, &r.Status, []string{"web"}, refusal)
+	if c := condition(r.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonDeferredWriteRefused {
+		t.Fatalf("Ready with a component progressing and the deferred objects refused = %+v, want False, %s", c, ReasonDeferredWriteRefused)
 	}
 }

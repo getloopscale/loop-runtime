@@ -21,7 +21,9 @@
     "sha256:88921f2bede1b79fb83d762d287a86126ce1d9f14d6a02e5b8d6906b0998ae8d",
     "sha256:1c01f0d745a2e6cf9db69d0058946f0f89d12f3ccb99cb588303e15563c8dd8a",
     "sha256:25634289261763a808639fafcb18a696d3086a0b01ad064665efa0b17a615c13",
-    "sha256:3d1549383c75ab50b67fbe2bc85875230a61f9ab5c3a37bb2eaeee765e09d026"
+    "sha256:3d1549383c75ab50b67fbe2bc85875230a61f9ab5c3a37bb2eaeee765e09d026",
+    "sha256:9105c8b1559e85f850ccd922b12d4937b9a370ac5a10d54b660681112dcda199",
+    "sha256:a387f58193e5a796f58ba7b2ea615878c0c50664fb9a2349c3e4f0c45e4eed47"
   ],
   "environments.runtime.getloopscale.com": [
     "sha256:5d8691d3c1a44fd6d4c5b741b331baefe1ebe6bb2faf9034b26826c9960e5c7e"
@@ -46,6 +48,9 @@
   ],
   "previewenvironments.runtime.getloopscale.com": [
     "sha256:49d03811edd039c5ce5c436823aba1a3ceb0bfcc9a4dfd4b81fd3473e8ab091b"
+  ],
+  "releasesnapshots.runtime.getloopscale.com": [
+    "sha256:5a3a49f8d1a33da302d825c01bf9aa9303d9790210aa2eff48825330215d9981"
   ],
   "tenants.runtime.getloopscale.com": [
     "sha256:0ab6e1f9cae33f7cfe6ef82dfafd513a44b8b2a854c4bfa60eddc34ec9b4ffb5",

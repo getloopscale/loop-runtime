@@ -351,7 +351,12 @@
         "registryWriterServiceAccount",
         "namespaceLabel",
         "appServiceAccount",
-        "routerNamespace"
+        "routerNamespace",
+        "ingressEntryPoints",
+        "previewEntryPoint",
+        "instanceHeader",
+        "routerPreviewPort",
+        "routerPreviewTLSOption"
       ],
       "properties": {
         "agentServiceAccount": {
@@ -377,6 +382,37 @@
         "routerNamespace": {
           "type": "string",
           "minLength": 1
+        },
+        "previewEntryPoint": {
+          "type": "string",
+          "description": "The router's private entry point of preview twins (cellapi.PreviewEntryPoint).",
+          "pattern": "^[a-z][a-z0-9-]*$"
+        },
+        "instanceHeader": {
+          "type": "string",
+          "description": "The header a preview twin matches on (cellapi.InstanceHeader).",
+          "pattern": "^[A-Za-z][A-Za-z0-9-]*$"
+        },
+        "routerPreviewPort": {
+          "type": "integer",
+          "description": "The router pods' container port of the preview entry point.",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "routerPreviewTLSOption": {
+          "type": "string",
+          "description": "The TLSOption, in the router's namespace, a preview twin names.",
+          "minLength": 1
+        },
+        "ingressEntryPoints": {
+          "type": "array",
+          "description": "The Traefik entry points a tenant IngressRoute may name (cellapi.IngressEntryPoints).",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          }
         },
         "agent": {
           "type": "object",

@@ -95,6 +95,17 @@ METRICS_STORE_CMD="${DEPLOY_METRICS_STORE_CMD:-}"
 # Where `task staging:nightly` installs the scripts the nightly rebuild and the alarms run. A
 # deploy replaces them with the commit's copies; a directory that does not exist is skipped.
 HOST_SCRIPTS_DIR="${DEPLOY_HOST_SCRIPTS_DIR:-/usr/local/lib/loop-runtime-staging}"
+# The EKS clusters staging runs on, and the command that lists the ones the emulator has, one
+# name a line. Empty: the emulator's EKS list-clusters. The emulator keeps its clusters in
+# memory: after a host reboot it comes back with none (#1960).
+STAGING_CLUSTERS="${DEPLOY_STAGING_CLUSTERS:-loop-runtime-staging-core loop-runtime-staging-build loop-runtime-staging-cell-0 loop-runtime-staging-cell-1 loop-runtime-staging-secrets}"
+CLUSTERS_CMD="${DEPLOY_CLUSTERS_CMD:-}"
+EMULATOR_HOME="${DEPLOY_EMULATOR_HOME:-/var/lib/aws-emulator}"
+EMULATOR_PORT="${DEPLOY_EMULATOR_PORT:-9597}"
+# The rebuild unit a deploy starts when the clusters are gone, and the emulator's unit. The
+# emulator loses its clusters on any restart, a reboot or a crash within one boot alike.
+REBUILD_UNIT=loop-runtime-staging-rebuild.service
+EMULATOR_UNIT="${DEPLOY_EMULATOR_UNIT:-aws-emulator.service}"
 
 CHECKOUT="$STATE_DIR/checkout"
 LOGS="$STATE_DIR/logs"
@@ -187,9 +198,70 @@ validation_missing() {
   [[ "$missing" == true ]]
 }
 
+# emulator_clusters: the names of the EKS clusters the emulator has, one a line.
+emulator_clusters() {
+  if [[ -n "$CLUSTERS_CMD" ]]; then
+    bash -c "$CLUSTERS_CMD"
+    return
+  fi
+  local dir="$EMULATOR_HOME/.aws/emulator/$EMULATOR_PORT"
+  AWS_CONFIG_FILE="$dir/config" AWS_SHARED_CREDENTIALS_FILE="$dir/emulator_credentials" AWS_CA_BUNDLE="$dir/ca.pem" \
+    AWS_ENDPOINT_URL="https://localhost:$EMULATOR_PORT" AWS_REGION=us-east-1 \
+    aws eks list-clusters --query 'clusters[]' --output text | tr '\t' '\n'
+}
+
+# monotonic <property> <unit>: a unit's monotonic timestamp, in microseconds since this boot;
+# 0 when it has none this boot.
+monotonic() {
+  local value
+  value=$($SYSTEMCTL show --property="$1" --value "$2") && [[ "$value" =~ ^[0-9]+$ ]] \
+    || fail "could not read $1 of $2 (got '${value:-}')"
+  echo "$value"
+}
+
+# ensure_clusters <sha>: stops the run when a staging cluster is gone, as after a host reboot or
+# any other restart of the emulator, which comes back with none. Every deploy failed on it until
+# someone rebuilt staging, and a head already handled was not even tried (#1960).
+#
+# When the emulator started after the last rebuild ended, something other than a rebuild
+# restarted it: the run reports it on the head and starts the rebuild, which takes the lock once
+# this run releases it and hands the head back to the deploy timer when it is done. A reboot
+# counts, since systemd forgets the rebuild's last exit with the boot. When the emulator started
+# before the last rebuild ended, that rebuild left it without the clusters: the run fails, and
+# starts no other rebuild, which would run again every time this one failed.
+#
+# The comparison holds only while no rebuild runs: a running rebuild has restarted the emulator,
+# which is then newer than the last rebuild's exit, and the run would start a second one. The
+# deploy unit and the rebuild unit take the same lock, so a deploy never runs during a rebuild; a
+# run that finds one running anyway was started without the lock, and fails before it compares.
+ensure_clusters() {
+  local listed missing="" cluster emulator_started rebuild_ended rebuild_state
+  listed=$(emulator_clusters) || fail "could not list the emulator's EKS clusters; is $EMULATOR_UNIT running?"
+  for cluster in $STAGING_CLUSTERS; do
+    grep -qxF "$cluster" <<<"$listed" || missing+=" $cluster"
+  done
+  [[ -z "$missing" ]] && return 0
+  rebuild_state=$($SYSTEMCTL show --property=ActiveState --value "$REBUILD_UNIT") && [[ -n "$rebuild_state" ]] \
+    || fail "could not read the ActiveState of $REBUILD_UNIT (got '${rebuild_state:-}')"
+  [[ "$rebuild_state" == inactive || "$rebuild_state" == failed ]] \
+    || fail "${1:0:7}: the EKS clusters$missing are gone and $REBUILD_UNIT is $rebuild_state: a deploy runs only under /run/loop-runtime-staging-platform.lock, which a running rebuild holds, so this run was started without it"
+  emulator_started=$(monotonic ActiveEnterTimestampMonotonic "$EMULATOR_UNIT")
+  rebuild_ended=$(monotonic ExecMainExitTimestampMonotonic "$REBUILD_UNIT")
+  (( emulator_started > 0 )) || fail "${1:0:7}: the EKS clusters$missing are gone and $EMULATOR_UNIT has not started this boot"
+  if (( emulator_started <= rebuild_ended )); then
+    status "$1" failure "clusters still gone after the last rebuild:$missing"
+    fail "${1:0:7}: the EKS clusters$missing are still gone after the last rebuild, which ended after $EMULATOR_UNIT started; see the rebuild log in $LOGS"
+  fi
+  log "${1:0:7}: the EKS clusters$missing are gone, and $EMULATOR_UNIT started after the last rebuild ended, as after a restart of it or of the host: starting $REBUILD_UNIT"
+  status "$1" failure "staging lost its clusters (emulator or host restart); rebuild started"
+  $SYSTEMCTL start --no-block "$REBUILD_UNIT" || fail "could not start $REBUILD_UNIT"
+  exit 0
+}
+
 sha=$(git ls-remote "$REMOTE" "refs/heads/$BRANCH" | cut -f1)
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail "no head for $BRANCH on $REMOTE (got '$sha')"
 short=${sha:0:7}
+ensure_clusters "$sha"
 if [[ -f "$STATE_DIR/handled" && "$(<"$STATE_DIR/handled")" == "$sha" ]]; then
   if validation_missing "$sha"; then
     log "$short was deployed and has no staging/validate; handing it to its validation"

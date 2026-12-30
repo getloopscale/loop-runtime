@@ -30,7 +30,9 @@ type router struct {
 	asked   int
 	hosts   []string
 	sni     []string
-	srv     *httptest.Server
+	// instances is the instance header of each request, "" for none.
+	instances []string
+	srv       *httptest.Server
 }
 
 type routerAnswer struct {
@@ -47,6 +49,7 @@ func newRouter(t *testing.T, answers ...routerAnswer) *router {
 		r.asked++
 		r.hosts = append(r.hosts, req.Host)
 		r.sni = append(r.sni, req.TLS.ServerName)
+		r.instances = append(r.instances, strings.Join(req.Header.Values(routes.InstanceHeader), ","))
 		r.mu.Unlock()
 		if a.revision != "" {
 			w.Header().Set(routes.RevisionHeader, a.revision)
@@ -81,7 +84,7 @@ func probeOf(t *testing.T, consecutive int, routers ...*router) routes.Prober {
 	}
 	return routes.Prober{
 		Kube: kube, Namespace: "traefik", Selector: "app=traefik", Port: "8443", Consecutive: consecutive,
-		Forward: func(_ context.Context, pod corev1.Pod) (string, func(), error) {
+		Forward: func(_ context.Context, pod corev1.Pod, _ string) (string, func(), error) {
 			to, ok := byPod[pod.Name]
 			if !ok {
 				return "", nil, errors.New("no router pod " + pod.Name)
@@ -200,11 +203,11 @@ func TestAnUnreachableRouterHoldsTheRoute(t *testing.T) {
 func TestARouterThePortForwardCannotReachHoldsTheRoute(t *testing.T) {
 	p := probeOf(t, 1, newRouter(t, served(2)), newRouter(t, served(2)))
 	reach := p.Forward
-	p.Forward = func(ctx context.Context, pod corev1.Pod) (string, func(), error) {
+	p.Forward = func(ctx context.Context, pod corev1.Pod, port string) (string, func(), error) {
 		if pod.Name == "traefik-1" {
 			return "", nil, errors.New("pods/portforward is forbidden")
 		}
-		return reach(ctx, pod)
+		return reach(ctx, pod, port)
 	}
 	notConverged(t, p.Serves(context.Background(), route), "traefik-1 cannot be reached")
 }
@@ -243,7 +246,7 @@ func TestAPortForwardThatDiesIsOpenedAgain(t *testing.T) {
 	r := newRouter(t, served(2))
 	p := probeOf(t, 3, r)
 	opened := 0
-	p.Forward = func(_ context.Context, _ corev1.Pod) (string, func(), error) {
+	p.Forward = func(_ context.Context, _ corev1.Pod, _ string) (string, func(), error) {
 		opened++
 		return dyingForward(t, r.srv.Listener.Addr().String()), func() {}, nil
 	}
@@ -252,5 +255,79 @@ func TestAPortForwardThatDiesIsOpenedAgain(t *testing.T) {
 	}
 	if opened < 2 {
 		t.Fatalf("the forward was opened %d times, want it opened again once it died", opened)
+	}
+}
+
+// portsAsked wraps p's forward to record the port each forward was opened to.
+func portsAsked(p *routes.Prober) *[]string {
+	var mu sync.Mutex
+	ports := &[]string{}
+	forward := p.Forward
+	p.Forward = func(ctx context.Context, pod corev1.Pod, port string) (string, func(), error) {
+		mu.Lock()
+		*ports = append(*ports, port)
+		mu.Unlock()
+		return forward(ctx, pod, port)
+	}
+	return ports
+}
+
+// A candidate's preview route is asked on the port its Served names, and every request carries
+// the candidate's instance in the instance header, which is what its twin matches (#1967).
+func TestACandidateIsAskedOnItsPortWithItsInstanceHeader(t *testing.T) {
+	a, b := newRouter(t, served(2)), newRouter(t, served(2))
+	p := probeOf(t, 2, a, b)
+	ports := portsAsked(&p)
+	candidate := route
+	candidate.Port, candidate.Instance = "9002", "0a1b2c3d"
+	if err := p.Serves(context.Background(), candidate); err != nil {
+		t.Fatalf("a candidate every router serves through its twin: %v, want converged", err)
+	}
+	for _, port := range *ports {
+		if port != "9002" {
+			t.Fatalf("forwards opened to ports %v, want 9002 alone", *ports)
+		}
+	}
+	for _, r := range []*router{a, b} {
+		if len(r.instances) == 0 {
+			t.Fatal("a router was not asked")
+		}
+		for _, got := range r.instances {
+			if got != "0a1b2c3d" {
+				t.Fatalf("requests carried instance headers %q, want 0a1b2c3d on each", r.instances)
+			}
+		}
+	}
+}
+
+// A stable route is asked on the Prober's port with no instance header: it matches the host
+// alone, and a header would name an instance the route does not choose.
+func TestAStableRouteIsAskedWithNoInstanceHeader(t *testing.T) {
+	r := newRouter(t, served(2))
+	p := probeOf(t, 2, r)
+	ports := portsAsked(&p)
+	if err := p.Serves(context.Background(), route); err != nil {
+		t.Fatalf("a stable route the router serves: %v, want converged", err)
+	}
+	if len(*ports) == 0 || (*ports)[0] != "8443" {
+		t.Fatalf("forwards opened to ports %v, want 8443", *ports)
+	}
+	for _, got := range r.instances {
+		if got != "" {
+			t.Fatalf("requests carried instance headers %q, want none", r.instances)
+		}
+	}
+}
+
+// A candidate that a router does not serve fails the probe with the instance it asked for, so
+// the component's message tells a twin not yet loaded from a stable route that lags.
+func TestACandidateNotServedNamesItsInstance(t *testing.T) {
+	p := probeOf(t, 1, newRouter(t, served(1)))
+	candidate := route
+	candidate.Port, candidate.Instance = "9002", "0a1b2c3d"
+	err := p.Serves(context.Background(), candidate)
+	notConverged(t, err, "the router answers from revision 1")
+	if !strings.Contains(err.Error(), "for instance 0a1b2c3d") {
+		t.Fatalf("the probe answered %v, want it to name instance 0a1b2c3d", err)
 	}
 }

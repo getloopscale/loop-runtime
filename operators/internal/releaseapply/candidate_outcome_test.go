@@ -46,11 +46,20 @@ func (f *effectsFixture) settle(t *testing.T) bool {
 }
 
 // applyRead admits the spec's revision and applies it, on fresh reads, as a pass of the
-// reconciler does: the intent is recorded through the barrier first, and the effects start
-// only from a release whose status holds it.
+// reconciler does.
 func (f *effectsFixture) applyRead(t *testing.T) {
 	t.Helper()
-	key := types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
+	r := f.admitted(t, types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name})
+	if _, err := f.applier.Apply(context.Background(), r); err != nil {
+		t.Fatalf("apply revision %d: %v", r.Spec.Revision, err)
+	}
+}
+
+// admitted admits the spec's revision and returns a fresh read of the release, as a pass of
+// the reconciler does before its effects: the intent is recorded through the barrier first,
+// and the effects start only from a release whose status holds it.
+func (f *effectsFixture) admitted(t *testing.T, key types.NamespacedName) *loopruntimev1.EnvironmentRelease {
+	t.Helper()
 	r := read(t, key)
 	if d := releaseapply.Admit(r); d.Persist && !equality.Semantic.DeepEqual(d.Status, r.Status) {
 		if err := f.applier.RecordStatus(context.Background(), r, d.Status); err != nil {
@@ -61,9 +70,7 @@ func (f *effectsFixture) applyRead(t *testing.T) {
 	if d := releaseapply.Admit(r); !d.Effects {
 		t.Fatalf("revision %d is not admitted for its effects: status %+v", r.Spec.Revision, r.Status)
 	}
-	if _, err := f.applier.Apply(context.Background(), r); err != nil {
-		t.Fatalf("apply revision %d: %v", r.Spec.Revision, err)
-	}
+	return r
 }
 
 // A candidate the API activated is confirmed, and the next revision's workload takes the
@@ -118,11 +125,17 @@ func TestAnEndedCandidateIsGivenUpAndItsRevisionStalls(t *testing.T) {
 			if rec := f.record(t); rec.Confirmed != 0 || rec.Candidate != 0 {
 				t.Fatalf("record confirmed %d candidate %d, want nothing confirmed and no candidate", rec.Confirmed, rec.Candidate)
 			}
+			// The passes after the give up retire the roots of a first revision, which nothing
+			// confirmed replaces (#1952); then the revision stalls and nothing is written again.
+			for pass := 0; pass < 4; pass++ {
+				f.applyRead(t)
+			}
+			stalledWith(t, f, releaseapply.ReasonRevisionEnded)
 			before := f.objectWrites()
 			f.applyRead(t)
 			stalledWith(t, f, releaseapply.ReasonRevisionEnded)
 			if got := f.objectWrites(); got != before {
-				t.Fatalf("the pass after the candidate was given up wrote %d objects", got-before)
+				t.Fatalf("a pass after the roots of the given up candidate were retired wrote %d objects", got-before)
 			}
 		})
 	}

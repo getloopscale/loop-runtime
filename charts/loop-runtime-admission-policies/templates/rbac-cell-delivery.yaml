@@ -167,6 +167,12 @@ rules:
   - apiGroups: ["runtime.getloopscale.com"]
     resources: ["ownershiproots/finalizers"]
     verbs: ["update"]
+  # The cell's copies of the snapshots of the confirmed and the candidate revisions, two slots
+  # per environment (releaseapply.keepSnapshot), which a restore reads. Never deleted: a slot
+  # is written again for a later revision.
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["releasesnapshots"]
+    verbs: ["get", "list", "watch", "create", "update"]
   - apiGroups: [""]
     resources: ["services"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

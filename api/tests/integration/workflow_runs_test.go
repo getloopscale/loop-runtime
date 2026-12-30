@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +46,17 @@ type workflowRunFixture struct {
 	cell    *store.PostgresWorkflowRuns // worker role
 	outbox  *store.PostgresDeliveryOutbox
 	admin   *pgxpool.Pool
+	// slotWork is how long the work of each slot takes past its reports, before its probe:
+	// the time a loaded host can take (#1961).
+	slotWork time.Duration
+	clock    *deadlineClock
+}
+
+// deadlineClock is the time the fixture holds the deadline's clock at (public.workflow_clock,
+// 000125), from its first nextSlot to its cleanup; zero until then.
+type deadlineClock struct {
+	at       time.Time
+	original string // pg_get_functiondef of the migration's workflow_clock
 }
 
 func newWorkflowRunFixture(t *testing.T) workflowRunFixture {
@@ -74,6 +86,8 @@ func newWorkflowRunFixture(t *testing.T) workflowRunFixture {
 			`DELETE FROM workflow_stages WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM workflows WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_certification_requests WHERE tenant_id IN ($1, $2)`,
+			`DELETE FROM delivery_deletion_cells WHERE tenant_id IN ($1, $2)`,
+			`DELETE FROM delivery_deletions WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_operations WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_retired_uids WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_cell_states WHERE tenant_id IN ($1, $2)`,
@@ -120,6 +134,7 @@ func newWorkflowRunFixture(t *testing.T) workflowRunFixture {
 		cell:   &store.PostgresWorkflowRuns{DB: &db.PgxAdapter{Pool: worker}},
 		outbox: &store.PostgresDeliveryOutbox{DB: request},
 		admin:  admin,
+		clock:  &deadlineClock{},
 	}
 }
 
@@ -971,15 +986,33 @@ func (f workflowRunFixture) deadlineRun(t *testing.T, name string, pods ...strin
 	return started.RunID
 }
 
-// nextSlot waits for the next one-second slot of the database's clock to begin, and returns it.
+// nextSlot moves the deadline's clock to the next one-second slot, 50 ms into it, and
+// returns it. The clock then stays there until the next call, however long the slot's work
+// takes. The first call holds the clock past the database's time and every probe recorded
+// before, as probes are global, and the test's cleanup gives the clock back.
 func (f workflowRunFixture) nextSlot(t *testing.T) int64 {
 	t.Helper()
-	var ms float64
-	if err := f.admin.QueryRow(context.Background(), `SELECT extract(epoch FROM clock_timestamp()) * 1000`).Scan(&ms); err != nil {
-		t.Fatal(err)
+	ctx := context.Background()
+	if f.clock.at.IsZero() {
+		if err := f.admin.QueryRow(ctx, `SELECT pg_get_functiondef('public.workflow_clock()'::regprocedure)`).Scan(&f.clock.original); err != nil {
+			t.Fatalf("read the deadline's clock: %v", err)
+		}
+		if err := f.admin.QueryRow(ctx, `SELECT GREATEST(clock_timestamp(), (SELECT max(probed_at) FROM workflow_results_probes))`).Scan(&f.clock.at); err != nil {
+			t.Fatalf("read the database's time: %v", err)
+		}
+		t.Cleanup(func() {
+			if _, err := f.admin.Exec(context.Background(), f.clock.original); err != nil {
+				t.Errorf("give the deadline's clock back: %v", err)
+			}
+		})
 	}
-	next := int64(ms)/1000 + 1
-	time.Sleep(time.Duration(next*1000-int64(ms))*time.Millisecond + 50*time.Millisecond)
+	next := f.clock.at.UnixMilli()/1000 + 1
+	f.clock.at = time.UnixMilli(next*1000 + 50).UTC()
+	q := fmt.Sprintf(`CREATE OR REPLACE FUNCTION public.workflow_clock() RETURNS timestamptz LANGUAGE sql VOLATILE
+		SET search_path = pg_catalog, pg_temp AS $$ SELECT '%s'::timestamptz $$`, f.clock.at.Format("2006-01-02 15:04:05.000000Z07:00"))
+	if _, err := f.admin.Exec(ctx, q); err != nil {
+		t.Fatalf("hold the deadline's clock at %s: %v", f.clock.at, err)
+	}
 	return next
 }
 
@@ -1033,6 +1066,7 @@ func (f workflowRunFixture) driveSlotsWith(t *testing.T, runIDs []string, comple
 			f.report(t, *r)
 		}
 	}
+	time.Sleep(f.slotWork)
 	if probeInA {
 		f.probe(t)
 	}
@@ -1042,6 +1076,25 @@ func (f workflowRunFixture) driveSlotsWith(t *testing.T, runIDs []string, comple
 		out[i] = f.tick(t, id)
 	}
 	return out
+}
+
+// The deadline's slots are those of its clock, not of how long the test takes in them: a
+// slot whose work takes longer than the slot still holds its report and its probe, and a
+// fresh report in it expires a deadline of one counted slot.
+func TestOutputDeadlineCountsASlotWhoseWorkIsSlow(t *testing.T) {
+	f := newWorkflowRunFixture(t)
+	f.slotWork = 1100 * time.Millisecond
+	ids := []string{f.deadlineRun(t, "deadline-slow")}
+	runs := f.driveSlots(t, ids,
+		func(i int, s int64) ports.RunCellReport { return completeAt(ids[i], s) },
+		func(i int, a int64, _ ports.RunCellReport) *ports.RunCellReport {
+			r := completeAt(ids[i], a)
+			return &r
+		})
+	if !runs[0].DeadlineExpired || runs[0].State != ports.WorkflowRunFailed {
+		t.Fatalf("a slot whose work took %s left the run %s, expired %v; want Failed, expired",
+			f.slotWork, runs[0].State, runs[0].DeadlineExpired)
+	}
 }
 
 func completeAt(runID string, slot int64, pods ...ports.RunPodReport) ports.RunCellReport {

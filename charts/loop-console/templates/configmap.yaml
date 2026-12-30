@@ -32,6 +32,15 @@ data:
   {{- with .Values.config.stripeMode }}
   STRIPE_MODE: {{ . | quote }}
   {{- end }}
+  {{- with .Values.config.stripePrices.starter }}
+  STRIPE_PRICE_STARTER: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.stripePrices.pro }}
+  STRIPE_PRICE_PRO: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.stripePrices.team }}
+  STRIPE_PRICE_TEAM: {{ . | quote }}
+  {{- end }}
   {{- with .Values.config.billingReturnUrl }}
   BILLING_RETURN_URL: {{ . | quote }}
   {{- end }}

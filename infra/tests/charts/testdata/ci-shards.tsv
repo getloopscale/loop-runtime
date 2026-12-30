@@ -38,6 +38,7 @@
 0	TestEveryLeafReleaseContinuesOnError	0.87
 0	TestEveryPoolerRunsAPinnedPgBouncerOfAtLeast1262	0.74
 0	TestEveryRenderedPortNameIsOneTheAPIServerAccepts	0.50
+0	TestEveryTraefikReleaseServesThePreviewEntryPointOnTheLoopbackAlone	1.80
 0	TestGiteaKeepsTheClassOfTheClaimItHas	0.15
 0	TestLocalRegistryEnvironmentsCloneWithTheLocalRunner	0.10
 0	TestLoopConsoleNodePortIsOptional	0.04
@@ -88,6 +89,7 @@
 0	TestProdCellsRefuseToRenderWithoutTheInternalHTTPSAddress	0.04
 0	TestProdCoreRefusesTheSecretFetchALBWithoutACertificate	0.17
 0	TestProdHostAPIHasNoRouteOrScrapeOfItsOwn	1.00
+0	TestProdHostConsoleSellsEveryPlan	1.00
 0	TestProdHostInstallsNoDeliveryPlane	1.00
 0	TestProdHostKratosRequiresTheSecondFactor	1.00
 0	TestProdHostPinsItsImagesByDigest	1.00
@@ -254,6 +256,7 @@
 1	TestProdHostAuthServersMountTheServerAuthority	1.00
 1	TestProdHostBootstrapCreatesNoDatabase	1.00
 1	TestProdHostDistributesThePostgresServerAuthority	1.00
+1	TestProdHostHasThePreviewTLSOptionBesideItsDefault	0.50
 1	TestProdHostPostgresClientsMountTheServerAuthority	1.00
 1	TestProdHostPostgresDSNsVerifyTheServer	1.00
 1	TestProdHostServesTheOriginCertificateUnderStrictSNI	1.00
@@ -323,6 +326,7 @@
 1	TestTheAPIAndTheConsoleTrustTheProxiesTraefikTrusts	0.78
 1	TestTheAWSEmulatorValuesStartTheAPI	0.04
 1	TestTheCellGatewayPortIsOpenWhereTheAPIIsIsolated	0.08
+1	TestTheCellOperatorAsksThePreviewEntryPointTheRouterServes	0.05
 1	TestTheMCPServerRunsTheAPIImagesMCPBinary	0.03
 1	TestTheMirrorNamesTheSameRepositoriesAsUpstream	0.80
 1	TestThePlatformOperatorMayKeepParameterGrants	0.19

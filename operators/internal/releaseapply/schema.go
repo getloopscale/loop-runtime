@@ -77,6 +77,25 @@ func withContainers(path string) []string {
 	return append(paths, path)
 }
 
+// projectionFields are the status fields that restate the environment's roots record
+// (loopruntimev1.EnvironmentReleaseStatus.ConfirmedRevision): they count toward no status
+// schema version. An operator that does not know them drops them and loses nothing, since
+// the record holds them, so the release that adds them may write them.
+var projectionFields = []string{"confirmedRevision", "candidateRevision"}
+
+// withoutProjections removes the projection fields from status, an unstructured status, and
+// returns them.
+func withoutProjections(status map[string]any) map[string]any {
+	projected := map[string]any{}
+	for _, f := range projectionFields {
+		if v, ok := status[f]; ok {
+			projected[f] = v
+			delete(status, f)
+		}
+	}
+	return projected
+}
+
 // errUnknownStatusField is a status field the schema table does not record: a build that
 // writes it was not given its schema version, and writes nothing.
 var errUnknownStatusField = errors.New("status field is not recorded in status_schema_fields.json")

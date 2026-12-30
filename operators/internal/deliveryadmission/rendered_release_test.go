@@ -30,6 +30,7 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
 	"github.com/getloopscale/loop-runtime/operators/internal/routes"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
 
 // renderedDir holds what the API's renderer emits for each modality, checked
@@ -287,6 +288,7 @@ func refusedVariants(t *testing.T, c *cell, want *unstructured.Unstructured) {
 	case "IngressRoute":
 		routesOf, _, _ := unstructured.NestedSlice(want.Object, "spec", "routes")
 		refusedHostsAndServices(t, c, variant, want)
+		refusedEntryPoints(t, c, variant)
 		refusedReferencesAcrossNamespaces(t, c, variant, want)
 		if _, found, _ := unstructured.NestedString(want.Object, "spec", "tls", "secretName"); found {
 			refusedUnlistedSecrets(t, c, variant, "spec", "tls", "secretName")
@@ -548,6 +550,120 @@ func refusedHostsAndServices(t *testing.T, c *cell, variant func(string, func(*u
 		ts.SetLabels(labels)
 		expectPolicy(t, "operator writes a TraefikService whose "+name+" leads to another environment", c.operator.Create(ctx, ts), writesPolicy, traefikServiceRule)
 	}
+}
+
+// refusedEntryPoints writes copies of an admitted IngressRoute that name no entry point, or one
+// the cell does not serve tenant routes on, and wants each refused by the writes policy:
+// Traefik attaches a route that names none to every entry point it has.
+func refusedEntryPoints(t *testing.T, c *cell, variant func(string, func(*unstructured.Unstructured)) *unstructured.Unstructured) {
+	t.Helper()
+	ctx := context.Background()
+	const entryPointRule = "An IngressRoute names its entry points: preview alone, or each one of web, websecure."
+	for name, eps := range map[string][]any{
+		"no entry point":           nil,
+		"an empty list":            {},
+		"an unknown entry point":   {"traefik"},
+		"a known and an unknown":   {"websecure", "admin"},
+		"preview and a public one": {"preview", "websecure"},
+	} {
+		expectPolicy(t, "operator writes an IngressRoute with "+name,
+			c.operator.Create(ctx, variant("-p", func(o *unstructured.Unstructured) {
+				if eps == nil {
+					unstructured.RemoveNestedField(o.Object, "spec", "entryPoints")
+					return
+				}
+				if err := unstructured.SetNestedSlice(o.Object, eps, "spec", "entryPoints"); err != nil {
+					t.Fatal(err)
+				}
+			})), writesPolicy, entryPointRule)
+	}
+	refusedPreviewTwins(t, c, variant)
+	expectAllowed(t, "operator writes an IngressRoute on websecure alone",
+		c.operator.Create(ctx, variant("-p", func(o *unstructured.Unstructured) {
+			if err := unstructured.SetNestedSlice(o.Object, []any{"websecure"}, "spec", "entryPoints"); err != nil {
+				t.Fatal(err)
+			}
+		}), client.DryRunAll))
+}
+
+// refusedPreviewTwins writes the preview twin of an admitted IngressRoute, as the cell derives
+// it for a candidate instance (#1967): on the preview entry point alone, each route's match its
+// stable match with the instance header, hung from an ownership root. The twin is admitted,
+// and each copy that breaks one of those is refused; so is the twin written by anyone but
+// the cell operator.
+func refusedPreviewTwins(t *testing.T, c *cell, variant func(string, func(*unstructured.Unstructured)) *unstructured.Unstructured) {
+	t.Helper()
+	ctx := context.Background()
+	owner := []any{map[string]any{"apiVersion": "runtime.getloopscale.com/v1", "kind": "OwnershipRoot",
+		"name": "shop-api-workload-r2", "uid": "0c000000-0000-4000-8000-0000000000aa", "controller": true, "blockOwnerDeletion": true}}
+	twin := func(suffix string, edit func(o *unstructured.Unstructured, routes []any)) *unstructured.Unstructured {
+		return variant(suffix, func(o *unstructured.Unstructured) {
+			if err := unstructured.SetNestedSlice(o.Object, []any{cellapi.PreviewEntryPoint}, "spec", "entryPoints"); err != nil {
+				t.Fatal(err)
+			}
+			if err := unstructured.SetNestedSlice(o.Object, owner, "metadata", "ownerReferences"); err != nil {
+				t.Fatal(err)
+			}
+			routes, _, _ := unstructured.NestedSlice(o.Object, "spec", "routes")
+			for i := range routes {
+				r := routes[i].(map[string]any)
+				r["match"] = r["match"].(string) + " && Header(`" + cellapi.InstanceHeader + "`, `0a1b2c3d`)"
+			}
+			if edit != nil {
+				edit(o, routes)
+			}
+			if err := unstructured.SetNestedSlice(o.Object, routes, "spec", "routes"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	expectAllowed(t, "operator writes the preview twin of an IngressRoute", c.operator.Create(ctx, twin("-p", nil), client.DryRunAll))
+
+	const hostRule = "a twin on preview adds && Header(`X-Loopscale-Instance`, `<instance id>`)"
+	for name, match := range map[string]func(string) string{
+		"no instance header":          func(own string) string { return own },
+		"an instance ID of 7 digits":  func(own string) string { return own + " && Header(`X-Loopscale-Instance`, `0a1b2c3`)" },
+		"an instance ID of 10 digits": func(own string) string { return own + " && Header(`X-Loopscale-Instance`, `000a1b2c3d`)" },
+		"a second rule before the ID": func(own string) string {
+			return own + " && Header(`X-Loopscale-Instance`, `0`) || Host(`shop.other-tenant.example.com`) && Header(`X-Loopscale-Instance`, `0a1b2c3d`)"
+		},
+		"an instance ID in upper case": func(own string) string { return own + " && Header(`X-Loopscale-Instance`, `0A1B2C3D`)" },
+		"another header":               func(own string) string { return own + " && Header(`X-LoopScale-Route`, `0a1b2c3d`)" },
+		"the header and a path": func(own string) string {
+			return own + " && Header(`X-Loopscale-Instance`, `0a1b2c3d`) && PathPrefix(`/`)"
+		},
+		"another tenant's host": func(string) string {
+			return "Host(`shop.other-tenant.example.com`) && Header(`X-Loopscale-Instance`, `0a1b2c3d`)"
+		},
+	} {
+		expectPolicy(t, "operator writes a preview twin whose route matches with "+name,
+			c.operator.Create(ctx, twin("-p", func(_ *unstructured.Unstructured, routes []any) {
+				for i := range routes {
+					r := routes[i].(map[string]any)
+					own, _, _ := strings.Cut(r["match"].(string), " && ")
+					r["match"] = match(own)
+				}
+			})), writesPolicy, hostRule)
+	}
+	const ownerRule = "An IngressRoute on preview is a twin the cell derives: its controller is an OwnershipRoot."
+	for name, refs := range map[string][]any{
+		"no owner":                 {},
+		"an owner not controlling": {map[string]any{"apiVersion": "runtime.getloopscale.com/v1", "kind": "OwnershipRoot", "name": "shop-api-workload-r2", "uid": "0c000000-0000-4000-8000-0000000000aa"}},
+		"a Deployment controlling": {map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": "shop-api", "uid": "0c000000-0000-4000-8000-0000000000ab", "controller": true}},
+	} {
+		expectPolicy(t, "operator writes a preview twin with "+name,
+			c.operator.Create(ctx, twin("-p", func(o *unstructured.Unstructured, _ []any) {
+				if len(refs) == 0 {
+					unstructured.RemoveNestedField(o.Object, "metadata", "ownerReferences")
+					return
+				}
+				if err := unstructured.SetNestedSlice(o.Object, refs, "metadata", "ownerReferences"); err != nil {
+					t.Fatal(err)
+				}
+			})), writesPolicy, ownerRule)
+	}
+	expectPolicy(t, "the cluster admin writes a preview twin", c.admin.Create(ctx, twin("-p", nil), client.DryRunAll),
+		previewPolicy, "Only the cell operator routes on the preview entry point.")
 }
 
 // refusedPathsToTheInterceptor writes, in namespace ns and with the labels of a rendered object,

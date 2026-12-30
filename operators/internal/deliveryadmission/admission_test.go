@@ -290,6 +290,7 @@ func (c *cell) awaitRefusal(t *testing.T, state string, probe func() error, poli
 const (
 	releasePolicy    = "loop-runtime-environment-release"
 	writesPolicy     = "loop-runtime-cell-operator-writes"
+	previewPolicy    = "loop-runtime-preview-entry-point"
 	namespacesPolicy = "loop-runtime-cell-operator-namespaces"
 	// The cell operator's CREATE and DELETE of namespaces, and the labels of a namespace
 	// created again for cleanup (#1202).
@@ -637,6 +638,11 @@ func TestDeliveryIdentitiesHoldOnlyTheirAuthority(t *testing.T) {
 	expectPolicy(t, "agent writes another status field with the outcome",
 		c.agent.Status().Patch(ctx, get("r1"), statusPatch(`{"status":{"observedRevision":2,"candidateOutcome":{"epoch":1,"revision":2,"outcome":"Failed"}}}`)),
 		releasePolicy, "changes no status field but")
+	for _, field := range []string{"confirmedRevision", "candidateRevision"} {
+		expectPolicy(t, "agent writes the "+field+" the operator restates from its record",
+			c.agent.Status().Patch(ctx, get("r1"), statusPatch(`{"status":{"`+field+`":2}}`)),
+			releasePolicy, "changes no status field but")
+	}
 	expectPolicy(t, "operator records an outcome",
 		c.operator.Status().Patch(ctx, get("r1"), statusPatch(`{"status":{"candidateOutcome":{"epoch":1,"revision":2,"outcome":"Failed"}}}`)),
 		releasePolicy, "Only the delivery agent")

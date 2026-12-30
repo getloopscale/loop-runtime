@@ -209,9 +209,12 @@ func RouteDigest(routes []*unstructured.Unstructured) (string, error) {
 }
 
 // componentsOf returns the long-running components of the snapshot, one per workload root,
-// with the objects this pass applied and the routes that lead to each one's Service.
+// with the objects this pass applied and the routes that lead to each one's Service: the
+// stable routes, or while the confirmed instance serves them, the preview twins of the
+// candidate's own (celldelivery.PreviewTwins), asked on previewPort.
 func componentsOf(release *loopruntimev1.EnvironmentRelease, snap celldelivery.Snapshot, owners map[string]*loopruntimev1.OwnershipRoot,
-	applied map[string][]*unstructured.Unstructured, objects []celldelivery.SnapshotObject, p celldelivery.Placement, rec roots.Record) ([]Component, error) {
+	applied map[string][]*unstructured.Unstructured, objects []celldelivery.SnapshotObject, p celldelivery.Placement, rec roots.Record,
+	previewPort string) ([]Component, error) {
 	byName := map[string]celldelivery.SnapshotRoot{}
 	for _, r := range snap.Roots {
 		byName[r.Name] = r
@@ -241,12 +244,24 @@ func componentsOf(release *loopruntimev1.EnvironmentRelease, snap celldelivery.S
 		c := Component{Name: componentName(r, byName), Role: RoleOf(r), Release: release, Root: r, Owner: owners[r.Name],
 			Objects: applied[r.Name], Health: rel}
 		if svc := c.Object("Service"); svc != nil {
+			// The routes lead to the Service of the serving instance (celldelivery.Rewrite): the
+			// confirmed one until the promotion, so a candidate's routes, its own or kept from the
+			// revision before, name that instance's Service and not the candidate's (#1964).
+			served := svc.GetName()
+			if base, ok := serviceBase(snap, r.Name); ok {
+				served = celldelivery.InstanceName(base, p.Serving[r.Name])
+			}
 			for _, root := range routesOf[r.Name] {
 				for _, o := range applied[root] {
-					if o.GetKind() == "IngressRoute" && routesTo(o, svc.GetName()) {
+					if o.GetKind() == "IngressRoute" && routesTo(o, served) {
 						c.Routes = append(c.Routes, o)
 					}
 				}
+			}
+			// The candidate's own instance is proven through its twins, and their digest is
+			// the one its proof is bound to.
+			if twins := previewRoutesOf(applied[r.Name], svc.GetName()); p.Serving[r.Name] != p.Roots[r.Name] && len(twins) > 0 {
+				c.Routes = twins
 			}
 		}
 		if len(c.Routes) > 0 {
@@ -256,7 +271,7 @@ func componentsOf(release *loopruntimev1.EnvironmentRelease, snap celldelivery.S
 			}
 			c.RouteDigest = digest
 		}
-		if err := c.serve(release.Namespace, snap, objects, p, rec, routesOf[r.Name]); err != nil {
+		if err := c.serve(release.Namespace, snap, objects, p, rec, routesOf[r.Name], previewPort); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -268,10 +283,14 @@ func componentsOf(release *loopruntimev1.EnvironmentRelease, snap celldelivery.S
 // its workload root and of the routes and domain roots that lead to it, as this pass applies
 // them. Only the instance the routes lead to can be proven through them: while the confirmed
 // instance still serves, an answer through the routes is the confirmed instance's, and says
-// nothing of this one.
+// nothing of this one. The candidate's own instance is then proven through its preview twins,
+// on previewPort, when the pass derived them.
 func (c *Component) serve(namespace string, snap celldelivery.Snapshot, objects []celldelivery.SnapshotObject, p celldelivery.Placement,
-	rec roots.Record, routeRoots []string) error {
-	if p.Serving[c.Root.Name] != p.Roots[c.Root.Name] {
+	rec roots.Record, routeRoots []string, previewPort string) error {
+	candidate := p.Serving[c.Root.Name] != p.Roots[c.Root.Name]
+	if candidate && (previewPort == "" || !slices.ContainsFunc(objects, func(o celldelivery.SnapshotObject) bool {
+		return o.Root == c.Root.Name && o.Manifest["kind"] == "IngressRoute"
+	})) {
 		c.Unserved = "the routes lead to the confirmed instance"
 		return nil
 	}
@@ -285,7 +304,13 @@ func (c *Component) serve(namespace string, snap celldelivery.Snapshot, objects 
 			own = append(own, o)
 		}
 	}
-	served, err := ServedRoutes(namespace, snap, own, p, rec)
+	var served []routes.Served
+	var err error
+	if candidate {
+		served, err = PreviewRoutes(namespace, snap, own, p, rec, previewPort)
+	} else {
+		served, err = ServedRoutes(namespace, snap, own, p, rec)
+	}
 	switch {
 	case errors.Is(err, ErrRouteNotProvable):
 		c.Unserved = err.Error()
@@ -335,6 +360,30 @@ func componentName(r celldelivery.SnapshotRoot, byName map[string]celldelivery.S
 	return r.Name
 }
 
+// serviceBase is the snapshot's name of the Service of workload root, before the cell names
+// it per instance.
+func serviceBase(snap celldelivery.Snapshot, root string) (string, bool) {
+	for _, o := range snap.Objects {
+		if o.Root == root && o.Manifest["kind"] == "Service" && o.Manifest["apiVersion"] == "v1" {
+			name, _, _ := unstructured.NestedString(o.Manifest, "metadata", "name")
+			return name, name != ""
+		}
+	}
+	return "", false
+}
+
+// previewRoutesOf are the preview twins among the objects of a workload root, the only
+// IngressRoutes one holds, that send requests to the Service named.
+func previewRoutesOf(objects []*unstructured.Unstructured, service string) []*unstructured.Unstructured {
+	var out []*unstructured.Unstructured
+	for _, o := range objects {
+		if o.GetKind() == "IngressRoute" && routesTo(o, service) {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
 // routesTo: a route of the IngressRoute sends requests to the Service named.
 func routesTo(ingressRoute *unstructured.Unstructured, service string) bool {
 	routes, _, _ := unstructured.NestedSlice(ingressRoute.Object, "spec", "routes")
@@ -366,7 +415,7 @@ const (
 // long-running component is not certified here: it has states of its own (§6.3).
 func (a *Applier) certify(ctx context.Context, release *loopruntimev1.EnvironmentRelease, components []Component) (reconcile.Result, error) {
 	if len(components) == 0 {
-		return reconcile.Result{}, nil
+		return a.restateAfter(ctx, release)
 	}
 	intent := release.Status.Intent
 	if intent == nil {
@@ -400,11 +449,30 @@ func (a *Applier) certify(ctx context.Context, release *loopruntimev1.Environmen
 		}
 		st.Components = append(st.Components, componentStatus(c, res, *intent))
 	}
-	Certify(release, &st, declared)
+	// The objects the revision defers on a root it shares with the confirmed revision are
+	// checked on every pass: another owner can take one between two certifications of the
+	// same revision. A check that cannot run certifies nothing, and is not returned, for the
+	// same reason as a health that cannot be read.
+	deferred, err := a.DeferredRefusal(ctx, release)
+	if err != nil {
+		log.FromContext(ctx).Error(err, "the deferred objects of the revision cannot be checked",
+			"release", release.Namespace+"/"+release.Name)
+		deferred = fmt.Sprintf("its deferred objects cannot be checked: %v", err)
+	}
+	Certify(release, &st, declared, deferred)
+	// The pass may have prepared a candidate that only the record names yet: the same write
+	// names it, and the next pass starts at once, as after restateAfter.
+	restated, err := a.restate(ctx, release, &st)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
 	if !equality.Semantic.DeepEqual(st, release.Status) {
 		if err := a.RecordStatus(ctx, release, st); err != nil {
 			return reconcile.Result{}, err
 		}
+	}
+	if restated {
+		return reconcile.Result{RequeueAfter: nextStep}, nil
 	}
 	return reconcile.Result{RequeueAfter: a.nextRead(st.Components)}, nil
 }

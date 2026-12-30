@@ -19,6 +19,10 @@ existingSecret: loop-console-secrets
 config:
   loopRuntimeEnv: "prod"
   stripeMode: "test"
+  stripePrices:
+    starter: {{ required "stripePrices.starter is not set" (.Values | get "stripePrices.starter" "") | quote }}
+    pro: {{ required "stripePrices.pro is not set" (.Values | get "stripePrices.pro" "") | quote }}
+    team: {{ required "stripePrices.team is not set" (.Values | get "stripePrices.team" "") | quote }}
   trustedProxyCidrs: {{ .Values.traefik.forwardedHeadersTrustedIPs | join "," | quote }}
   appPublicUrl: {{ .Values.uiBaseUrl | quote }}
   authCookieDomain: {{ .Values.cookieDomain | quote }}

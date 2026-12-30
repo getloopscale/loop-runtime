@@ -46,12 +46,14 @@ var expectedCRDs = []string{
 	"postgresparametergrants.runtime.getloopscale.com",
 }
 
-// deliveryCRDs are the cell delivery contract (#1066), installed on the cells.
+// deliveryCRDs are the cell delivery contract (#1066), installed on the cells, with the
+// ReleaseSnapshot copies the cell operator restores a confirmed revision from.
 var deliveryCRDs = []string{
 	"cellenvironments.runtime.getloopscale.com",
 	"environmentregistrations.runtime.getloopscale.com",
 	"environmentreleases.runtime.getloopscale.com",
 	"ownershiproots.runtime.getloopscale.com",
+	"releasesnapshots.runtime.getloopscale.com",
 }
 
 // orphanCRDs were deleted 2026-05-13 (sponsor-direct-approval).

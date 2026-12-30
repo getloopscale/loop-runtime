@@ -106,6 +106,19 @@ func TestChartRunsTheReleaseOperatorBehindTheBarrier(t *testing.T) {
 	if !ok {
 		t.Fatalf("no release operator Deployment among %v", keys(args))
 	}
+	// The release operator proves a candidate server through its twin on the routers' preview
+	// entry point: with no port, no twin is derived and a second deploy never proves (#1967).
+	if !slices.Contains(op, "--router-preview-port=9002") || !slices.Contains(op, "--router-preview-tls-option=preview") {
+		t.Fatalf("the release operator runs with %q, want the routers' preview port 9002 and TLSOption preview", op)
+	}
+	// The two arguments are the flags the binary reads, loaded on their own over a fixed
+	// release operator, so this holds the preview settings alone and a defect of another
+	// argument (the identity, the controller) fails the assertion that tests it.
+	preview := slices.DeleteFunc(slices.Clone(op), func(a string) bool { return !strings.HasPrefix(a, "--router-preview-") })
+	cfg, err := loadConfig(append(preview, "--controller="+ControllerReleaseOperator, "--operator=system:serviceaccount:loop-runtime-system:"+celltest.OperatorSA))
+	if err != nil || cfg.routerPreviewPort != "9002" || cfg.routerPreviewTLSOption != "preview" {
+		t.Fatalf("the chart's preview arguments %q load as port %q and TLSOption %q (%v), want 9002 and preview", preview, cfg.routerPreviewPort, cfg.routerPreviewTLSOption, err)
+	}
 	if serviceAccount != celltest.OperatorSA || !slices.Contains(op, "--controller="+ControllerReleaseOperator) {
 		t.Fatalf("the release operator runs as %q with %q, want %s and --controller=%s", serviceAccount, op, celltest.OperatorSA, ControllerReleaseOperator)
 	}
@@ -145,6 +158,7 @@ func TestEachLeaderOfTheReleaseOperatorRaisesTheGeneration(t *testing.T) {
 		controller: ControllerReleaseOperator, platformNamespace: celltest.PlatformNamespace, startupNS: []string{"cert-manager"},
 		requestTimeout: 10 * time.Second, healthProbeAddr: "0", metricsAddr: "0",
 		routerNamespace: "traefik", routerSelector: "app.kubernetes.io/name=traefik", routerPort: "8443", routeProbeAnswers: 3,
+		routerPreviewPort: "9002", routerPreviewTLSOption: "preview",
 		operator: "system:serviceaccount:" + celltest.PlatformNamespace + ":" + celltest.OperatorSA,
 	}
 	// lead runs one replica's manager as the binary builds it, as the operator's
@@ -194,6 +208,22 @@ func TestEachLeaderOfTheReleaseOperatorRaisesTheGeneration(t *testing.T) {
 		// A router list that never answers holds the release's worker no longer than a write.
 		if rc, ok := prover.Routers.(routes.Prober).Kube.CoreV1().RESTClient().(*rest.RESTClient); !ok || rc.Client.Timeout != cfg.requestTimeout {
 			t.Fatalf("%s: the route probe's requests are not bounded by --request-timeout %s", what, cfg.requestTimeout)
+		}
+		// The unused roots are retired once the same routers serve the confirmed revision's
+		// routes, and each root's dependents are listed before it is deleted: without either,
+		// the cell never retires a replaced instance.
+		if p, ok := applier.RouteConvergence.(routes.Prober); !ok || p.Namespace != cfg.routerNamespace || p.Selector != cfg.routerSelector ||
+			p.Port != cfg.routerPort || p.Consecutive != cfg.routeProbeAnswers || p.Kube == nil || p.Config == nil {
+			t.Fatalf("%s: the retirement asks %T %+v, want the route probe's routers", what, applier.RouteConvergence, applier.RouteConvergence)
+		}
+		if v, ok := applier.Dependents.(*barrier.Verifier); !ok || v.Client == nil || v.Discovery == nil || v.Dynamic == nil {
+			t.Fatalf("%s: the retirement lists the dependents of a root with %T %+v, want a barrier.Verifier", what, applier.Dependents, applier.Dependents)
+		}
+		// A candidate server is proven through its twin on the routers' preview entry point,
+		// whose TLS names the flags' TLSOption in the routers' namespace (#1967).
+		if applier.PreviewPort != cfg.routerPreviewPort || applier.PreviewTLSOption != cfg.routerPreviewTLSOption || applier.RouterNamespace != cfg.routerNamespace {
+			t.Fatalf("%s: the applier derives twins on port %q with TLSOption %s/%s, want the flags' %q and %s/%s", what,
+				applier.PreviewPort, applier.RouterNamespace, applier.PreviewTLSOption, cfg.routerPreviewPort, cfg.routerNamespace, cfg.routerPreviewTLSOption)
 		}
 		// The holds bind the identity the operator runs as.
 		if want := (rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: celltest.PlatformNamespace, Name: celltest.OperatorSA}); applier.Operator != want {

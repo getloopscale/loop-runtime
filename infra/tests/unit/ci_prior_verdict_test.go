@@ -228,19 +228,19 @@ func TestPriorVerdictReusesWhatAGreenFullTierRunAtTheSameInputsVerified(t *testi
 			event: "merge_group", gate: "success", tree: "run", formal: "run"},
 		{name: "a merge group that changes another job of ci.yml",
 			change: map[string]string{".github/workflows/ci.yml": strings.Replace(priorVerdictCI, "operator-apply-kind.yml", "operator-apply-kind.yml\n    secrets: inherit", 1)},
-			event: "merge_group", gate: "success", tree: "run", formal: "reused"},
+			event:  "merge_group", gate: "success", tree: "run", formal: "reused"},
 		{name: "a merge group that changes only comments of ci.yml",
 			change: map[string]string{".github/workflows/ci.yml": strings.Replace(priorVerdictCI, "# TLA+ models.", "# TLA+ models, checked by TLC.", 1)},
-			event: "merge_group", gate: "success", tree: "run", formal: "reused"},
+			event:  "merge_group", gate: "success", tree: "run", formal: "reused"},
 		{name: "a merge group that changes the formal-models job",
 			change: map[string]string{".github/workflows/ci.yml": strings.Replace(priorVerdictCI, "uses: ./.github/workflows/formal.yml", "uses: ./.github/workflows/formal.yml\n    with: {profile: deep}", 1)},
-			event: "merge_group", gate: "success", tree: "run", formal: "run"},
+			event:  "merge_group", gate: "success", tree: "run", formal: "run"},
 		{name: "a merge group that changes what every job of ci.yml inherits",
 			change: map[string]string{".github/workflows/ci.yml": strings.Replace(priorVerdictCI, "on:\n", "permissions: {contents: read}\non:\n", 1)},
-			event: "merge_group", gate: "success", tree: "run", formal: "run"},
+			event:  "merge_group", gate: "success", tree: "run", formal: "run"},
 		{name: "a merge group that removes the formal-models job",
 			change: map[string]string{".github/workflows/ci.yml": strings.Replace(priorVerdictCI, "  formal-models:\n    uses: ./.github/workflows/formal.yml\n", "", 1)},
-			event: "merge_group", gate: "success", tree: "run", formal: "run"},
+			event:  "merge_group", gate: "success", tree: "run", formal: "run"},
 		{name: "a merge group that changes ci.yml whole", change: map[string]string{".github/workflows/ci.yml": "ci v2"},
 			event: "merge_group", gate: "success", tree: "run", formal: "run"},
 		{name: "a merge group that changes formal.yml", change: map[string]string{".github/workflows/formal.yml": "formal v2"},
@@ -387,9 +387,11 @@ func TestCIGateAcceptsASkipOnlyForAResultPriorVerdictReused(t *testing.T) {
 		"SOURCE_IMAGES": "skipped", "FORMAL": "skipped", "OPERATOR_KIND": "skipped", "MATRIX_ISSUES": "skipped"}
 	for _, name := range []string{"OPERATOR_ADMISSION_ADMISSION", "OPERATOR_ADMISSION_BARRIER_0", "OPERATOR_ADMISSION_BARRIER_1",
 		"OPERATOR_ADMISSION_BARRIER_2", "OPERATOR_ADMISSION_BARRIER_3", "OPERATOR_ADMISSION_WORKLOADS",
-		"OPERATOR_ADMISSION_WORKLOADS_APPLY", "OPERATOR_ADMISSION_RELEASEAPPLY_0", "OPERATOR_ADMISSION_RELEASEAPPLY_1",
-		"OPERATOR_ADMISSION_RELEASEAPPLY_2", "OPERATOR_ADMISSION_RELEASEAPPLY_3", "OPERATOR_ADMISSION_CONTROLLERS_UNITS",
+		"OPERATOR_ADMISSION_WORKLOADS_APPLY", "OPERATOR_ADMISSION_CONTROLLERS_UNITS",
 		"OPERATOR_ADMISSION_CONTROLLERS_TENANT", "OPERATOR_ADMISSION_CONTROLLERS_ROUTES"} {
+		reusedTree[name] = ""
+	}
+	for _, name := range releaseapplyShardOutputs() {
 		reusedTree[name] = ""
 	}
 	pr := map[string]string{"PINS_CHANGED": "false", "PREPROD_PINS": "skipped"}

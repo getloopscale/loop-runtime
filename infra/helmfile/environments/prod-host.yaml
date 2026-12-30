@@ -55,6 +55,15 @@ platformImages:
     # develop fff0776 of loop-trace: the decisions API and the per-workspace judge keys.
     looptrace: "develop-fff0776@sha256:a84e2f28fc1afa513e29f4a688ef1c49a8834c98fb33bf649d86983587dc8af8"
 
+# The Stripe price of each plan the console sells (#1972). Price ids are not secret: Checkout
+# hands them to the browser. Until launch they are the test mode prices of the Stripe sandbox
+# staging sells from too (stripeMode "test" in the loop-console overlay); the live prices
+# replace them at launch.
+stripePrices:
+  starter: price_1UenT2K9GUjQ2LhFyroyBjGD
+  pro: price_1UiQ1FK9GUjQ2LhF0NKbbnb2
+  team: price_1UenT5K9GUjQ2LhFcC6uU5aA
+
 # The control plane's database and the data-plane services' share one CloudNativePG cluster
 # of one instance: the machine is one node. Its volumes are k3s's local-path, under
 # /var/lib/loopscale-prod/storage.
