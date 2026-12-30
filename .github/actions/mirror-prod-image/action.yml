@@ -1,0 +1,81 @@
+# mirror-prod-image: copies a service's published image by digest into the ECR the single host
+# production pulls from (getloopscale/loop-runtime#1910), with no build. A data-plane service's
+# publish calls it after its image is on GHCR, from a job that declares
+#
+#   environment: prod-registry       # admits develop and v* tags, as loop-console's
+#   permissions: { contents: read, packages: read, id-token: write }
+#
+# The role it assumes, loop-runtime-prod-host-<image>-image-pusher, trusts only that environment
+# of the calling repository and pushes only into loop-runtime-prod-host/<image>
+# (infra-live prod/us-east-1/prod-host/service-images.hcl). The image is copied from GHCR under
+# the run's channel tag, develop-<sha7> or X.Y.Z (mirror_image.py tag), the tag build-publish.yml
+# gave it, to the same tag in ECR. Call it after the job that publishes the image.
+name: mirror-prod-image
+description: Copy a published image by digest into the single host production's ECR.
+inputs:
+  image:
+    description: The image name, the same on GHCR and in ECR, such as loopprompt.
+    required: true
+  registry-token:
+    description: A token that may read the source on GHCR, the job's GITHUB_TOKEN.
+    required: true
+outputs:
+  digest:
+    description: The digest ECR holds, the source's.
+    value: ${{ steps.copy.outputs.digest }}
+runs:
+  using: composite
+  steps:
+    - name: check the image name
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: |
+        set -euo pipefail
+        [[ $IMAGE =~ ^[a-z][a-z0-9-]{1,40}$ ]] || { echo "::error::image name '$IMAGE' is not a repository name"; exit 1; }
+        echo "MIRROR_ROLE=arn:aws:iam::303316376572:role/loopscale/loop-runtime-prod-host/loop-runtime-prod-host-${IMAGE}-image-pusher" >> "$GITHUB_ENV"
+    - name: install crane (checksum-verified)
+      shell: bash
+      env:
+        CRANE_VERSION: v0.22.1
+        CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+      run: |
+        set -euo pipefail
+        archive="$RUNNER_TEMP/crane.tar.gz"
+        curl -fsSL -o "$archive" "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
+        echo "${CRANE_SHA256}  $archive" | sha256sum -c -
+        mkdir -p "$RUNNER_TEMP/bin"
+        tar -xzf "$archive" -C "$RUNNER_TEMP/bin" crane
+        echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+    - name: assume the pusher role
+      uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+      with:
+        role-to-assume: ${{ env.MIRROR_ROLE }}
+        aws-region: us-east-1
+    - name: log in to GHCR and ECR
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.registry-token }}
+        ACTOR: ${{ github.actor }}
+        ECR_REGISTRY: 303316376572.dkr.ecr.us-east-1.amazonaws.com
+      run: |
+        set -euo pipefail
+        printf '%s' "$GH_TOKEN" | crane auth login ghcr.io -u "$ACTOR" --password-stdin
+        aws ecr get-login-password --region us-east-1 | crane auth login "$ECR_REGISTRY" -u AWS --password-stdin
+    - name: copy by digest
+      id: copy
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        OWNER: ${{ github.repository_owner }}
+        ECR_REGISTRY: 303316376572.dkr.ecr.us-east-1.amazonaws.com
+      run: |
+        set -euo pipefail
+        tag=$(python3 "$GITHUB_ACTION_PATH/mirror_image.py" tag)
+        python3 "$GITHUB_ACTION_PATH/mirror_image.py" copy "ghcr.io/$OWNER/$IMAGE:$tag" "$ECR_REGISTRY/loop-runtime-prod-host/$IMAGE:$tag"
+    - name: summary
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        DIGEST: ${{ steps.copy.outputs.digest }}
+      run: echo "ECR \`loop-runtime-prod-host/$IMAGE\`@\`$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"

@@ -187,6 +187,12 @@ func Resolve(chart string) (string, error) {
 	if err := buildDependencies(filepath.Join(staging, filepath.Base(chart))); err != nil {
 		return "", err
 	}
+	// An entry without the chart's Chart.yaml is a partial one (a cleanup of the temporary
+	// directory removes files and keeps directories): the lock keeps every reader out of it,
+	// so it goes before the rename, which fails onto a directory that is not empty (#1975).
+	if err := os.RemoveAll(entry); err != nil { //nolint:gosec // G703: an entry of the chart cache, named by a content key
+		return "", fmt.Errorf("remove the partial chart cache entry %s: %w", entry, err)
+	}
 	if err := os.Rename(staging, entry); err != nil {
 		return "", err
 	}

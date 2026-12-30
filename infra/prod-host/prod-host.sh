@@ -46,6 +46,13 @@
 #       generates there once (generated.json). Refuses a directory that is not mode 700 or a
 #       file that is not mode 600, owned by root, and lists the files missing, by name. No
 #       value is printed, and nothing in the directory is replaced or removed.
+#   prod-host.sh data-plane-keys
+#       Runs the seed Job of data-plane-keys.yaml afresh, after a sync that installs or
+#       changes a data-plane service: loop-console gets each service's address and a
+#       platform-admin key the service minted. It removes the Job of the last run, applies the
+#       file, waits for the Job to complete or fail (its activeDeadlineSeconds bounds the
+#       wait), and prints the seed's log, which names services and never a key. A failed
+#       seed fails here, with that log.
 #   prod-host.sh uninstall
 #       Stops the unit, ends the processes in its cgroup, and removes only what install
 #       wrote: the binary, the units, /etc/rancher/{k3s,node}, /run/k3s, the disks and their
@@ -400,6 +407,25 @@ apply_secrets() {
     sed 's/^/prod-host.sh: /'
 }
 
+SEED_NAMESPACE=loop-runtime-system
+SEED_JOB=loop-runtime-data-plane-keys
+
+data_plane_keys() {
+  local conditions
+  k3s kubectl -n "$SEED_NAMESPACE" delete job "$SEED_JOB" --ignore-not-found --wait=true >/dev/null
+  k3s kubectl apply -f - <"$HERE/data-plane-keys.yaml" | sed 's/^/prod-host.sh: /'
+  while :; do
+    conditions=$(k3s kubectl -n "$SEED_NAMESPACE" get job "$SEED_JOB" \
+      -o jsonpath='{.status.conditions[?(@.status=="True")].type}') ||
+      fail "job/$SEED_JOB could not be read"
+    [[ " $conditions " == *" Complete "* || " $conditions " == *" Failed "* ]] && break
+    sleep 2
+  done
+  k3s kubectl -n "$SEED_NAMESPACE" logs "job/$SEED_JOB" | sed 's/^/prod-host.sh: seed: /'
+  [[ " $conditions " == *" Complete "* ]] ||
+    fail "the data-plane admin keys seed did not complete (job/$SEED_JOB in $SEED_NAMESPACE)"
+}
+
 # remove_rules [comment]: deletes every ufw rule whose comment starts with the comment
 # (RULE_COMMENT by default), from the last number down so the numbers ahead stay valid.
 remove_rules() {
@@ -443,6 +469,7 @@ case "${1:-}" in
   install) install_host ;;
   firewall) firewall ;;
   secrets) apply_secrets ;;
+  data-plane-keys) data_plane_keys ;;
   uninstall) uninstall ;;
-  *) fail "usage: prod-host.sh check-cidrs|disks|stop|drop-pre-disks|install|firewall|secrets|uninstall" ;;
+  *) fail "usage: prod-host.sh check-cidrs|disks|stop|drop-pre-disks|install|firewall|secrets|data-plane-keys|uninstall" ;;
 esac

@@ -1,0 +1,1 @@
+The loop-console chart probes readiness on `/ready`, which answers 503 while the console's database does not answer, instead of `/health`, which never asks it. A console whose first database connections were refused (a new pod on prod-host's k3s, admitted a moment late by the platform-postgres network policy) was Ready without its database (#1991)

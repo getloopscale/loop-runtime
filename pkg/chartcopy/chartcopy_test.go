@@ -170,3 +170,29 @@ func TestRepositoryLinksTheBuiltCharts(t *testing.T) {
 		t.Error("Repository built the dependencies in the repository's chart")
 	}
 }
+
+// An entry whose chart lost its Chart.yaml (a cleanup of the temporary directory that removed
+// files and kept directories) is built again in place; it used to make every later Resolve
+// fail on the rename, since the entry was not empty (#1975).
+func TestResolveRebuildsAnEntryWithoutItsChartYAML(t *testing.T) {
+	t.Setenv(CacheEnv, t.TempDir())
+	chart := filepath.Join(t.TempDir(), "charts", "app")
+	writeChart(t, chart, "apiVersion: v2\nname: app\nversion: 0.1.0\n")
+	built, err := Resolve(chart)
+	if err != nil {
+		t.Fatalf("first Resolve: %v", err)
+	}
+	if err := os.Remove(filepath.Join(built, "Chart.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Resolve(chart)
+	if err != nil {
+		t.Fatalf("Resolve over an entry without Chart.yaml: %v", err)
+	}
+	if again != built {
+		t.Errorf("Resolve gave %s, want the entry %s", again, built)
+	}
+	if _, err := os.Stat(filepath.Join(again, "Chart.yaml")); err != nil {
+		t.Errorf("the rebuilt entry has no Chart.yaml: %v", err)
+	}
+}

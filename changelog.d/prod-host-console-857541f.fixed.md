@@ -1,0 +1,1 @@
+prod-host: the console runs loop-console develop 857541f, which waits for its database and checks its role at start, and gives the Lens the scope of the method of each call, so a key that may only delete can delete. The two fixes are getloopscale/loop-console#972 and getloopscale/loop-console#976. (#1994)

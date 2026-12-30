@@ -1,0 +1,1 @@
+LoopTrace's OpenAPI document and its index are reachable through the console at `GET /v1/lens/openapi.json` and `GET /v1/lens/`, with the same API key and scope as the other lens routes. Both used to answer 404, because the lens route rewrote every path under `/v1/lens/` to `/v1/`, where LoopTrace does not serve them (#1993)
