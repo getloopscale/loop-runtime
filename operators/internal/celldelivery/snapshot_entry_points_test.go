@@ -27,6 +27,8 @@ func TestSnapshotWithAnIngressRouteOffTheCellsEntryPointsIsRefused(t *testing.T)
 		"an unknown entry point":            func(spec map[string]any) { spec["entryPoints"] = []any{"traefik"} },
 		"a known and an unknown":            func(spec map[string]any) { spec["entryPoints"] = []any{"websecure", "admin"} },
 		"an entry point that is not a name": func(spec map[string]any) { spec["entryPoints"] = []any{"web", int64(443)} },
+		// Only the cell derives a route on the private preview entry point (#1967).
+		"the preview entry point": func(spec map[string]any) { spec["entryPoints"] = []any{cellapi.PreviewEntryPoint} },
 	}
 	checked := 0
 	for file, raw := range fixtures(t) {
@@ -76,6 +78,8 @@ func TestTheAdmissionChartNamesTheCellsEntryPoints(t *testing.T) {
 	var values struct {
 		CellDelivery struct {
 			IngressEntryPoints []string `json:"ingressEntryPoints"`
+			PreviewEntryPoint  string   `json:"previewEntryPoint"`
+			InstanceHeader     string   `json:"instanceHeader"`
 		} `json:"cellDelivery"`
 	}
 	if err := yaml.Unmarshal(raw, &values); err != nil {
@@ -83,5 +87,11 @@ func TestTheAdmissionChartNamesTheCellsEntryPoints(t *testing.T) {
 	}
 	if got, want := values.CellDelivery.IngressEntryPoints, cellapi.IngressEntryPoints(); !slices.Equal(got, want) {
 		t.Errorf("cellDelivery.ingressEntryPoints = %q, want cellapi.IngressEntryPoints() = %q", got, want)
+	}
+	if got := values.CellDelivery.PreviewEntryPoint; got != cellapi.PreviewEntryPoint {
+		t.Errorf("cellDelivery.previewEntryPoint = %q, want cellapi.PreviewEntryPoint = %q", got, cellapi.PreviewEntryPoint)
+	}
+	if got := values.CellDelivery.InstanceHeader; got != cellapi.InstanceHeader {
+		t.Errorf("cellDelivery.instanceHeader = %q, want cellapi.InstanceHeader = %q", got, cellapi.InstanceHeader)
 	}
 }

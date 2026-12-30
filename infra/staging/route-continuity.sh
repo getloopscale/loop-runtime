@@ -104,7 +104,7 @@ routers() {
       return 1
     fi
     if ! curl -sf --max-time 20 "http://127.0.0.1:$port/api/http/routers?per_page=100000" |
-      jq -r --arg pod "$pod" '.[] | select(.status == "enabled") | select(.name | startswith("loop-runtime-tn-")) | "\($pod) \(.name)"'; then
+      jq -r --arg pod "$pod" '.[] | select(.status == "enabled") | select(.name | startswith("loop-runtime-tn-")) | select(.entryPoints != ["preview"]) | "\($pod) \(.name)"'; then
       kill "$pf" 2>/dev/null || true
       rm -f "$out"
       log "cannot read the routers of $cell/$pod"
@@ -125,6 +125,9 @@ judged() {
   echo "$n"
 }
 
+# A preview twin, a route on the router's private preview entry point alone, lives only while
+# the cell checks a candidate instance and is gone once the stable route switches (#1967):
+# neither its router nor its host is judged, in record or in check.
 cmd=${1:-}
 state=${2:-}
 case "$cmd" in
@@ -135,7 +138,7 @@ case "$cmd" in
     printf '%s\n' "$@" >"$state/cells"
     for cell in "$@"; do
       kubectl --context "$cell" get ingressroutes.traefik.io -A -o json |
-        jq -r '.items[] | select(.metadata.namespace | startswith("loop-runtime-tn-")) | .spec.routes[]?.match // empty' |
+        jq -r '.items[] | select(.metadata.namespace | startswith("loop-runtime-tn-")) | select(.spec.entryPoints != ["preview"]) | .spec.routes[]?.match // empty' |
         { grep -oE 'Host\(`[^`]+`\)' || true; } | sed -E 's/^Host\(`(.*)`\)$/\1/'
     done | sort -u | probe_all "${ROUTE_CONTINUITY_BASELINE_TIMEOUT:-130}" | sort >"$state/hosts"
     for cell in "$@"; do
