@@ -766,6 +766,12 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "\t\tcase apierrors.IsInvalid(err):\n", To: "\t\tcase apierrors.IsInvalid(err) && false:\n"}},
 		CaughtBy: []string{"TestAnObjectTheAPIServerRefusesStallsTheRevision"},
 		Cause:    "PodDisruptionBudget.policy \"web-config\" is invalid"},
+	{Name: "the cell refuses a snapshot of exactly MaxSnapshotBytes", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tif len(snapshot) > cellapi.MaxSnapshotBytes {\n", To: "\tif len(snapshot) >= cellapi.MaxSnapshotBytes {\n"}},
+		CaughtBy: []string{"TestTheCellKeepsASnapshotOfAtMostMaxSnapshotBytes"}, Cause: "at the limit: keep a snapshot of 524288 bytes"},
+	{Name: "the cell keeps a snapshot one byte over MaxSnapshotBytes", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tif len(snapshot) > cellapi.MaxSnapshotBytes {\n", To: "\tif len(snapshot) > cellapi.MaxSnapshotBytes+1 {\n"}},
+		CaughtBy: []string{"TestTheCellKeepsASnapshotOfAtMostMaxSnapshotBytes"}, Cause: "one byte over the limit: keep a snapshot of 524289 bytes"},
 	{Name: "a restore reads its copy as canonical JSON", Edits: []mutationtest.Edit{
 		{File: "restore.go", From: "\tcanonical, err := cellapi.DecodeStoredSnapshot(raw)\n", To: "\tcanonical, err := raw, error(nil)\n"}},
 		// The pass of revision 2 reads the confirmed copy for the roots it shares, before the

@@ -601,6 +601,46 @@ func TestASnapshotSlotHoldsAtMostTheLargestSnapshot(t *testing.T) {
 	// server does not install: deliveryadmission's TestOnlyTheCellOperatorWritesAReleaseSnapshot.
 }
 
+// The slot's maxLength lets base64 of a snapshot one byte over MaxSnapshotBytes through, so
+// the cell operator's own bound is what keeps it out of a slot: a snapshot of exactly
+// MaxSnapshotBytes is kept, one byte more is refused before any slot is written.
+func TestTheCellKeepsASnapshotOfAtMostMaxSnapshotBytes(t *testing.T) {
+	f := sharedFixture(t, 2, faults{})
+	ctx, env := context.Background(), releaseapply.Environment(f.release)
+	f.pass(t, "the pass of revision 1")
+	w := &barrier.Writer{Client: f.applier.Client, Dynamic: f.applier.Dynamic, Record: f.writes, Environment: env, Generation: f.applier.Generation}
+	for _, c := range []struct {
+		name     string
+		revision int64
+		size     int
+		kept     bool
+	}{
+		{"one byte over the limit", 2, cellapi.MaxSnapshotBytes + 1, false},
+		{"at the limit", 3, cellapi.MaxSnapshotBytes, true},
+	} {
+		release := read(t, f.key()).DeepCopy()
+		release.Spec.Revision, release.Spec.Snapshot = c.revision, []byte(strings.Repeat("x", c.size))
+		err := f.applier.KeepSnapshot(ctx, w, release, f.record(t))
+		if c.kept && err != nil {
+			t.Fatalf("%s: keep a snapshot of %d bytes: %v", c.name, c.size, err)
+		}
+		if !c.kept && !errors.Is(err, celldelivery.ErrSnapshotInvalid) {
+			t.Fatalf("%s: keep a snapshot of %d bytes = %v, want ErrSnapshotInvalid", c.name, c.size, err)
+		}
+		var slots loopruntimev1.ReleaseSnapshotList
+		if err := admin.List(ctx, &slots, client.InNamespace(f.release.Namespace)); err != nil {
+			t.Fatal(err)
+		}
+		held := false
+		for _, s := range slots.Items {
+			held = held || (s.Spec.Revision == c.revision && len(s.Spec.Snapshot) == c.size)
+		}
+		if held != c.kept {
+			t.Fatalf("%s: a slot holds the %d bytes of revision %d = %v, want %v", c.name, c.size, c.revision, held, c.kept)
+		}
+	}
+}
+
 func keys(m map[int64][]byte) []int64 {
 	var out []int64
 	for k := range m {

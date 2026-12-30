@@ -4,6 +4,10 @@
 package releaseapply
 
 import (
+	"context"
+
+	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
 	"github.com/getloopscale/loop-runtime/operators/internal/health"
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
@@ -44,4 +48,9 @@ const (
 func (c *Component) Serve(namespace string, snap celldelivery.Snapshot, objects []celldelivery.SnapshotObject, p celldelivery.Placement,
 	rec roots.Record, routeRoots []string) error {
 	return c.serve(namespace, snap, objects, p, rec, routeRoots)
+}
+
+// KeepSnapshot writes the release's snapshot to a slot as the effects of a candidate do.
+func (a *Applier) KeepSnapshot(ctx context.Context, w *barrier.Writer, release *loopruntimev1.EnvironmentRelease, rec roots.Record) error {
+	return a.keepSnapshot(ctx, w, release, rec)
 }
