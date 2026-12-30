@@ -16,9 +16,11 @@ import (
 
 // The files the owner writes in /etc/loopscale-prod/secrets, with values a leak would show.
 var prodHostOwnerFiles = map[string]string{
-	"origin-tls.crt":   "-----BEGIN CERTIFICATE-----\nowner-certificate-value\n-----END CERTIFICATE-----\n",
-	"origin-tls.key":   "-----BEGIN PRIVATE KEY-----\nowner-key-value\n-----END PRIVATE KEY-----\n",
-	"openai-judge-key": "sk-owner-judge-value",
+	"origin-tls.crt":        "-----BEGIN CERTIFICATE-----\nowner-certificate-value\n-----END CERTIFICATE-----\n",
+	"origin-tls.key":        "-----BEGIN PRIVATE KEY-----\nowner-key-value\n-----END PRIVATE KEY-----\n",
+	"openai-judge-key":      "sk-owner-judge-value",
+	"stripe-api-key":        "rk_test_owner-stripe-value",
+	"stripe-webhook-secret": "whsec_owner-webhook-value",
 }
 
 type appliedList struct {
@@ -103,6 +105,15 @@ func TestProdHostSecretsWritesEverySecretTheReleasesReadAndPrintsNoValue(t *test
 	}
 	if got := list.secret(t, "loop-runtime-data-plane", "looptrace")["openai-api-key"]; got != prodHostOwnerFiles["openai-judge-key"] {
 		t.Error("looptrace's openai-api-key is not the owner's judge key")
+	}
+
+	// loop-console refuses to start in production without a Stripe key and the webhook's
+	// signing secret, both the owner's.
+	if got := list.secret(t, "loop-runtime-system", "loop-runtime-stripe-api-keys")["STRIPE_API_KEY"]; got != prodHostOwnerFiles["stripe-api-key"] {
+		t.Error("loop-runtime-stripe-api-keys does not hold the owner's Stripe key")
+	}
+	if got := list.secret(t, "loop-runtime-system", "loop-runtime-stripe-webhook")["STRIPE_WEBHOOK_SECRET"]; got != prodHostOwnerFiles["stripe-webhook-secret"] {
+		t.Error("loop-runtime-stripe-webhook does not hold the owner's webhook signing secret")
 	}
 
 	// One password per role, the same wherever it is read: the role's Secret, which the
