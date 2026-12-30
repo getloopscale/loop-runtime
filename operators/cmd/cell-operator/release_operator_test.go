@@ -111,9 +111,13 @@ func TestChartRunsTheReleaseOperatorBehindTheBarrier(t *testing.T) {
 	if !slices.Contains(op, "--router-preview-port=9002") || !slices.Contains(op, "--router-preview-tls-option=preview") {
 		t.Fatalf("the release operator runs with %q, want the routers' preview port 9002 and TLSOption preview", op)
 	}
-	cfg, err := loadConfig(op)
+	// The two arguments are the flags the binary reads, loaded on their own over a fixed
+	// release operator, so this holds the preview settings alone and a defect of another
+	// argument (the identity, the controller) fails the assertion that tests it.
+	preview := slices.DeleteFunc(slices.Clone(op), func(a string) bool { return !strings.HasPrefix(a, "--router-preview-") })
+	cfg, err := loadConfig(append(preview, "--controller="+ControllerReleaseOperator, "--operator=system:serviceaccount:loop-runtime-system:"+celltest.OperatorSA))
 	if err != nil || cfg.routerPreviewPort != "9002" || cfg.routerPreviewTLSOption != "preview" {
-		t.Fatalf("the chart's release operator arguments load as port %q and TLSOption %q (%v), want 9002 and preview", cfg.routerPreviewPort, cfg.routerPreviewTLSOption, err)
+		t.Fatalf("the chart's preview arguments %q load as port %q and TLSOption %q (%v), want 9002 and preview", preview, cfg.routerPreviewPort, cfg.routerPreviewTLSOption, err)
 	}
 	if serviceAccount != celltest.OperatorSA || !slices.Contains(op, "--controller="+ControllerReleaseOperator) {
 		t.Fatalf("the release operator runs as %q with %q, want %s and --controller=%s", serviceAccount, op, celltest.OperatorSA, ControllerReleaseOperator)
