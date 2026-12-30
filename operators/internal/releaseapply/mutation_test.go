@@ -24,7 +24,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestAnUnansweredRootCreateIsNotSentAgain"},
 		Cause:    "reported nothing on the release"},
 	{Name: "a candidate is proven through the routes of the confirmed instance", Edits: []mutationtest.Edit{
-		{File: "componenthealth.go", From: "\tif p.Serving[c.Root.Name] != p.Roots[c.Root.Name] {\n", To: "\tif false {\n"}},
+		{File: "componenthealth.go", From: "\tcandidate := p.Serving[c.Root.Name] != p.Roots[c.Root.Name]\n", To: "\tcandidate := false\n"}},
 		CaughtBy: []string{"TestARouteThatLeadsToTheConfirmedInstanceProvesNothingOfTheCandidate"},
 		Cause:    "want none, the confirmed instance serving"},
 	{Name: "a route the routers do not serve from the instance yet fails the read", Edits: []mutationtest.Edit{
@@ -130,7 +130,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestServedRoutesNeedTheServingRevisionOnRecord"},
 		Cause:    "want the serving root's revision missing from the record"},
 	{Name: "a domain's routes are left out", Edits: []mutationtest.Edit{
-		{File: "served_routes.go", From: "if u.GetKind() != \"IngressRoute\" || (units[o.Root] != loopruntimev1.OwnershipUnitRoutes && units[o.Root] != loopruntimev1.OwnershipUnitDomain) {", To: "if u.GetKind() != \"IngressRoute\" || units[o.Root] != loopruntimev1.OwnershipUnitRoutes {"}},
+		{File: "served_routes.go", From: "!preview && units[o.Root] != loopruntimev1.OwnershipUnitRoutes && units[o.Root] != loopruntimev1.OwnershipUnitDomain {", To: "!preview && units[o.Root] != loopruntimev1.OwnershipUnitRoutes {"}},
 		CaughtBy: []string{"TestServedRoutesAreTheStableRoutesWithTheServingRevision"},
 		Cause:    "want [{Namespace:app"},
 	{Name: "the routes are written before the revision Middleware they name", Edits: []mutationtest.Edit{
@@ -823,7 +823,7 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "\tfor _, o := range running {\n", To: "\tfor _, o := range running[:0] {\n"}},
 		CaughtBy: []string{"TestACandidateWithADeferredRootIsReadFromTheObjectsThatRun"}, Cause: "want it read from the confirmed revision's Deployment"},
 	{Name: "a candidate's objects keep their base names", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\t\treturn a.stall(ctx, release, ReasonSnapshotInvalid, err)\n\t}\n\tobjects, running, err := a.deferredOnSharedRoots(", To: "\t\treturn a.stall(ctx, release, ReasonSnapshotInvalid, err)\n\t}\n\tobjects = snap.Objects\n\tobjects, running, err := a.deferredOnSharedRoots("}},
+		{File: "effects.go", From: "\t\tobjects = append(objects, twins...)\n\t}\n\tobjects, running, err := a.deferredOnSharedRoots(", To: "\t\tobjects = append(objects, twins...)\n\t}\n\tobjects = snap.Objects\n\tobjects, running, err := a.deferredOnSharedRoots("}},
 		CaughtBy: []string{"TestAChangedWorkloadIsPreparedBesideTheConfirmedOne"}, Cause: "revision 2 stalled"},
 	{Name: "the routes of a candidate lead to its own instance", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "if served, ok := confirmed[r.Name]; ok && rec.Confirmed != 0 {", To: "if served, ok := confirmed[r.Name]; ok && false {"}},
@@ -895,6 +895,34 @@ var mutants = []mutationtest.Mutant{
 			To: "\t\tif c := meta.FindStatusCondition(release.Status.Conditions, loopruntimev1.TypeStalled); c.Reason != ReasonRevisionEnded {\n\t\t\treturn reconcile.Result{}, nil\n\t\t}\n\t\treturn a.retireConfirmed(ctx, release)\n\t}\n"}},
 		CaughtBy: []string{"TestTheRootsOfACandidateStalledByItsEffectsAreRetiredOnceItIsGivenUp"},
 		Cause:    "a pass of the given up revision 2 leaves its workload root Retained"},
+	// The preview twin of a candidate's own instance (#1967).
+	{Name: "no twin is derived", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif a.PreviewPort != \"\" {\n\t\ttwins, err :=", To: "\tif false {\n\t\ttwins, err :="}},
+		CaughtBy: []string{"TestACandidateWithAnInstanceOfItsOwnIsProvenThroughItsPreviewTwin"}, Cause: "no pass recorded the component of revision 2 as wanted"},
+	{Name: "a twin is derived without the preview port", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif a.PreviewPort != \"\" {\n\t\ttwins, err :=", To: "\tif true {\n\t\ttwins, err :="}},
+		CaughtBy: []string{"TestNoPreviewPortWritesNoTwin"}, Cause: "preview twins without a preview port"},
+	{Name: "the candidate's proof is bound to the stable routes", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "p.Serving[r.Name] != p.Roots[r.Name] && len(twins) > 0 {", To: "p.Serving[r.Name] != p.Roots[r.Name] && false {"}},
+		CaughtBy: []string{"TestACandidateWithAnInstanceOfItsOwnIsProvenThroughItsPreviewTwin"}, Cause: "proof was bound to the routes"},
+	{Name: "a candidate is never proven through its twin", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\tif candidate && (previewPort == \"\" || ", To: "\tif candidate && (true || "}},
+		CaughtBy: []string{"TestACandidateWithAnInstanceOfItsOwnIsProvenThroughItsPreviewTwin"}, Cause: "no pass recorded the component of revision 2 as wanted"},
+	{Name: "a candidate is proven through the stable route", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\tif candidate {\n\t\tserved, err = PreviewRoutes(", To: "\tif false {\n\t\tserved, err = PreviewRoutes("}},
+		CaughtBy: []string{"TestACandidateWithAnInstanceOfItsOwnIsProvenThroughItsPreviewTwin"}, Cause: "no pass recorded the component of revision 2 as wanted"},
+	{Name: "a twin is asked for the revision of the instance the stable route leads to", Edits: []mutationtest.Edit{
+		{File: "served_routes.go", From: "\t\tif preview {\n\t\t\tserving = p.Roots[w]\n\t\t}", To: "\t\tif false {\n\t\t\tserving = p.Roots[w]\n\t\t}"}},
+		CaughtBy: []string{"TestATwinIsAskedForTheRevisionOfItsInstance", "TestACandidateWithAnInstanceOfItsOwnIsProvenThroughItsPreviewTwin"}, Cause: "preview routes"},
+	{Name: "a twin is asked with no instance header", Edits: []mutationtest.Edit{
+		{File: "served_routes.go", From: "served.Port, served.Instance = port, celldelivery.InstanceID(serving)", To: "served.Port = port"}},
+		CaughtBy: []string{"TestACandidateWithAnInstanceOfItsOwnIsProvenThroughItsPreviewTwin", "TestATwinIsAskedForTheRevisionOfItsInstance"}, Cause: "no pass recorded the component of revision 2 as wanted"},
+	{Name: "a twin is asked on the websecure port", Edits: []mutationtest.Edit{
+		{File: "served_routes.go", From: "served.Port, served.Instance = port, celldelivery.InstanceID(serving)", To: "served.Instance = celldelivery.InstanceID(serving)"}},
+		CaughtBy: []string{"TestACandidateWithAnInstanceOfItsOwnIsProvenThroughItsPreviewTwin", "TestATwinIsAskedForTheRevisionOfItsInstance"}, Cause: "no pass recorded the component of revision 2 as wanted"},
+	{Name: "a twin of another instance is proven", Edits: []mutationtest.Edit{
+		{File: "served_routes.go", From: "\t\t\tif preview && instance != celldelivery.InstanceID(p.Roots[workload]) {", To: "\t\t\tif false {"}},
+		CaughtBy: []string{"TestATwinOfAnotherInstanceIsNotProvable"}, Cause: "want ErrRouteNotProvable"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {
