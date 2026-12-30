@@ -748,3 +748,25 @@ func TestProdHostServesTheOriginCertificateUnderStrictSNI(t *testing.T) {
 		t.Errorf("tlsStore.default.certificates = %v: origin-tls is not in the store, and under sniStrict the defaultCertificate alone answers no SNI", certificates)
 	}
 }
+
+// The console sells a plan only when its price is set (#1972): without one, checkout for
+// that plan answers 503. prod-host has no secret store to carry the prices, and they are not
+// secret, so its environment declares them and the console's ConfigMap carries all three.
+func TestProdHostConsoleSellsEveryPlan(t *testing.T) {
+	out := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", prodHost, "loop-console", "charts/loop-console", environmentOutputs(prodHost)...)
+	var data map[string]any
+	for _, cm := range renderedObjectsOfKind(t, out, "ConfigMap") {
+		if name, _ := dig(cm, "metadata", "name").(string); name == "loop-console" {
+			data, _ = dig(cm, "data").(map[string]any)
+		}
+	}
+	if data == nil {
+		t.Fatal("loop-console renders no ConfigMap named loop-console in prod-host")
+	}
+	price := regexp.MustCompile(`^price_[A-Za-z0-9]+$`)
+	for _, key := range []string{"STRIPE_PRICE_STARTER", "STRIPE_PRICE_PRO", "STRIPE_PRICE_TEAM"} {
+		if got, _ := data[key].(string); !price.MatchString(got) {
+			t.Errorf("ConfigMap loop-console %s = %q, want a Stripe price id", key, got)
+		}
+	}
+}
