@@ -202,6 +202,10 @@ type deployHarness struct {
 	script string
 	// platformOutput is a line the fake platform prints before it exits.
 	platformOutput string
+	// clusters is what the fake emulator lists as its EKS clusters, one a line; nil, every
+	// staging cluster. clustersExit is the code the listing exits with.
+	clusters     *string
+	clustersExit string
 }
 
 const stagingPins = `platformImages:
@@ -286,6 +290,18 @@ func (h *deployHarness) deploy() (string, error) {
 	if err := os.WriteFile(validate, []byte(validateScript), 0o755); err != nil {
 		h.t.Fatal(err)
 	}
+	clusters := "loop-runtime-staging-core\nloop-runtime-staging-build\nloop-runtime-staging-cell-0\nloop-runtime-staging-cell-1\nloop-runtime-staging-secrets\n"
+	if h.clusters != nil {
+		clusters = *h.clusters
+	}
+	clustersFile := filepath.Join(h.t.TempDir(), "clusters")
+	if err := os.WriteFile(clustersFile, []byte(clusters), 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+	clustersExit := h.clustersExit
+	if clustersExit == "" {
+		clustersExit = "0"
+	}
 	script := h.script
 	if script == "" {
 		script = filepath.Join(repoRoot(), "infra/staging/deploy.sh")
@@ -302,6 +318,7 @@ func (h *deployHarness) deploy() (string, error) {
 	)
 	// The fake commits carry no push-rules.sh, and a deploy without it fails.
 	cmd.Env = append(cmd.Env, "DEPLOY_METRICS_STORE_CMD=true")
+	cmd.Env = append(cmd.Env, fmt.Sprintf("DEPLOY_CLUSTERS_CMD=cat %q; exit %s", clustersFile, clustersExit))
 	cmd.Env = append(cmd.Env, h.extraEnv...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err

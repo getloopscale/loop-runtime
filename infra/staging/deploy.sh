@@ -95,6 +95,17 @@ METRICS_STORE_CMD="${DEPLOY_METRICS_STORE_CMD:-}"
 # Where `task staging:nightly` installs the scripts the nightly rebuild and the alarms run. A
 # deploy replaces them with the commit's copies; a directory that does not exist is skipped.
 HOST_SCRIPTS_DIR="${DEPLOY_HOST_SCRIPTS_DIR:-/usr/local/lib/loop-runtime-staging}"
+# The EKS clusters staging runs on, and the command that lists the ones the emulator has, one
+# name a line. Empty: the emulator's EKS list-clusters. The emulator keeps its clusters in
+# memory: after a host reboot it comes back with none (#1960).
+STAGING_CLUSTERS="${DEPLOY_STAGING_CLUSTERS:-loop-runtime-staging-core loop-runtime-staging-build loop-runtime-staging-cell-0 loop-runtime-staging-cell-1 loop-runtime-staging-secrets}"
+CLUSTERS_CMD="${DEPLOY_CLUSTERS_CMD:-}"
+EMULATOR_HOME="${DEPLOY_EMULATOR_HOME:-/var/lib/aws-emulator}"
+EMULATOR_PORT="${DEPLOY_EMULATOR_PORT:-9597}"
+# The rebuild unit a deploy starts when the clusters are gone, and the file holding the id of
+# this boot, which says whether this boot already started one.
+REBUILD_UNIT=loop-runtime-staging-rebuild.service
+BOOT_ID_FILE="${DEPLOY_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}"
 
 CHECKOUT="$STATE_DIR/checkout"
 LOGS="$STATE_DIR/logs"
@@ -187,9 +198,48 @@ validation_missing() {
   [[ "$missing" == true ]]
 }
 
+# emulator_clusters: the names of the EKS clusters the emulator has, one a line.
+emulator_clusters() {
+  if [[ -n "$CLUSTERS_CMD" ]]; then
+    bash -c "$CLUSTERS_CMD"
+    return
+  fi
+  local dir="$EMULATOR_HOME/.aws/emulator/$EMULATOR_PORT"
+  AWS_CONFIG_FILE="$dir/config" AWS_SHARED_CREDENTIALS_FILE="$dir/emulator_credentials" AWS_CA_BUNDLE="$dir/ca.pem" \
+    AWS_ENDPOINT_URL="https://localhost:$EMULATOR_PORT" AWS_REGION=us-east-1 \
+    aws eks list-clusters --query 'clusters[]' --output text | tr '\t' '\n'
+}
+
+# ensure_clusters <sha>: stops the run when a staging cluster is gone, as after a host reboot,
+# where the emulator comes back with none. Every deploy failed on it until someone rebuilt
+# staging, and a head already handled was not even tried (#1960). The first such run of a boot
+# reports it on the head and starts the rebuild, which takes the lock once this run releases it
+# and hands the head back to the deploy timer when it is done. A later run of the same boot
+# that still finds a cluster gone fails: the rebuild did not bring it back, and starting
+# another one every five minutes would hide that.
+ensure_clusters() {
+  local listed missing="" cluster boot marker="$STATE_DIR/rebuild-requested"
+  listed=$(emulator_clusters) || fail "could not list the emulator's EKS clusters; is aws-emulator.service running?"
+  for cluster in $STAGING_CLUSTERS; do
+    grep -qxF "$cluster" <<<"$listed" || missing+=" $cluster"
+  done
+  [[ -z "$missing" ]] && return 0
+  boot=$(tr -d '[:space:]' <"$BOOT_ID_FILE") || fail "could not read the boot id from $BOOT_ID_FILE"
+  if [[ -f "$marker" && "$(<"$marker")" == "$boot" ]]; then
+    status "$1" failure "clusters still gone after the rebuild this boot started:$missing"
+    fail "${1:0:7}: the EKS clusters$missing are still gone after the rebuild this boot started; see the rebuild log in $LOGS"
+  fi
+  log "${1:0:7}: the EKS clusters$missing are gone, as after a host reboot: starting $REBUILD_UNIT"
+  status "$1" failure "staging lost its clusters (host reboot?); rebuild started"
+  { echo "$boot" >"$marker.new" && mv -f "$marker.new" "$marker"; } || fail "could not write $marker"
+  $SYSTEMCTL start --no-block "$REBUILD_UNIT" || fail "could not start $REBUILD_UNIT"
+  exit 0
+}
+
 sha=$(git ls-remote "$REMOTE" "refs/heads/$BRANCH" | cut -f1)
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail "no head for $BRANCH on $REMOTE (got '$sha')"
 short=${sha:0:7}
+ensure_clusters "$sha"
 if [[ -f "$STATE_DIR/handled" && "$(<"$STATE_DIR/handled")" == "$sha" ]]; then
   if validation_missing "$sha"; then
     log "$short was deployed and has no staging/validate; handing it to its validation"
