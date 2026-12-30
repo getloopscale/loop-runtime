@@ -15,7 +15,9 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/getloopscale/loop-runtime/pkg/domain"
 )
@@ -286,16 +288,128 @@ func TestBarrierRecord_FencedByTheCurrentLeader(t *testing.T) {
 	}
 }
 
-func TestRefusedPodEvents_KeepsTheRefusalsAndPullFailures(t *testing.T) {
-	got, err := RefusedPodEvents(`{"items":[
-		{"type":"Warning","reason":"FailedCreate","message":"admission webhook policy.sigstore.dev denied the request","involvedObject":{"kind":"ReplicaSet","name":"app-1"}},
-		{"type":"Normal","reason":"Pulled","message":"pulled","involvedObject":{"kind":"Pod","name":"app-1-x"}},
-		{"type":"Warning","reason":"Unhealthy","message":"Readiness probe failed","involvedObject":{"kind":"Pod","name":"app-1-x"}}]}`)
+// fakeAppWatch answers the lists and watches of WatchAppRefusals: lists by path prefix, and
+// each start of a watch of a resource with the next of its streams. It records every path.
+type fakeAppWatch struct {
+	mu      sync.Mutex
+	lists   map[string]string
+	streams map[string][]string
+	paths   []string
+}
+
+func (f *fakeAppWatch) resource(path string) string {
+	if strings.HasPrefix(path, "/apis/apps/v1/replicasets") {
+		return "replicasets"
+	}
+	return "pods"
+}
+
+func (f *fakeAppWatch) kubectl(_ context.Context, args ...string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	path := args[len(args)-1]
+	f.paths = append(f.paths, path)
+	return f.lists[f.resource(path)], nil
+}
+
+func (f *fakeAppWatch) stream(_ context.Context, args ...string) (io.ReadCloser, func() error, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	path := args[len(args)-1]
+	f.paths = append(f.paths, path)
+	r := f.resource(path)
+	if len(f.streams[r]) == 0 {
+		return io.NopCloser(strings.NewReader("")), func() error { return nil }, nil
+	}
+	next := f.streams[r][0]
+	f.streams[r] = f.streams[r][1:]
+	return io.NopCloser(strings.NewReader(next)), func() error { return nil }, nil
+}
+
+const emptyList = `{"metadata":{"resourceVersion":"100"},"items":[]}`
+
+func refusalsAfter(t *testing.T, f *fakeAppWatch, namespace string, wait time.Duration) ([]string, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	w := WatchAppRefusals(ctx, f.kubectl, f.stream, "cell-1", "probe")
+	time.Sleep(wait)
+	return w.Refusals(namespace)
+}
+
+// A ReplicaSet whose pods the signature policy refused, and a pod whose image did not pull,
+// count once each even after they recover: the watch reads the objects' own status, which
+// the API server keeps, and not the Events the controllers may drop (#1962). Another
+// namespace's refusals do not count.
+func TestAppRefusalsKeepARefusalTheObjectRecoveredFrom(t *testing.T) {
+	f := &fakeAppWatch{
+		lists: map[string]string{"pods": emptyList, "replicasets": emptyList},
+		streams: map[string][]string{
+			"replicasets": {`{"type":"ADDED","object":{"metadata":{"namespace":"ns","name":"app-1","resourceVersion":"101"},"status":{}}}
+{"type":"MODIFIED","object":{"metadata":{"namespace":"ns","name":"app-1","resourceVersion":"102"},"status":{"conditions":[{"type":"ReplicaFailure","status":"True","reason":"FailedCreate","message":"admission webhook policy.sigstore.dev denied the request"}]}}}
+{"type":"MODIFIED","object":{"metadata":{"namespace":"ns","name":"app-1","resourceVersion":"103"},"status":{"conditions":[]}}}
+{"type":"MODIFIED","object":{"metadata":{"namespace":"other","name":"app-9","resourceVersion":"104"},"status":{"conditions":[{"type":"ReplicaFailure","status":"True","reason":"FailedCreate","message":"x"}]}}}`},
+			"pods": {`{"type":"ADDED","object":{"metadata":{"namespace":"ns","name":"app-1-x","resourceVersion":"105"},"status":{"containerStatuses":[{"name":"app","state":{"waiting":{"reason":"ContainerCreating"}}}]}}}
+{"type":"MODIFIED","object":{"metadata":{"namespace":"ns","name":"app-1-x","resourceVersion":"106"},"status":{"containerStatuses":[{"name":"app","state":{"waiting":{"reason":"ErrImagePull","message":"401 Unauthorized"}}}]}}}
+{"type":"MODIFIED","object":{"metadata":{"namespace":"ns","name":"app-1-x","resourceVersion":"107"},"status":{"containerStatuses":[{"name":"app","state":{"waiting":{"reason":"ErrImagePull","message":"401 Unauthorized"}}}]}}}
+{"type":"MODIFIED","object":{"metadata":{"namespace":"ns","name":"app-1-x","resourceVersion":"108"},"status":{"containerStatuses":[{"name":"app","state":{"running":{}}}]}}}`},
+		},
+	}
+	got, err := refusalsAfter(t, f, "ns", 300*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || !strings.HasPrefix(got[0], "FailedCreate ReplicaSet/app-1") {
-		t.Errorf("refused %q", got)
+	if len(got) != 2 || !strings.Contains(strings.Join(got, "\n"), "ReplicaSet ns/app-1: FailedCreate") ||
+		!strings.Contains(strings.Join(got, "\n"), "Pod ns/app-1-x container app: ErrImagePull") {
+		t.Fatalf("refusals %q, want the ReplicaSet's FailedCreate and the pod's ErrImagePull", got)
+	}
+}
+
+// A pod of the app that already waits on its image when the watch starts counts too.
+func TestAppRefusalsReadTheObjectsListedAtTheStart(t *testing.T) {
+	f := &fakeAppWatch{lists: map[string]string{
+		"pods":        `{"metadata":{"resourceVersion":"100"},"items":[{"metadata":{"namespace":"ns","name":"p"},"status":{"initContainerStatuses":[{"name":"init","state":{"waiting":{"reason":"ImagePullBackOff"}}}]}}]}`,
+		"replicasets": emptyList,
+	}}
+	got, err := refusalsAfter(t, f, "ns", 300*time.Millisecond)
+	if err != nil || len(got) != 1 || !strings.Contains(got[0], "Pod ns/p container init: ImagePullBackOff") {
+		t.Fatalf("refusals %q, %v", got, err)
+	}
+}
+
+// A watch the server closes resumes from the last version it read, so nothing written in
+// between is missed; history the server no longer has makes the answer an error, since a
+// refusal could have been written in the gap.
+func TestAppRefusalsResumeFromTheLastVersionOrFail(t *testing.T) {
+	f := &fakeAppWatch{
+		lists: map[string]string{"pods": emptyList, "replicasets": emptyList},
+		streams: map[string][]string{
+			"pods": {`{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"150"}}}`, ""},
+		},
+	}
+	// The watch starts again a pause after the server closes it.
+	if got, err := refusalsAfter(t, f, "ns", watchRestartPause+500*time.Millisecond); err != nil || len(got) != 0 {
+		t.Fatalf("a clean watch gave %q, %v", got, err)
+	}
+	var watches []string
+	for _, p := range f.paths {
+		if strings.HasPrefix(p, "/api/v1/pods?") && strings.Contains(p, "watch=1") {
+			watches = append(watches, p)
+		}
+	}
+	if len(watches) < 2 || !strings.Contains(watches[0], "resourceVersion=100") || !strings.Contains(watches[1], "resourceVersion=150") {
+		t.Fatalf("pod watches %q, want the first from the list's version 100 and the next from the bookmark's 150", watches)
+	}
+	if !strings.Contains(watches[0], "labelSelector="+url.QueryEscape(appNameLabel+"=probe")) {
+		t.Errorf("watch %s does not select the app", watches[0])
+	}
+
+	gone := &fakeAppWatch{
+		lists:   map[string]string{"pods": emptyList, "replicasets": emptyList},
+		streams: map[string][]string{"replicasets": {`{"type":"ERROR","object":{"kind":"Status","code":410,"message":"too old resource version"}}`}},
+	}
+	if _, err := refusalsAfter(t, gone, "ns", 300*time.Millisecond); err == nil || !strings.Contains(err.Error(), "too old resource version") {
+		t.Fatalf("a watch whose history is gone gave %v, want an error", err)
 	}
 }
 

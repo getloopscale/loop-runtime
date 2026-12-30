@@ -22,7 +22,8 @@
 //	        one Deployment is controlled by an OwnershipRoot of that release; the barrier
 //	        record is open at the operator's current leader generation with the Deployment's
 //	        writes admitted and none pending; the namespace has the registry token and no pod
-//	        of the app was refused or failed to pull its image
+//	        of the app was refused or failed to pull its image, as the status of its pods and
+//	        ReplicaSets showed it from before the deploy
 //	step 5  absences: no Argo CD Application of the team on any cluster, no Gitea repository
 //	        of the team, and a build log that shows no git at work
 //	step 6  the public URL answers 200 with the round's marker, and the app times out dialing
@@ -110,6 +111,7 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 		namespace      string
 		submission     RecordedRequest
 		delivered      DeliveryState
+		refusals       *AppRefusalWatch
 	)
 
 	must := func(step string, err error) {
@@ -245,6 +247,10 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 
 	It("step 2: deploys the probe app with the loopscale package from npm", func() {
 		Expect(environmentUID).ToNot(BeEmpty(), "step 2 needs the environment of step 1")
+		// Step 4 checks that no pod of the first deploy was refused or failed to pull. The
+		// watch starts before the deploy, so it reads every version of the pods and
+		// ReplicaSets the deploy creates.
+		refusals = WatchAppRefusals(ctx, HostKubectl, HostKubectlStream, cell, ProbeApp)
 		installCtx, cancelInstall := context.WithTimeout(ctx, cliInstallTimeout)
 		defer cancelInstall()
 		installed, err := cli.Run(installCtx, false, "npm", "install", "--no-audit", "--no-fund", "--loglevel=error", "loopscale@"+PublishedCLIVersion)
@@ -356,10 +362,9 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 		// and backed off (the pull handoff of #1678).
 		_, err = HostKubectl(ctx, "--context", cell, "-n", namespace, "get", "secret", tenantRegistryTokenSecret, "-o", "name")
 		must("step 4: the registry token of "+namespace, err)
-		out, err = HostKubectl(ctx, "--context", cell, "-n", namespace, "get", "events", "-o", "json")
-		must("step 4: read the namespace's events", err)
-		refused, err := RefusedPodEvents(out)
-		must("step 4: the namespace's events", err)
+		Expect(refusals).ToNot(BeNil(), "step 4 needs the watch step 2 started")
+		refused, err := refusals.Refusals(namespace)
+		must("step 4: watch the pods and ReplicaSets of "+ProbeApp+" on "+cell+" from before the deploy", err)
 		Expect(refused).To(BeEmpty(), "step 4: no pod of %s was refused or failed to pull its image", namespace)
 		By(fmt.Sprintf("step 4: release %s at revision 1, root %s, leader generation %d", release.UID, deployment.ControllerName, leader))
 	})

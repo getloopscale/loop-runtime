@@ -777,34 +777,191 @@ func (r BarrierRecord) FencedByLeader(leader int64) error {
 	return nil
 }
 
-// refusedPodEvents are the reasons of the events of a pod that could not be created or could
-// not pull its image: the signature policy refusing it, or a pull that failed.
-var refusedPodEvents = []string{"FailedCreate", "ErrImagePull", "ImagePullBackOff", "Failed"}
+// pullFailures are the reasons a container waits with when its image did not pull.
+var pullFailures = []string{"ErrImagePull", "ImagePullBackOff", "InvalidImageName"}
 
-// RefusedPodEvents returns the Warning events of an event list whose reason says a pod was
-// refused or could not pull its image, as "<reason> <object>: <message>".
-func RefusedPodEvents(raw string) ([]string, error) {
+// appRefusalResources are what WatchAppRefusals follows: the ReplicaSets, whose
+// ReplicaFailure condition says the API server refused to create a pod (the signature policy
+// among them), and the pods, whose containers wait with a pull failure.
+var appRefusalResources = []struct{ kind, path string }{
+	{"ReplicaSet", "/apis/apps/v1/replicasets"},
+	{"Pod", "/api/v1/pods"},
+}
+
+// AppRefusalWatch follows the pods and ReplicaSets of an app on a cell and keeps every
+// refusal or pull failure their status showed, by namespace, after they recovered too.
+type AppRefusalWatch struct {
+	cancel context.CancelFunc
+	done   sync.WaitGroup
+	mu     sync.Mutex
+	seen   map[string][]string
+	errs   []string
+}
+
+// WatchAppRefusals starts following, on cell and in every namespace, the pods and
+// ReplicaSets labelled with app's name. It lists each resource, then watches it from the
+// list's version, and a watch the server closes resumes from the last version it read, so
+// every version of the objects is read. Start it before the deploy.
+//
+// The proof is the objects' own status. The Events of a refusal are best effort: a dropped
+// Event would let a refused pod pass unseen (#1962).
+func WatchAppRefusals(ctx context.Context, kubectl Kubectl, stream KubectlStream, cell, app string) *AppRefusalWatch {
+	ctx, cancel := context.WithCancel(ctx)
+	w := &AppRefusalWatch{cancel: cancel, seen: map[string][]string{}}
+	selector := "labelSelector=" + url.QueryEscape(appNameLabel+"="+app)
+	for _, r := range appRefusalResources {
+		w.done.Add(1)
+		go func() {
+			defer w.done.Done()
+			if err := w.follow(ctx, kubectl, stream, cell, r.kind, r.path, selector); err != nil && ctx.Err() == nil {
+				w.mu.Lock()
+				w.errs = append(w.errs, fmt.Sprintf("%ss on %s: %v", r.kind, cell, err))
+				w.mu.Unlock()
+			}
+		}()
+	}
+	return w
+}
+
+// watchEvent is one event of a watch of the API server, or one item of a list.
+type watchEvent struct {
+	Type   string          `json:"type"`
+	Object json.RawMessage `json:"object"`
+}
+
+func (w *AppRefusalWatch) follow(ctx context.Context, kubectl Kubectl, stream KubectlStream, cell, kind, path, selector string) error {
+	out, err := kubectl(ctx, "--context", cell, "get", "--raw", path+"?"+selector)
+	if err != nil {
+		return err
+	}
 	var list struct {
-		Items []struct {
-			Type           string `json:"type"`
-			Reason         string `json:"reason"`
-			Message        string `json:"message"`
-			InvolvedObject struct {
-				Kind string `json:"kind"`
-				Name string `json:"name"`
-			} `json:"involvedObject"`
-		} `json:"items"`
+		Metadata struct {
+			ResourceVersion string `json:"resourceVersion"`
+		} `json:"metadata"`
+		Items []json.RawMessage `json:"items"`
 	}
-	if err := json.Unmarshal([]byte(raw), &list); err != nil {
-		return nil, fmt.Errorf("the event list is not JSON: %w", err)
+	if err := json.Unmarshal([]byte(out), &list); err != nil {
+		return fmt.Errorf("the list is not JSON: %w", err)
 	}
-	var found []string
-	for _, e := range list.Items {
-		if e.Type == "Warning" && slices.Contains(refusedPodEvents, e.Reason) {
-			found = append(found, fmt.Sprintf("%s %s/%s: %s", e.Reason, e.InvolvedObject.Kind, e.InvolvedObject.Name, truncate(e.Message, 200)))
+	if list.Metadata.ResourceVersion == "" {
+		return errors.New("the list has no resourceVersion to watch from")
+	}
+	for _, item := range list.Items {
+		if _, err := w.read(kind, item); err != nil {
+			return err
 		}
 	}
-	return found, nil
+	version := list.Metadata.ResourceVersion
+	for ctx.Err() == nil {
+		watch := path + "?" + selector + "&watch=1&allowWatchBookmarks=true&resourceVersion=" + url.QueryEscape(version)
+		body, wait, err := stream(ctx, "--context", cell, "get", "--raw", watch)
+		if err != nil {
+			return err
+		}
+		decoder := json.NewDecoder(body)
+		for {
+			var event watchEvent
+			if decoder.Decode(&event) != nil {
+				break
+			}
+			if event.Type == "ERROR" {
+				_ = body.Close()
+				_ = wait()
+				var status struct {
+					Code    int    `json:"code"`
+					Message string `json:"message"`
+				}
+				_ = json.Unmarshal(event.Object, &status)
+				return fmt.Errorf("the watch from version %s ended with %d %s: what was written since is unknown", version, status.Code, status.Message)
+			}
+			v, err := w.read(kind, event.Object)
+			if err != nil {
+				_ = body.Close()
+				_ = wait()
+				return err
+			}
+			if v != "" {
+				version = v
+			}
+		}
+		_ = body.Close()
+		if err := wait(); err != nil && ctx.Err() == nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(watchRestartPause):
+		}
+	}
+	return nil
+}
+
+// read keeps the refusals one version of a pod or ReplicaSet shows and returns its version.
+func (w *AppRefusalWatch) read(kind string, raw json.RawMessage) (string, error) {
+	type container struct {
+		Name  string `json:"name"`
+		State struct {
+			Waiting *struct {
+				Reason  string `json:"reason"`
+				Message string `json:"message"`
+			} `json:"waiting"`
+		} `json:"state"`
+	}
+	var object struct {
+		Metadata struct {
+			Namespace       string `json:"namespace"`
+			Name            string `json:"name"`
+			ResourceVersion string `json:"resourceVersion"`
+		} `json:"metadata"`
+		Status struct {
+			Conditions []struct {
+				Type    string `json:"type"`
+				Status  string `json:"status"`
+				Reason  string `json:"reason"`
+				Message string `json:"message"`
+			} `json:"conditions"`
+			ContainerStatuses     []container `json:"containerStatuses"`
+			InitContainerStatuses []container `json:"initContainerStatuses"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return "", fmt.Errorf("a %s is not JSON: %w", kind, err)
+	}
+	m := object.Metadata
+	var found []string
+	if kind == "ReplicaSet" {
+		for _, c := range object.Status.Conditions {
+			if c.Type == "ReplicaFailure" && c.Status == "True" {
+				found = append(found, fmt.Sprintf("ReplicaSet %s/%s: %s: %s", m.Namespace, m.Name, c.Reason, truncate(c.Message, 200)))
+			}
+		}
+	}
+	for _, c := range append(object.Status.InitContainerStatuses, object.Status.ContainerStatuses...) {
+		if c.State.Waiting != nil && slices.Contains(pullFailures, c.State.Waiting.Reason) {
+			found = append(found, fmt.Sprintf("Pod %s/%s container %s: %s: %s", m.Namespace, m.Name, c.Name, c.State.Waiting.Reason, truncate(c.State.Waiting.Message, 200)))
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, f := range found {
+		if !slices.Contains(w.seen[m.Namespace], f) {
+			w.seen[m.Namespace] = append(w.seen[m.Namespace], f)
+		}
+	}
+	return m.ResourceVersion, nil
+}
+
+// Refusals stops the watch and returns the refusals and pull failures it saw in namespace,
+// or why it cannot say: a watch that failed may have missed one.
+func (w *AppRefusalWatch) Refusals(namespace string) ([]string, error) {
+	w.cancel()
+	w.done.Wait()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.errs) > 0 {
+		return w.seen[namespace], errors.New(strings.Join(w.errs, "; "))
+	}
+	return w.seen[namespace], nil
 }
 
 // PlatformTarget is an address of the platform a tenant app must not reach.
