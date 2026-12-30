@@ -209,9 +209,12 @@ func RouteDigest(routes []*unstructured.Unstructured) (string, error) {
 }
 
 // componentsOf returns the long-running components of the snapshot, one per workload root,
-// with the objects this pass applied and the routes that lead to each one's Service.
+// with the objects this pass applied and the routes that lead to each one's Service: the
+// stable routes, or while the confirmed instance serves them, the preview twins of the
+// candidate's own (celldelivery.PreviewTwins), asked on previewPort.
 func componentsOf(release *loopruntimev1.EnvironmentRelease, snap celldelivery.Snapshot, owners map[string]*loopruntimev1.OwnershipRoot,
-	applied map[string][]*unstructured.Unstructured, objects []celldelivery.SnapshotObject, p celldelivery.Placement, rec roots.Record) ([]Component, error) {
+	applied map[string][]*unstructured.Unstructured, objects []celldelivery.SnapshotObject, p celldelivery.Placement, rec roots.Record,
+	previewPort string) ([]Component, error) {
 	byName := map[string]celldelivery.SnapshotRoot{}
 	for _, r := range snap.Roots {
 		byName[r.Name] = r
@@ -255,6 +258,11 @@ func componentsOf(release *loopruntimev1.EnvironmentRelease, snap celldelivery.S
 					}
 				}
 			}
+			// The candidate's own instance is proven through its twins, and their digest is
+			// the one its proof is bound to.
+			if twins := previewRoutesOf(applied[r.Name], svc.GetName()); p.Serving[r.Name] != p.Roots[r.Name] && len(twins) > 0 {
+				c.Routes = twins
+			}
 		}
 		if len(c.Routes) > 0 {
 			digest, err := RouteDigest(c.Routes)
@@ -263,7 +271,7 @@ func componentsOf(release *loopruntimev1.EnvironmentRelease, snap celldelivery.S
 			}
 			c.RouteDigest = digest
 		}
-		if err := c.serve(release.Namespace, snap, objects, p, rec, routesOf[r.Name]); err != nil {
+		if err := c.serve(release.Namespace, snap, objects, p, rec, routesOf[r.Name], previewPort); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -275,10 +283,14 @@ func componentsOf(release *loopruntimev1.EnvironmentRelease, snap celldelivery.S
 // its workload root and of the routes and domain roots that lead to it, as this pass applies
 // them. Only the instance the routes lead to can be proven through them: while the confirmed
 // instance still serves, an answer through the routes is the confirmed instance's, and says
-// nothing of this one.
+// nothing of this one. The candidate's own instance is then proven through its preview twins,
+// on previewPort, when the pass derived them.
 func (c *Component) serve(namespace string, snap celldelivery.Snapshot, objects []celldelivery.SnapshotObject, p celldelivery.Placement,
-	rec roots.Record, routeRoots []string) error {
-	if p.Serving[c.Root.Name] != p.Roots[c.Root.Name] {
+	rec roots.Record, routeRoots []string, previewPort string) error {
+	candidate := p.Serving[c.Root.Name] != p.Roots[c.Root.Name]
+	if candidate && (previewPort == "" || !slices.ContainsFunc(objects, func(o celldelivery.SnapshotObject) bool {
+		return o.Root == c.Root.Name && o.Manifest["kind"] == "IngressRoute"
+	})) {
 		c.Unserved = "the routes lead to the confirmed instance"
 		return nil
 	}
@@ -292,7 +304,13 @@ func (c *Component) serve(namespace string, snap celldelivery.Snapshot, objects 
 			own = append(own, o)
 		}
 	}
-	served, err := ServedRoutes(namespace, snap, own, p, rec)
+	var served []routes.Served
+	var err error
+	if candidate {
+		served, err = PreviewRoutes(namespace, snap, own, p, rec, previewPort)
+	} else {
+		served, err = ServedRoutes(namespace, snap, own, p, rec)
+	}
 	switch {
 	case errors.Is(err, ErrRouteNotProvable):
 		c.Unserved = err.Error()
@@ -352,6 +370,18 @@ func serviceBase(snap celldelivery.Snapshot, root string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// previewRoutesOf are the preview twins among the objects of a workload root, the only
+// IngressRoutes one holds, that send requests to the Service named.
+func previewRoutesOf(objects []*unstructured.Unstructured, service string) []*unstructured.Unstructured {
+	var out []*unstructured.Unstructured
+	for _, o := range objects {
+		if o.GetKind() == "IngressRoute" && routesTo(o, service) {
+			out = append(out, o)
+		}
+	}
+	return out
 }
 
 // routesTo: a route of the IngressRoute sends requests to the Service named.

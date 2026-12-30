@@ -121,6 +121,16 @@ type Applier struct {
 	RouteConvergence RouteServing
 	// Dependents lists the dependents of a root being deleted (barrier.Verifier).
 	Dependents roots.Dependents
+	// PreviewPort is the routers' container port of their preview entry point, which a
+	// candidate's own instance is proven through (#1967): while the confirmed instance
+	// serves the stable routes, each pass writes a preview twin of each of them that leads to
+	// the candidate's instance (celldelivery.PreviewTwins), and the prober asks it on this
+	// port. Empty writes no twin, and a candidate's route is proven only once it serves the
+	// stable routes. PreviewTLSOption and RouterNamespace name the TLSOption the twins
+	// terminate TLS with, a TLSOption of the routers' namespace.
+	PreviewPort      string
+	PreviewTLSOption string
+	RouterNamespace  string
 	// RouteDeadline is how long the routers may take before the release says
 	// RouteNotConverged; zero means DefaultRouteDeadline. Now is the clock it is counted on;
 	// nil is time.Now.
@@ -265,6 +275,13 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if err != nil {
 		return a.stall(ctx, release, ReasonSnapshotInvalid, err)
 	}
+	if a.PreviewPort != "" {
+		twins, err := celldelivery.PreviewTwins(snap, placement, celldelivery.PreviewOptions{RouterNamespace: a.RouterNamespace, TLSOption: a.PreviewTLSOption})
+		if err != nil {
+			return a.stall(ctx, release, ReasonSnapshotInvalid, err)
+		}
+		objects = append(objects, twins...)
+	}
 	objects, running, err := a.deferredOnSharedRoots(ctx, release, names, objects)
 	if err != nil {
 		return reconcile.Result{}, err
@@ -296,7 +313,7 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		return reconcile.Result{}, fmt.Errorf("record the pass of revision %d: %w", release.Spec.Revision, err)
 	}
 	// Every object of the revision is applied: its health decides whether it is Ready.
-	long, err := componentsOf(release, snap, owners, applied, objects, placement, rec)
+	long, err := componentsOf(release, snap, owners, applied, objects, placement, rec, a.PreviewPort)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
