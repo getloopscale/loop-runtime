@@ -135,7 +135,9 @@ group_of() {
     # held-deadline (183s) with the status that reports the hold, 240s; held-converge (141s)
     # with its mutant, 169s. On pull request run 52764444163 apply-design took 584s of its 588s
     # step budget, recovery-safety 396s of them, and apply-design-handoff 545s, handoff-safety
-    # 269s: recovery-safety and each check of the handoff have a group of their own now. The progress checks and the mutants that are left are a group
+    # 269s: recovery-safety and each check of the handoff have a group of their own now, and so
+    # do the three checks of apply-design-alternate-traffic (barrier-safety 93s,
+    # scale-alternate-traffic-safety 78s, scale-objects-safety 52s), 223s of its 294s budget. The progress checks and the mutants that are left are a group
     # each: with the checks of #1715 and #1719 the progress checks took 464s and the mutants
     # 369s on 2 CPUs of the test runner host (commit 563f1098a).
     ApplyDesign)
@@ -147,7 +149,9 @@ group_of() {
         apply-design-progress-handoff-without-recovery) echo apply-design-handoff-progress-without-recovery ;;
         apply-design-recovery-safety) echo apply-design-recovery ;;
         apply-design-scale-alternate-safety) echo apply-design-alternate ;;
-        apply-design-scale-alternate-traffic-safety|apply-design-scale-objects-safety|apply-design-barrier-safety) echo apply-design-alternate-traffic ;;
+        apply-design-barrier-safety) echo apply-design-alternate-traffic ;;
+        apply-design-scale-alternate-traffic-safety) echo apply-design-scale-alternate-traffic ;;
+        apply-design-scale-objects-safety) echo apply-design-scale-objects ;;
         apply-design-progress-converge|apply-design-witness-10) echo apply-design-converge ;;
         apply-design-progress-held-deadline|apply-design-progress-held-reported|apply-design-progress-held-unreported) echo apply-design-held-deadline ;;
         apply-design-progress-held-converge|apply-design-progress-held-converge-never-released) echo apply-design-held-converge ;;

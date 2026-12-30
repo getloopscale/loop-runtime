@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// ApplyDesign's checks run in fourteen groups, chosen by the first pattern of group_of in
+// ApplyDesign's checks run in sixteen groups, chosen by the first pattern of group_of in
 // formal/delivery/check.sh that matches. The order matters: the handoff and alternation checks
 // and the held checks include progress checks that the progress pattern would take first, and their
 // times are what the matrix limits in formal.yml were measured for. Each check is held to the
@@ -20,8 +20,8 @@ func TestEveryApplyDesignCheckRunsInTheGroupItWasMeasuredIn(t *testing.T) {
 		"apply-design-progress-handoff-without-recovery":     "apply-design-handoff-progress-without-recovery",
 		"apply-design-recovery-safety":                       "apply-design-recovery",
 		"apply-design-scale-alternate-safety":                "apply-design-alternate",
-		"apply-design-scale-alternate-traffic-safety":        "apply-design-alternate-traffic",
-		"apply-design-scale-objects-safety":                  "apply-design-alternate-traffic",
+		"apply-design-scale-alternate-traffic-safety":        "apply-design-scale-alternate-traffic",
+		"apply-design-scale-objects-safety":                  "apply-design-scale-objects",
 		"apply-design-progress-converge":                     "apply-design-converge",
 		"apply-design-witness-10":                            "apply-design-converge",
 		"apply-design-barrier-safety":                        "apply-design-alternate-traffic",
