@@ -45,7 +45,15 @@ func SBOMOfApp(sboms []AppSBOM, app string) (AppSBOM, bool) {
 type CycloneDX struct {
 	BOMFormat  string            `json:"bomFormat"`
 	Components []json.RawMessage `json:"components"`
+	// Size is how many bytes the document held.
+	Size int `json:"-"`
 }
+
+// sbomDownloadLimit bounds an SBOM download. A CycloneDX document of an image built from a
+// full base, such as node:22 (Debian and npm), passes the 4 MiB of answerLimit: build
+// build-13ff3a5a51fad6a8's, on staging validate 5c14bdd91, was cut there. 32 MiB holds an
+// order of magnitude more, and a document past it fails naming the limit.
+const sbomDownloadLimit = 32 << 20
 
 // DownloadSBOM downloads the SBOM at path, an app's download_path.
 func (e *Engine) DownloadSBOM(ctx context.Context, path string) (CycloneDX, error) {
@@ -53,6 +61,7 @@ func (e *Engine) DownloadSBOM(ctx context.Context, path string) (CycloneDX, erro
 		return CycloneDX{}, fmt.Errorf("download path %q is not a path of the builds API", path)
 	}
 	var bom CycloneDX
-	err := e.do(ctx, http.MethodGet, path, nil, nil, &bom)
+	size, err := e.doBounded(ctx, http.MethodGet, path, nil, nil, &bom, sbomDownloadLimit)
+	bom.Size = size
 	return bom, err
 }

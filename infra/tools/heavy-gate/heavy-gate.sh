@@ -8,6 +8,7 @@
 #   heavy-gate.sh result <name>                                VERDICT GREEN exits 0, RED 1
 #   heavy-gate.sh clean <name>
 #   heavy-gate.sh parts <name> <repo> <sha> [parts]           the jobs start gives that side
+#   heavy-gate.sh changed <name> <repo> <base> <sha>           the files a side changes
 #
 # start syncs both trees (git archive) to the ops host, and gate-dispatch.sh gives each part of
 # each side a heavy-run job of its own, <name>-<side>-<part>, with HEAVY_RUN_GIT=1: heavy-run makes
@@ -31,7 +32,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 host=${HEAVY_GATE_HOST:-loopscale-ops}
 image=${HEAVY_GATE_IMAGE:-go}
-usage() { sed -n '7,10p' "$0" >&2; exit 2; }
+usage() { sed -n '7,11p' "$0" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 cmd=$1 name=$2
 [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "heavy-gate.sh: name '$name' is not lower case letters, digits and dashes" >&2; exit 2; }
@@ -57,17 +58,47 @@ parts() {
   done
 }
 
+# changed <repo> <base> <sha>: the files sha changes against base, which the mutants suite reads
+# (gate-job.sh, #1976). The base against itself changes none.
+changed() {
+  git -C "$1" diff --name-only "$2" "$3" --
+}
+
+# mutant_parts <tree>: the jobs for the mutants the head's changes reach (gate-mutants.sh plan,
+# #1976), mutants-1 to mutants-<n>, written with their package and shard to the tree's
+# node_modules/.gate-mutant-parts, which gate-job.sh reads, and printed.
+mutant_parts() {
+  local plan n=0 pkg shard
+  plan=$(GOWORK=off bash "$here/gate-mutants.sh" plan "$1") || { echo "heavy-gate.sh: cannot plan the mutants the head reaches" >&2; return 3; }
+  : > "$1/node_modules/.gate-mutant-parts"
+  while read -r pkg shard; do
+    [ -n "$pkg" ] || continue
+    n=$((n + 1))
+    echo "mutants-$n $pkg $shard" >> "$1/node_modules/.gate-mutant-parts"
+    echo "mutants-$n"
+  done <<< "$plan"
+}
+
 # side <side> <sha> <repo> <cache-dir> <read-cache> <env> <part>...
 side() {
-  local side=$1 sha=$2 repo=$3 cache=$4 read_cache=$5 extra=$6 dir
+  local side=$1 sha=$2 repo=$3 cache=$4 read_cache=$5 extra=$6 dir more
   shift 6
   dir=$(mktemp -d)
   git -C "$repo" archive "$sha" | tar -x -C "$dir"
-  # The jobs run this checkout's gate-job.sh, which a base older than it does not have. On the
-  # head it is the same file; on the base it is one file more, which can only add base-only
+  # The jobs run this checkout's gate-job.sh and gate-mutants.sh, which a base older than it may
+  # not have. On the head they are the same files; on the base they can only add base-only
   # failures, and the verdict reads the head-only ones.
   mkdir -p "$dir/infra/tools/heavy-gate"
-  cp "$here/gate-job.sh" "$dir/infra/tools/heavy-gate/gate-job.sh"
+  cp "$here/gate-job.sh" "$here/gate-mutants.sh" "$dir/infra/tools/heavy-gate/"
+  mkdir -p "$dir/node_modules"
+  changed "$repo" "$base" "$sha" > "$dir/node_modules/.gate-changed-files"
+  # The head's operators part names the mutants the head reaches; each runs in a job of its own.
+  if [ "$side" = head ] && [[ " $* " == *" operators "* ]]; then
+    more=$(mutant_parts "$dir") || exit 3
+    # shellcheck disable=SC2086 # part names, mutants-<n>, one word each
+    set -- "$@" $more
+    echo "heavy-gate.sh: the head reaches the mutants of $(wc -l < "$dir/node_modules/.gate-mutant-parts") jobs (node_modules/.gate-mutant-parts)"
+  fi
   rsync -a --delete "$dir/" "$host:$root/$name-$side-src/"
   rm -rf "$dir"
   ssh "$host" bash -s -- "$name" "$side" "$image" "$cache" "$read_cache" "$extra" "$base" "$@" < "$here/gate-dispatch.sh"
@@ -80,6 +111,9 @@ sides() {
 }
 
 case $cmd in
+changed)
+  [ $# -ge 5 ] || usage
+  changed "$3" "$4" "$5" ;;
 parts)
   [ $# -ge 4 ] || usage
   parts "$3" "$(git -C "$3" rev-parse --verify "$4^{commit}")" "${5:-infra pkg api operators ops}" ;;

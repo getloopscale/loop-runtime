@@ -37,6 +37,7 @@ while read -r part dir out_file cache suites; do
     case $s in
       infra-unit | infra-charts | infra-unit-[0-9]* | infra-charts-[0-9]*) suite=infra ;;
       api-db-[0-9]*) suite=api-db ;;
+      mutants-[0-9]*) suite=mutants-run ;;
       *) suite=$s ;;
     esac
     touch "$out/$suite.fails" "$out/$suite.blind"
@@ -47,6 +48,8 @@ while read -r part dir out_file cache suites; do
     fi
     sed '/^--- FAIL: shard /d' "$dir/$s.fails" >> "$out/$suite.fails"
     cat "$dir/$s.blind" >> "$out/$suite.blind"
+    # What the suite left to CI (DEFERRED-TO-CI), which the verdict lists.
+    [ ! -f "$dir/$s.deferred" ] || cat "$dir/$s.deferred" >> "$out/$suite.deferred"
   done
   [ -f "$dir/gate.done" ] || continue
   # A part with a blind spot is never kept: the next gate runs it again. Nor is one whose tree

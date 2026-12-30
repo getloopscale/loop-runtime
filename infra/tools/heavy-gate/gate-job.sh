@@ -24,6 +24,10 @@
 #   operators     go vet -tags kind,eks and go test of the operators module, with envtest
 #                 (KUBEBUILDER_ASSETS of the job image), without the mutants, as ci.yml's
 #                 operators job tests its packages
+#   mutants       the packages of operators whose mutants (TestMutationsAreCaught) read a file the
+#                 head changes: GATE-BLIND for each the gate gave no job of its own (#1976)
+#   mutants-<n>   one of those jobs: a package's mutants, or one MUTATIONTEST_SHARD of them, as
+#                 node_modules/.gate-mutant-parts names it
 #   ops, secrets  ci.yml's ops and secrets shards: cmd/loop-runtime-ops but its secret scan,
 #                 and the secret scan of the commits after GATE_BASE (SECRET_SCAN_SINCE)
 #   api-db-0..4   ci.yml's tenant-isolation job against PostgreSQL and Gitea, for a job with a
@@ -118,6 +122,46 @@ operators() {
   return $r
 }
 
+# mutants: the operators suite skips TestMutationsAreCaught, which ci.yml's operators shards run,
+# so the gate cannot say GREEN over a head that changes what a package's mutants read (#1976).
+# gate-mutants.sh names those packages from node_modules/.gate-changed-files, the files the head
+# changes against the base (none on the base). heavy-gate.sh gave each one jobs of its own,
+# listed in node_modules/.gate-mutant-parts (mutant_shard runs them): a package it gave none,
+# because the two lists disagree, is GATE-BLIND. A package whose mutants are behind the kind
+# build tag is DEFERRED-TO-CI, to operator-apply-kind, which the verdict lists.
+mutants() {
+  local parts=$root/node_modules/.gate-mutant-parts reach verb pkg f jobs affected=0
+  [ -f "$root/node_modules/.gate-changed-files" ] || { echo "GATE-BLIND: no list of the files the head changes ($root/node_modules/.gate-changed-files)"; return 2; }
+  reach=$(bash "$(dirname "${BASH_SOURCE[0]}")/gate-mutants.sh" reach "$root") || { echo "GATE-BLIND: gate-mutants.sh cannot tell which mutants the head reaches"; return 2; }
+  while read -r verb pkg f; do
+    case $verb in
+      defer) echo "DEFERRED-TO-CI operator-apply-kind operators/$pkg" ;;
+      run)
+        affected=$((affected + 1))
+        jobs=0
+        [ ! -f "$parts" ] || jobs=$(awk -v p="$pkg" '$2 == p' "$parts" | wc -l)
+        if [ "$jobs" -gt 0 ]; then
+          echo "mutants: the head changes $f, which the mutants of operators/$pkg read; $jobs jobs of the gate run them"
+        else
+          echo "GATE-BLIND: the head changes $f, which the mutants of operators/$pkg read, and the gate does not run them (#1976)"
+        fi ;;
+    esac
+  done <<< "$reach"
+  echo "mutants: $affected packages whose mutants read a file the head changes"
+}
+
+# mutant_shard <part>: the mutants of one package, or one shard of them, as ci.yml's
+# operator-admission matrix runs them (MUTATIONTEST_SHARD), with the same go test timeout.
+mutant_shard() {
+  local row pkg shard
+  row=$(awk -v j="$1" '$1 == j' "$root/node_modules/.gate-mutant-parts" 2> /dev/null) && [ -n "$row" ] ||
+    { echo "GATE-BLIND: $1 is not in node_modules/.gate-mutant-parts"; return 2; }
+  read -r _ pkg shard <<< "$row"
+  [ "$shard" != - ] || shard=""
+  cd operators || return 2
+  MUTATIONTEST_SHARD=$shard go test -count=1 -v -run '^TestMutationsAreCaught$' "./$pkg/"
+}
+
 # ci.yml's ops shard: every package of cmd/loop-runtime-ops but the secret scan, which the
 # secrets suite runs on the commits after the gate's base, as the secrets shard does.
 ops() {
@@ -148,6 +192,11 @@ infra_other() {
 # suite's log.
 infra_package() {
   local pkg=$1 shard dst pids=() shards=()
+  # Built once first, so that the shards start on a warm build cache: from a cold one each shard
+  # compiled the dependencies at once, and three compiles of aws-sdk-go-v2/service/ec2 passed the
+  # 9g of a runner slot (infra-live #408). A build that fails here fails in every shard as well.
+  (cd "$root/infra/tests" && go test -count=1 -run '^$' "./$pkg/") < /dev/null ||
+    echo "gate-job.sh: building ./$pkg/ once before its shards failed; each shard reports it"
   while read -r shard; do
     dst=$gate_tmp/tree-$pkg-$shard
     # Owned by the job's user, as CI's checkout is owned by the runner's: git trusts it without
@@ -285,6 +334,8 @@ for s in ${GATE_SUITES:-infra pkg api}; do
     build) (build) > "$root/$s.log" 2>&1 ;;
     operators) (operators) > "$root/$s.log" 2>&1 ;;
     ops) (ops) > "$root/$s.log" 2>&1 ;;
+    mutants) (mutants) > "$root/$s.log" 2>&1 ;;
+    mutants-[0-9]*) (mutant_shard "$s") > "$root/$s.log" 2>&1 ;;
     # As the pull request the gate stands for: the scan reads a base on that event alone.
     secrets) (cd cmd/loop-runtime-ops && GITHUB_EVENT_NAME=pull_request SECRET_SCAN_SINCE=${GATE_BASE:?the secrets suite needs GATE_BASE} go test -count=1 ./internal/quality/trufflehogscan/) > "$root/$s.log" 2>&1 ;;
     pkg) (cd pkg && go test -count=1 ./...) > "$root/$s.log" 2>&1 ;;
@@ -296,6 +347,8 @@ for s in ${GATE_SUITES:-infra pkg api}; do
   # A suite returns 2 when it could not start (a directory, a tool or a list it needs is missing).
   [ "$code" != 2 ] || echo "GATE-BLIND: $s could not run (it returned 2; see $s.log)" >> "$root/$s.log"
   grep -E '^(--- FAIL|FAIL\s)' "$root/$s.log" | sed 's/ (.*//; s/\t[0-9.]*s$//' | sort -u > "$root/$s.fails"
+  # A check the gate leaves to CI, which the verdict lists beside its verdict.
+  { grep '^DEFERRED-TO-CI ' "$root/$s.log" || [ $? = 1 ]; } > "$root/$s.deferred"
   if grep -E "$blind_lines" "$root/$s.log" > "$root/$s.blind"; then
     echo "GATE-BLIND: $s has $(wc -l < "$root/$s.blind") lines of tests that cannot read the repository, find a tool, reach Docker or finish in time (see $s.blind), the first: $(head -n 1 "$root/$s.blind")"
     rc=4

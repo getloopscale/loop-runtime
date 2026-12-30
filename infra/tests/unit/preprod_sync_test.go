@@ -58,6 +58,9 @@ case "$*" in
       --set-string "images.cloneRunner=$(bash infra/helmfile/scripts/clone-runner-image.sh infra/helmfile/environments/preprod.yaml)" \
       | yq -o json -I0 "select(.kind == \"ClusterWorkflowTemplate\" and .metadata.name == \"$cwt\")" ;;
   *"create -f -"*) cat > "`+bin+`/job.yaml"; printf uid-1 ;;
+  # run-own-job.sh pipes the DeleteOptions in under pipefail: a stand-in that exits without
+  # reading them breaks the pipe, and under load the delete failed (#1981).
+  *"delete --raw "*) cat >/dev/null ;;
   *"get jobs -l"*) ;;
   *"get job loop-runtime-clone-runner-check"*) [[ -z "${RUNNER_CHECKS:-}" ]] || echo check >> "$RUNNER_CHECKS"
     printf 'uid-1 %s %s' "$(yq -r '.spec.template.spec.containers[0].image' "`+bin+`/job.yaml")" "${RUNNER:-Complete}" ;;

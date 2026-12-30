@@ -689,6 +689,38 @@ func tree(t *testing.T) {
 	}
 }
 
+// The shards of a package start together, each in a tree of its own: on a cold build cache each
+// compiled the package's dependencies at once, and three compiles of aws-sdk-go-v2/service/ec2
+// passed a 9g slot (the kernel killed the compiler, infra-live #408). The package's test binary
+// is built once first, and the shards start on its cache.
+func TestTheGateBuildsAPackageOnceBeforeItsShards(t *testing.T) {
+	g := newGateTree(t, gateUnitPasses)
+	g.write("infra/tests/unit/testdata/ci-shards.tsv", "0\tTestPasses\t1.00\n1\tTestPasses\t1.00\n")
+	real, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	calls := filepath.Join(t.TempDir(), "calls")
+	writeStub(t, bin, "go", "echo \"start $*\" >> "+calls+"\n\""+real+"\" \"$@\"; rc=$?\necho \"end $*\" >> "+calls+"\nexit $rc\n")
+	if out, code := g.commit().job("infra-unit", "PATH="+bin+":"+os.Getenv("PATH")); code != 0 {
+		t.Fatalf("gate-job.sh infra-unit exited %d:\n%s", code, out)
+	}
+	b, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if strings.Contains(l, " test ") || strings.HasPrefix(l, "start test") || strings.HasPrefix(l, "end test") {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) < 6 || lines[0] != "start test -count=1 -run ^$ ./unit/" || lines[1] != "end test -count=1 -run ^$ ./unit/" {
+		t.Errorf("the package was not built once, alone, before its shards' go test; go test calls:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
 // ci.yml's changelog-fragments job runs before a merge into develop: the gate runs the same
 // check of the head against its base, without a heavy-run slot, and a fragment without the
 // issue it closes, `(#N)`, is RED.
@@ -743,7 +775,7 @@ func TestTheGateGivesOpsTheWholeHistoryOfTheBase(t *testing.T) {
 		}
 	}
 	_, manifest, out, code = dispatchPart(t, t.TempDir(), t.TempDir(), "operators")
-	if code != 0 || !strings.Contains(manifest, "GATE_SUITES=build operators") || strings.Contains(manifest, "HEAVY_RUN_GIT_DEPTH=0") {
+	if code != 0 || !strings.Contains(manifest, "GATE_SUITES=build operators mutants") || strings.Contains(manifest, "HEAVY_RUN_GIT_DEPTH=0") {
 		t.Errorf("the operators part was not dispatched as build and operators on develop's tip (exit %d):\n%s\n%s", code, manifest, out)
 	}
 }

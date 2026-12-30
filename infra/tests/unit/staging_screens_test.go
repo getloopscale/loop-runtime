@@ -29,6 +29,7 @@ type stagingPillar struct {
 			Does  string           `json:"does"`
 			Steps []map[string]any `json:"steps"`
 		} `json:"action"`
+		Stubs []string `json:"stubs"`
 	} `json:"screens"`
 }
 
@@ -475,5 +476,31 @@ func TestTheScreenPassSetsUpAndRemovesItsOwnProjectOncePerPass(t *testing.T) {
 	}
 	if spec := read("screens.spec.mjs"); strings.Contains(spec, "setUpProject(") || strings.Contains(spec, "tearDownProject(") {
 		t.Error("screens.spec.mjs sets up or deletes the project itself, which Playwright repeats in every worker it starts")
+	}
+}
+
+// A loopback stub is a server the screen opens on its port (screens.spec.mjs), and the pass
+// runs its pillars side by side: two screens on one port fail the later one with EADDRINUSE,
+// as MCP / Consent did beside Settings / Connected apps on 127.0.0.1:47613.
+func TestEveryLoopbackStubOfTheScreenPassHasAPortOfItsOwn(t *testing.T) {
+	loopback := regexp.MustCompile(`^http://127\.0\.0\.1:(\d+)/`)
+	owner := map[string]string{}
+	for _, pillar := range readStagingPillars(t).Pillars {
+		for _, screen := range pillar.Screens {
+			for _, stub := range screen.Stubs {
+				m := loopback.FindStringSubmatch(stub)
+				if m == nil {
+					continue
+				}
+				name := pillar.Label + " / " + screen.Name
+				if other, taken := owner[m[1]]; taken && other != name {
+					t.Errorf("screens %q and %q both serve a stub on 127.0.0.1:%s; give each its own port", other, name, m[1])
+				}
+				owner[m[1]] = name
+			}
+		}
+	}
+	if len(owner) == 0 {
+		t.Fatal("no screen serves a loopback stub; the check reads pillars.json wrong")
 	}
 }

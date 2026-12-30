@@ -31,17 +31,22 @@ for f in "$head"/*.fails; do
   s=$(basename "$f" .fails)
   [ -s "$head/$s.blind" ] && red "$s on the head has GATE-BLIND lines ($head/$s.blind)"
   [ -s "$base/$s.blind" ] && red "$s on the base has GATE-BLIND lines ($base/$s.blind): a failure both sides share there proves nothing"
-  if [ ! -f "$base/$s.fails" ]; then
+  # The mutants a head's changes reach run on the head alone (mutants-run, the jobs mutants-<n>
+  # gate-collect.sh joins, #1976): each of their failures is the head's.
+  against=$base/$s.fails
+  if [ "$s" = mutants-run ]; then
+    against=/dev/null
+  elif [ ! -f "$against" ]; then
     red "the base ran no $s"
     continue
   fi
-  only=$(comm -13 "$base/$s.fails" "$f")
+  only=$(comm -13 "$against" "$f")
   echo "head-only $s:"
   [ -z "$only" ] || { echo "$only"; red "$s fails on the head and not on the base"; }
   echo "base-only $s:"
-  comm -23 "$base/$s.fails" "$f"
+  comm -23 "$against" "$f"
   if [ "$GATE_BASE_CI" = green ]; then
-    shared=$(comm -12 "$base/$s.fails" "$f" | sed -n 's/^--- FAIL: //p')
+    shared=$(comm -12 "$against" "$f" | sed -n 's/^--- FAIL: //p')
     [ -z "$shared" ] || red "GATE-BLIND: $s fails on both sides, and CI passed the base: the gate's environment is not CI's for $(echo "$shared" | paste -sd ' ' -)"
   fi
 done
@@ -57,5 +62,8 @@ for pair in infra:infra-docker api:api-db; do
   [ -s "$docker/$d.blind" ] && red "the Docker job's $d has GATE-BLIND lines ($docker/$d.blind)"
   [ -s "$docker/$d.fails" ] && { cat "$docker/$d.fails"; red "the Docker job's $d fails"; }
 done
+# What the gate did not run and left to the PR's CI: never part of a GREEN, only named beside it.
+deferred=$(cat "$head"/*.deferred 2>/dev/null)
+[ -z "$deferred" ] || printf 'deferred to CI:\n%s\n' "$deferred"
 echo "VERDICT $verdict"
 [ $verdict = GREEN ]

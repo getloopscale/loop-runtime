@@ -855,6 +855,7 @@
 2	TestEveryGoInstallInCIReadsTheWorkspaceToolchain	0.05
 2	TestEveryInfraTestPackageRunsInCIOrSaysWhyNot	1.00
 2	TestEveryJourneyGroupCanBePickedAlone	1.00
+2	TestEveryLoopbackStubOfTheScreenPassHasAPortOfItsOwn	0.00
 2	TestEveryScriptRunByItsPathIsExecutable	0.01
 2	TestEveryTestThatRunsDockerDeclaresIt	1.00
 2	TestFormalRecordsAndRequiresTheCommitTheRunCheckedOut	1.00
@@ -1005,6 +1006,9 @@
 2	TestTheInstalledCloneTemplatesRunThePinnedRunner	0.47
 2	TestTheKedaCRDChartIsOfTheKedaVersionTheCellInstalls	1.00
 2	TestTheKindCellInstallsKedaInTheCellHelmfileOrder	1.00
+2	TestTheKindInstallHandsTheBackendImageToKindEnvFileOrGitHubEnv	0.20
+2	TestTheKindInstallRoutesThePodRangeFromAContainerOfTheNodeImage	0.05
+2	TestTheKindInstallRunsAsRootWithoutSudoWhenItIsRoot	0.20
 2	TestTheMetricsTunnelIsLeftRunningWhenItsConfigurationIsTheSame	0.03
 2	TestTheMetricsTunnelRejectsOnlyPacketsOfLocalUsersOtherThanRoot	0.02
 2	TestTheNextPassRemovesTheContainerAKilledPassLeft	1.00
@@ -1013,6 +1017,7 @@
 2	TestTheSeedRehashesARotatedArgoCDAdminPassword	6.98
 2	TestTheSlowestApplyDesignChecksRunInDifferentGroups	0.18
 2	TestTheSlowestDeliveryChecksRunInDifferentGroups	0.17
+2	TestTheSlowestRunsChecksRunInDifferentGroups	1.00
 2	TestTheSnapshotControllerIsInstalledOnce	0.05
 2	TestTheStagingEdgeServesACustomDomainWhileTheAPIIsDown	4.29
 2	TestTheStagingScreenPassRunsOnAHostWithRoomWhateverItsLoad	1.10
@@ -1059,6 +1064,7 @@
 0	TestTheGateBringsThePrivateModulesToTheJob	1.00
 0	TestTheGateReadsThePrivateModulesFromTheProxy	1.00
 0	TestTheGateBuildsInCIsGoWorkspace	1.00
+0	TestTheGateBuildsAPackageOnceBeforeItsShards	1.00
 0	TestTheGateIsRedWhenTheDatabaseTestsDidNotRun	1.00
 1	TestSandboxUpReadsTheHostsDaemonWhateverTheCallersDockerHost	0.10
 0	TestTheGateRunsEveryShardOfAPackageAtOnce	0.60
@@ -1066,6 +1072,13 @@
 0	TestTheGateRunsEveryInfraTestLineOfCI	0.05
 0	TestTheGateGivesEachInfraLineOfCIAPart	0.10
 0	TestTheGateRendersTheChartsBehindTheirTag	0.80
+0	TestTheGateIsBlindOnTheMutantsOfAChangedPackage	0.30
+0	TestTheGateIsBlindWithoutTheFilesTheHeadChanges	0.05
+0	TestTheGateListsTheFilesTheHeadChanges	0.10
+0	TestTheGateDefersTheKindMutantsToCIAndSaysSo	0.25
+0	TestTheGatePlansTheShardsCIGivesTheMutantsTheHeadReaches	0.40
+0	TestTheGateRunsTheMutantsTheHeadReaches	0.60
+0	TestTheGateCannotPlanAPackageGoListCannotLoad	0.30
 0	TestTheGateGivesOpsTheWholeHistoryOfTheBase	0.20
 0	TestTheGateGivesTheOperatorsAndDatabasePartsAFloorOfFiveCPUs	0.50
 0	TestTheGateStopsWhenASuiteCannotStart	0.20
