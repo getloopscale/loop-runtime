@@ -45,8 +45,9 @@ func newDrillFake() *drillFake {
 	}
 }
 
-func (f *drillFake) Source(context.Context) (Source, error)           { return f.source, nil }
-func (f *drillFake) HasCompletedBackup(context.Context) (bool, error) { return true, nil }
+func (f *drillFake) Source(context.Context) (Source, error)               { return f.source, nil }
+func (f *drillFake) HasCompletedBackup(context.Context) (bool, error)     { return true, nil }
+func (f *drillFake) LatestBackupStart(context.Context) (time.Time, error) { return time.Time{}, nil }
 func (f *drillFake) BackupBefore(context.Context, time.Time) (bool, error) {
 	return true, nil
 }

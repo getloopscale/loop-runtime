@@ -6,6 +6,7 @@ package postgresrestore
 import (
 	"errors"
 	"testing"
+	"time"
 )
 
 const backedUpCluster = `{
@@ -42,5 +43,20 @@ func TestSourceRefusesAClusterWithoutBackups(t *testing.T) {
 
 	if !errors.Is(err, ErrNotBackedUp) {
 		t.Errorf("err = %v, want ErrNotBackedUp", err)
+	}
+}
+
+func TestLatestCompletedStartPicksTheLatestCompletedBackupOfTheCluster(t *testing.T) {
+	lines := "platform-postgres completed 2026-12-29T03:00:05Z\n" +
+		"platform-postgres completed 2026-12-30T03:00:04Z\n" +
+		"platform-postgres failed 2026-12-30T04:00:00Z\n" +
+		"other completed 2026-12-31T03:00:00Z\n" +
+		"platform-postgres running \n"
+	got, err := latestCompletedStart(lines, "platform-postgres")
+	if err != nil || !got.Equal(time.Date(2026, 12, 30, 3, 0, 4, 0, time.UTC)) {
+		t.Errorf("latestCompletedStart = %v, %v", got, err)
+	}
+	if _, err := latestCompletedStart("platform-postgres failed 2026-12-30T04:00:00Z\n", "platform-postgres"); !errors.Is(err, ErrNoBackup) {
+		t.Errorf("with no completed backup: err = %v, want ErrNoBackup", err)
 	}
 }

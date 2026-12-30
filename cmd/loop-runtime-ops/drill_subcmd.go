@@ -30,7 +30,7 @@ USAGE:
   loop-runtime-ops drill <subcommand> [flags]
 
 SUBCOMMANDS:
-  postgres-restore [--cluster <name>] [--namespace <ns>] [--context <ctx>] [--timeout <d>]
+  postgres-restore [--cluster <name>] [--namespace <ns>] [--context <ctx>] [--timeout <d>] [--kube-api] [--seed-control] [--require-control]
                                     Prove the platform's PostgreSQL recovers from its
                                     backups: write a marker, wait for its WAL to be
                                     archived, recover a temporary cluster from the bucket,
@@ -100,18 +100,40 @@ func runDrillPostgresRestore(args []string) int {
 	namespace := fs.String("namespace", "loop-runtime-data-plane", "namespace of the cluster")
 	kubeContext := fs.String("context", "", "kubeconfig context (default: the current one)")
 	timeout := fs.Duration("timeout", 10*time.Minute, "bound of each wait: WAL archive, and recovery")
+	kubeAPI := fs.Bool("kube-api", false, "talk to the Kubernetes API directly instead of through kubectl (in a Job's image, which has no kubectl)")
+	seed := fs.Bool("seed-control", false, "only write a marker row, for the next base backup to hold, and exit")
+	requireControl := fs.Bool("require-control", false, "fail when no marker row predates the latest base backup")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	platform := postgresrestore.Kubectl{
+	var platform postgresrestore.Platform = postgresrestore.Kubectl{
 		Runner: shellrun.NewDefault(), Context: *kubeContext, Namespace: *namespace, Cluster: *cluster,
 	}
+	if *kubeAPI {
+		cfg, err := restoreRESTConfig(*kubeContext)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "drill postgres-restore: %v\n", err)
+			return 1
+		}
+		if platform, err = postgresrestore.NewKubeAPI(cfg, *namespace, *cluster); err != nil {
+			fmt.Fprintf(os.Stderr, "drill postgres-restore: %v\n", err)
+			return 1
+		}
+	}
+	runID := time.Now().UTC().Format("20060102T150405.000000000Z")
+	if *seed {
+		if err := postgresrestore.Seed(ctx, platform, "control-"+runID); err != nil {
+			fmt.Fprintf(os.Stderr, "drill postgres-restore: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(os.Stderr, "[drill postgres-restore] wrote control row control-%s on %s; the next base backup holds it\n", runID, *cluster)
+		return 0
+	}
 	report, err := postgresrestore.Run(ctx, platform, postgresrestore.Options{
-		Timeout: *timeout, Poll: 5 * time.Second,
-		RunID: time.Now().UTC().Format("20060102T150405.000000000Z"),
+		Timeout: *timeout, Poll: 5 * time.Second, RunID: runID, RequireControl: *requireControl,
 	})
 	out, encodeErr := json.MarshalIndent(report, "", "  ")
 	if encodeErr != nil {
@@ -125,6 +147,10 @@ func runDrillPostgresRestore(args []string) int {
 	}
 	fmt.Fprintf(os.Stderr, "[drill postgres-restore] %s recovered in %s (WAL archived in %s)\n",
 		*cluster, report.RecoveryTime.Round(time.Second), report.ArchiveWait.Round(time.Second))
+	// The recovery time is the RTO this drill measured: from creating the recovered cluster to
+	// its being healthy, with the rows from before the base and the marker after it checked.
+	fmt.Fprintf(os.Stderr, "[drill postgres-restore] RTO %s: base backup started %s, %s control rows, marker %s replayed from WAL %s\n",
+		report.RecoveryTime.Round(time.Second), report.BaseBackupStart.Format(time.RFC3339), report.ControlRows, report.RunID, report.Segment)
 	return 0
 }
 

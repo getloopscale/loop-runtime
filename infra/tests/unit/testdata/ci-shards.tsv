@@ -1027,3 +1027,7 @@
 1	TestRegistryRefreshWritesTheECRLoginToThePullSecret	1.00
 1	TestBackupInstallTimerInstallsTheVersionedConfig	1.00
 1	TestRegistryInstallTimerInstallsTheVersionedConfig	1.00
+1	TestRestoreDrillRunsThePinnedDrillAndLogsItsRTO	1.00
+1	TestRestoreDrillFailsAndCleansUpWhenTheJobFails	1.00
+1	TestRestoreDrillSeedOnlyWritesTheControlRow	1.00
+1	TestRestoreDrillRefusesAnUnknownMode	1.00

@@ -25,6 +25,11 @@ type fakePlatform struct {
 	recoveryPhase   string
 	tablesSource    string
 	tablesRestored  string
+	// the latest completed base backup's start, and the marker rows older than it.
+	baseStart       time.Time
+	controlSource   string
+	controlRestored string
+	controlQueries  []string
 
 	applied []byte
 	deleted []string
@@ -44,6 +49,8 @@ func newFake() *fakePlatform {
 		sourceMarkers: map[string]bool{}, restoredMarkers: map[string]bool{},
 		backupCompleted: true, recoveryPhase: healthyPhase,
 		tablesSource: "20", tablesRestored: "20",
+		baseStart:     time.Date(2026, 12, 30, 3, 0, 0, 0, time.UTC),
+		controlSource: "3", controlRestored: "3",
 	}
 }
 
@@ -53,9 +60,19 @@ func (f *fakePlatform) HasCompletedBackup(context.Context) (bool, error) {
 	return f.backupCompleted, nil
 }
 
+func (f *fakePlatform) LatestBackupStart(context.Context) (time.Time, error) {
+	return f.baseStart, nil
+}
+
 func (f *fakePlatform) SQL(_ context.Context, pod, _ string, query string) (string, error) {
 	restored := strings.HasPrefix(pod, DrillClusterName(f.source.Name))
 	switch {
+	case strings.HasPrefix(query, "SELECT count(*) FROM "+markerTable+" WHERE at < "):
+		f.controlQueries = append(f.controlQueries, query)
+		if restored {
+			return f.controlRestored, nil
+		}
+		return f.controlSource, nil
 	case strings.Contains(query, "INSERT INTO"):
 		run := query[strings.Index(query, "VALUES ('")+9:]
 		f.sourceMarkers[run[:strings.Index(run, "'")]] = true
@@ -247,4 +264,87 @@ func (d *dropMarkers) SQL(ctx context.Context, pod, db, query string) (string, e
 	out, err := d.fakePlatform.SQL(ctx, pod, db, query)
 	d.restoredMarkers = map[string]bool{}
 	return out, err
+}
+
+// The rows written before the base backup come back from the base; the marker written after it
+// can only come back through the WAL replayed on top.
+func TestDrillComparesTheRowsWrittenBeforeTheBaseBackup(t *testing.T) {
+	f := newFake()
+	report, err := Run(context.Background(), f, fastOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.ControlRows != "3" || !report.BaseBackupStart.Equal(f.baseStart) || !report.MarkerRecovered {
+		t.Errorf("report = %+v, want 3 control rows before %s and the marker", report, f.baseStart)
+	}
+	if len(f.controlQueries) != 2 || !strings.Contains(f.controlQueries[0], "'2026-12-30T03:00:00Z'") {
+		t.Errorf("control queries = %q, want one per cluster, bounded by the base backup's start", f.controlQueries)
+	}
+
+	f = newFake()
+	f.controlRestored = "2"
+	if _, err := Run(context.Background(), f, fastOptions()); !errors.Is(err, ErrDataMismatch) {
+		t.Errorf("err = %v, want ErrDataMismatch when a row written before the base is missing", err)
+	}
+}
+
+func TestDrillRefusesWhenNoRowPredatesTheBaseBackup(t *testing.T) {
+	f := newFake()
+	f.controlSource = "0"
+	opts := fastOptions()
+	opts.RequireControl = true
+	_, err := Run(context.Background(), f, opts)
+	if !errors.Is(err, ErrNoControl) {
+		t.Errorf("err = %v, want ErrNoControl", err)
+	}
+	if f.applied != nil {
+		t.Error("a cluster was recovered with nothing written before the base to compare")
+	}
+}
+
+// Staging runs the drill right after its nightly rebuild, when the only base backup predates
+// every marker: without RequireControl it still recovers and checks the marker.
+func TestDrillWithoutRequireControlRecoversAFreshCluster(t *testing.T) {
+	f := newFake()
+	f.controlSource, f.controlRestored = "0", "0"
+	report, err := Run(context.Background(), f, fastOptions())
+	if err != nil || !report.MarkerRecovered || report.ControlRows != "0" {
+		t.Errorf("report %+v, err %v", report, err)
+	}
+}
+
+func TestSeedWritesARowForTheNextBaseBackup(t *testing.T) {
+	f := newFake()
+	if err := Seed(context.Background(), f, "seed-1"); err != nil {
+		t.Fatal(err)
+	}
+	if !f.sourceMarkers["seed-1"] || f.applied != nil {
+		t.Errorf("markers %v, applied %q", f.sourceMarkers, f.applied)
+	}
+}
+
+// The drill cluster neither archives nor backs up: one Cluster, no plugins, no backup section,
+// and no ScheduledBackup beside it.
+func TestDrillManifestHoldsOneClusterThatWritesNothingToTheBucket(t *testing.T) {
+	f := newFake()
+	if _, err := Run(context.Background(), f, fastOptions()); err != nil {
+		t.Fatal(err)
+	}
+	docs := strings.Split(string(f.applied), "\n---")
+	if len(docs) != 1 {
+		t.Fatalf("the manifest holds %d documents", len(docs))
+	}
+	var m map[string]any
+	if err := yaml.Unmarshal(f.applied, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["kind"] != "Cluster" {
+		t.Errorf("kind = %v", m["kind"])
+	}
+	spec, _ := m["spec"].(map[string]any)
+	for _, key := range []string{"plugins", "backup"} {
+		if _, ok := spec[key]; ok {
+			t.Errorf("the drill cluster sets spec.%s: %v", key, spec[key])
+		}
+	}
 }
