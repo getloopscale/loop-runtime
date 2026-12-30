@@ -20,6 +20,9 @@ func gateMutantsTree(t *testing.T, changed ...string) *gateTree {
 	g.write("operators/internal/guard/guard.go", "package guard\n\nfunc Allowed() bool { return false }\n")
 	g.write("operators/internal/guard/mutation_test.go", "package guard\n\nimport \"testing\"\n\nconst policy = \"../../../charts/policies/templates/guard.yaml\"\n\nfunc TestMutationsAreCaught(t *testing.T) { _ = policy }\n")
 	g.write("operators/internal/other/other.go", "package other\n")
+	// A package whose mutants edit Go source alone: its tests name no other file.
+	g.write("operators/internal/plain/plain.go", "package plain\n")
+	g.write("operators/internal/plain/mutation_test.go", "package plain\n\nimport \"testing\"\n\nfunc TestMutationsAreCaught(t *testing.T) {}\n")
 	g.write("charts/policies/templates/guard.yaml", "rule: deny\n")
 	g.write("charts/policies/templates/unread.yaml", "rule: none\n")
 	g.write("node_modules/.gate-changed-files", strings.Join(changed, "\n")+"\n")
@@ -33,13 +36,14 @@ func gateMutantsTree(t *testing.T, changed ...string) *gateTree {
 func TestTheGateIsBlindOnTheMutantsOfAChangedPackage(t *testing.T) {
 	for name, tc := range map[string]struct {
 		changed []string
-		blind   bool
+		blind   string // the package the run is blind on, "" for none
 	}{
-		"the package's source":       {[]string{"operators/internal/guard/guard.go"}, true},
-		"a template a mutant edits":  {[]string{"charts/policies/templates/guard.yaml"}, true},
-		"another package":            {[]string{"operators/internal/other/other.go"}, false},
-		"a template no mutant reads": {[]string{"charts/policies/templates/unread.yaml"}, false},
-		"nothing, as on the base":    {nil, false},
+		"the package's source":                                   {[]string{"operators/internal/guard/guard.go"}, "operators/internal/guard"},
+		"a template a mutant edits":                              {[]string{"charts/policies/templates/guard.yaml"}, "operators/internal/guard"},
+		"the source of a package whose tests name no other file": {[]string{"operators/internal/plain/plain.go"}, "operators/internal/plain"},
+		"another package":                                        {[]string{"operators/internal/other/other.go"}, ""},
+		"a template no mutant reads":                             {[]string{"charts/policies/templates/unread.yaml"}, ""},
+		"nothing, as on the base":                                {nil, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := gateMutantsTree(t, tc.changed...)
@@ -48,9 +52,18 @@ func TestTheGateIsBlindOnTheMutantsOfAChangedPackage(t *testing.T) {
 			if err != nil {
 				t.Fatalf("gate-job.sh mutants wrote no mutants.blind (exit %d):\n%s", code, out)
 			}
-			got := strings.Contains(string(blind), "operators/internal/guard")
-			if got != tc.blind || (code == 4) != tc.blind {
-				t.Errorf("gate-job.sh mutants exited %d, blind on operators/internal/guard: %v, want %v:\n%s", code, got, tc.blind, out)
+			var on []string
+			for _, pkg := range []string{"operators/internal/guard", "operators/internal/plain"} {
+				if strings.Contains(string(blind), "mutants of "+pkg+" read") {
+					on = append(on, pkg)
+				}
+			}
+			want := []string{}
+			if tc.blind != "" {
+				want = []string{tc.blind}
+			}
+			if strings.Join(on, " ") != strings.Join(want, " ") || (code == 4) != (tc.blind != "") || strings.Count(string(blind), "\n") != len(want) {
+				t.Errorf("gate-job.sh mutants exited %d, blind on %v, want %v:\n%s\n%s", code, on, want, blind, out)
 			}
 		})
 	}

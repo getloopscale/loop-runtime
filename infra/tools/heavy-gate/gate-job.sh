@@ -137,7 +137,8 @@ mutants() {
       go list -deps -test -f '{{.Dir}}' "./$pkg" | while read -r dir; do
         [[ $dir == "$root/"* ]] && echo "${dir#"$root"/}/"
       done
-      grep -ohE '"[^"]+[.](yaml|yml|json|tpl|gotmpl|sh|txt)"' "$pkg"/*_test.go | tr -d '"' | while read -r path; do
+      # grep exits 1 when the tests name no such file, which is no error.
+      { grep -ohE '"[^"]+[.](yaml|yml|json|tpl|gotmpl|sh|txt)"' "$pkg"/*_test.go || [ $? = 1 ]; } | tr -d '"' | while read -r path; do
         f=$(realpath -m "$pkg/$path") && [[ $f == "$root/"* ]] && echo "${f#"$root"/}"
       done
     ) || { echo "GATE-BLIND: cannot list what the tests of operators/$pkg read"; return 2; }
