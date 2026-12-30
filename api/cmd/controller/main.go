@@ -123,15 +123,16 @@ func main() {
 	}
 
 	// ---- Leader election via generation counter (roadmap 02) ----
-	acquirer := leader.NewAcquirer(dbAdapter, leader.DefaultConfig())
+	leaderCfg := leader.DefaultConfig()
+	acquirer := leader.NewAcquirer(dbAdapter, leaderCfg)
 	holder := podName()
-	lease, err := acquirer.Acquire(shutdownCtx, leaderLoopName, cellID(cfg), holder)
+	lease, timers, err := acquireLeaderLease(shutdownCtx, acquirer, cellID(cfg), holder, leaderCfg, leader.SystemClock{})
 	if err != nil {
 		if errors.Is(err, leader.ErrNotLeader) {
 			logger.Info("another controller instance holds the lease — exiting so orchestrator can retry")
 			os.Exit(0)
 		}
-		logger.Error("leader acquire failed", "error", err)
+		logger.Error("leader acquire failed: exiting without running the loops so the orchestrator can retry", "error", err)
 		os.Exit(1)
 	}
 	logger.Info("leader lease acquired",
@@ -144,7 +145,8 @@ func main() {
 	// ---- Start background loops ----
 	var bgWg sync.WaitGroup
 	bgWg.Add(1)
-	go runHeartbeat(shutdownCtx, &bgWg, acquirer, lease, logger, cancel)
+	heartbeatEnded := make(chan leader.HoldEnd, 1)
+	go runHeartbeat(shutdownCtx, &bgWg, acquirer, lease, timers, logger, cancel, heartbeatEnded)
 	startBackgroundLoops(shutdownCtx, &bgWg, loops, logger)
 	// Compute-metering producer (plan metering-compute-loop T3.2 S5b). Leader-gated
 	// via the lease above; observe-only + non-fatal (a wiring failure logs + skips
@@ -183,12 +185,9 @@ func main() {
 	}
 
 	// Best-effort lease release — marks the slot as stale so the next
-	// controller starts cleanly instead of waiting for the stale window.
-	releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer releaseCancel()
-	if err := acquirer.Release(releaseCtx, lease); err != nil && !errors.Is(err, leader.ErrFenced) {
-		logger.Warn("leader release failed", "error", err)
-	}
+	// controller starts cleanly instead of waiting for the stale window. A
+	// lease that went unrenewed past its deadline is left to go stale.
+	releaseLeaseAtShutdown(acquirer, lease, heartbeatEnded, logger)
 	metrics.LeaderStatus.Set(0)
 	logger.Info("loop-runtime-controller stopped cleanly")
 }
