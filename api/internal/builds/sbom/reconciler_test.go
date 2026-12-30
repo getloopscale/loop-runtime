@@ -331,6 +331,50 @@ func TestAnImageWithNoProjectRowFails(t *testing.T) {
 	}
 }
 
+// The image of a project being deleted fails with no scan: its repository is going away,
+// and a scan of it would only be refused and retried. A scan already started for it is
+// deleted, with no attempt counted.
+func TestAnImageOfAProjectBeingDeletedFailsWithoutAScan(t *testing.T) {
+	for name, scan := range map[string]*argo.SBOMScanResult{
+		"no scan yet":    nil,
+		"a scan running": {State: argo.SBOMScanRunning},
+		"a scan refused": {State: argo.SBOMScanFailed, Message: "UNAUTHORIZED: authentication required"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			img := pendingImage(0)
+			img.ProjectDeleting = true
+			h := newHarness(t, img)
+			failed, deleted := testutil.ToFloat64(SBOMsTotal.WithLabelValues("failed")), testutil.ToFloat64(SBOMsTotal.WithLabelValues("project_deleted"))
+			if scan != nil {
+				h.scans.scans[scanOf(img).Name()] = *scan
+				h.scans.refs[scanOf(img).Name()] = argo.SBOMScanRef{Name: scanOf(img).Name(), ImageKey: scanOf(img).ImageKey(), Attempt: 0}
+			}
+			h.pass(t)
+			if got := h.images.settled[digest]; !strings.Contains(got, "being deleted") {
+				t.Errorf("settled %q, want a failure that names the project's deletion", got)
+			}
+			if len(h.scans.submitted) != 0 || len(h.creds.tenants) != 0 {
+				t.Errorf("%d scans submitted with %d credentials, want none", len(h.scans.submitted), len(h.creds.tenants))
+			}
+			if len(h.scans.scans) != 0 {
+				t.Errorf("scans left %v, want none", h.scans.scans)
+			}
+			for _, c := range h.calls {
+				if strings.HasPrefix(c, "count ") {
+					t.Errorf("an attempt was counted: %v", h.calls)
+				}
+			}
+			// Not an SBOM failure: counted apart, so a rate of failed SBOMs does not include it.
+			if got := testutil.ToFloat64(SBOMsTotal.WithLabelValues("failed")) - failed; got != 0 {
+				t.Errorf("counted %v as failed, want 0", got)
+			}
+			if got := testutil.ToFloat64(SBOMsTotal.WithLabelValues("project_deleted")) - deleted; got != 1 {
+				t.Errorf("counted %v as project_deleted, want 1", got)
+			}
+		})
+	}
+}
+
 func indexOf(calls []string, call string) int {
 	for i, c := range calls {
 		if c == call {

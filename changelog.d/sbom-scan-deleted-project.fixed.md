@@ -1,0 +1,1 @@
+A release image of a project that is being deleted no longer has its SBOM scanned: the deletion removes the image repository first, so the scan was refused and retried until it failed. The image now fails at once, with a reason that names the deletion, and `loop_runtime_sbom_total` counts it under `result="project_deleted"`, not `failed`. (#1966)

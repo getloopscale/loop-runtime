@@ -162,6 +162,48 @@ func TestSBOMImageStoreListsEachPendingImageOnce(t *testing.T) {
 	}
 }
 
+// An image of a project whose whole deletion is under way is listed as such, so the
+// reconciler fails it instead of scanning a repository the deletion is removing. The
+// deletion of one environment, or one already done, leaves the project's images to scan.
+func TestSBOMImageStoreListsTheImagesOfAProjectBeingDeleted(t *testing.T) {
+	ctx, tx := sbomTx(t)
+	seedSBOMRows(t, ctx, tx, "sbom-del", []sbomRow{
+		{"tn-sbom-del", "proj-sbom-del-whole", "api", sbomDigestA, "pending", 0},
+		{"tn-sbom-del", "proj-sbom-del-env", "api", sbomDigestA, "pending", 0},
+		{"tn-sbom-del", "proj-sbom-del-done", "api", sbomDigestA, "pending", 0},
+		{"tn-sbom-del", "proj-sbom-del-live", "api", sbomDigestA, "pending", 0},
+	})
+	for _, d := range []struct{ project, environment, state string }{
+		{"proj-sbom-del-whole", "", "deleting"},
+		{"proj-sbom-del-env", "production", "deleting"},
+		{"proj-sbom-del-done", "", "deleted"},
+	} {
+		var completed *time.Time
+		if d.state == "deleted" {
+			now := time.Now()
+			completed = &now
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO project_deletions (tenant_id, project_id, project_name, environment, state, requested_by, completed_at)
+			VALUES ('tn-sbom-del', $1, $1, $2, $3, 'user', $4)`, d.project, d.environment, d.state, completed); err != nil {
+			t.Fatalf("seed the deletion of %s: %v", d.project, err)
+		}
+	}
+	images, err := NewSBOMImageStore(&db.PgxTxAdapter{Tx: tx}).PendingImages(ctx, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, img := range images {
+		if img.TenantID == "tn-sbom-del" {
+			got[img.ProjectRef] = img.ProjectDeleting
+		}
+	}
+	want := map[string]bool{"proj-sbom-del-whole": true, "proj-sbom-del-env": false, "proj-sbom-del-done": false, "proj-sbom-del-live": false}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("project being deleted, by project = %v, want %v", got, want)
+	}
+}
+
 // Marking an image ready or failed moves its pending rows, every release of it, and no row
 // of another image, project row or tenant, and no row already final.
 func TestSBOMImageStoreMovesOnlyThePendingRowsOfTheImage(t *testing.T) {
