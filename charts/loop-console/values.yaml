@@ -233,9 +233,12 @@ livenessProbe:
   periodSeconds: 10
   timeoutSeconds: 3
 
+# Readiness is /ready, which answers 503 while the database does not answer its ping, so a
+# console without its database gets no traffic; liveness stays /health, which does not ask
+# the database, so losing it does not restart the pod (#1991).
 readinessProbe:
   httpGet:
-    path: /health
+    path: /ready
     port: http
   initialDelaySeconds: 3
   periodSeconds: 5

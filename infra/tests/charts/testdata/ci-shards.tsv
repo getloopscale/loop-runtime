@@ -91,6 +91,7 @@
 0	TestProdHostAPIHasNoRouteOrScrapeOfItsOwn	1.00
 0	TestProdHostConsoleSellsEveryPlan	1.00
 0	TestProdHostConsoleReachesTheLens	1.00
+0	TestEveryLoopConsoleIsReadyOnlyWithItsDatabase	3.00
 0	TestLensWiringProblemsNamesEveryHalfMissing	1.00
 0	TestProdHostJudgeKeysAreBoundToTenantIDs	1.00
 0	TestNonTenantWorkspacesRefusesEveryOtherShape	1.00
