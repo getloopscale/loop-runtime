@@ -378,3 +378,44 @@ func TestTheFirstCandidateIsServedOnlyThroughTheEndpointsOfItsReadyPods(t *testi
 		}
 	}
 }
+
+// A pass of the confirmed revision whose certification writes the status, as when a
+// component's health moves, records its route condition on the release the certification
+// left: on the read before it, the route condition's apply would conflict with the status
+// the certification wrote, and the pass would end on an error instead of the condition.
+func TestTheRouteConditionFollowsTheCertificationOfTheSamePass(t *testing.T) {
+	imageA, imageB := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	f := effectsFor(t, faults{snapshot: func(ns string) []byte { return servedSnapshot(t, ns, imageA) }})
+	f.applier.RouteConvergence = &heldRoutes{serves: 1}
+	ctx, env := context.Background(), releaseapply.Environment(f.release)
+	key := types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
+	if _, err := f.applier.Apply(ctx, f.admitted(t, key)); err != nil {
+		t.Fatalf("the pass of revision 1: %v", err)
+	}
+	if err := f.roots.Confirm(ctx, env, f.applier.Generation, 1); err != nil {
+		t.Fatalf("confirm revision 1: %v", err)
+	}
+	f.deliver(t, 2, servedSnapshot(t, f.release.Namespace, imageB))
+	if _, err := f.applier.Apply(ctx, f.admitted(t, key)); err != nil {
+		t.Fatalf("the pass that prepares revision 2: %v", err)
+	}
+	if err := f.roots.Confirm(ctx, env, f.applier.Generation, 2); err != nil {
+		t.Fatalf("confirm revision 2: %v", err)
+	}
+	release := f.admitted(t, key)
+	// The health the last certification recorded is gone: this pass's certification writes it
+	// again before the retirement decides anything.
+	patch := client.MergeFrom(release.DeepCopy())
+	release.Status.Components = nil
+	if err := admin.Status().Patch(ctx, release, patch); err != nil {
+		t.Fatalf("clear the components of the status: %v", err)
+	}
+	if _, err := f.applier.Apply(ctx, read(t, key)); err != nil {
+		t.Fatalf("the pass of the confirmed revision 2 whose certification writes the status: %v", err)
+	}
+	after := read(t, key)
+	if len(after.Status.Components) == 0 {
+		t.Fatal("the pass did not certify the components again")
+	}
+	routeConverged(t, after, metav1.ConditionFalse, releaseapply.ReasonRouteConverging)
+}

@@ -297,7 +297,7 @@ var mutants = []mutationtest.Mutant{
 		Cause:    "want False RouteConverging"},
 	{Name: "the retirement writes the status on the read the certification wrote over", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "retired, err := a.retire(ctx, current, snap, objects, placement)", To: "retired, err := a.retire(ctx, release, snap, objects, placement)"}},
-		CaughtBy: []string{"TestASucceededCandidateIsConfirmedAndTakesTheTraffic"},
+		CaughtBy: []string{"TestTheRouteConditionFollowsTheCertificationOfTheSamePass"},
 		Cause:    "the apply conflicts with the object as it now is"},
 	{Name: "the stall of an ended revision asks for no pass that retires its candidate's roots", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\t\treturn reconcile.Result{RequeueAfter: nextStep}, nil\n\t}\n\t// The hold is what the absence proof stands on", To: "\t\treturn reconcile.Result{}, nil\n\t}\n\t// The hold is what the absence proof stands on"}},
