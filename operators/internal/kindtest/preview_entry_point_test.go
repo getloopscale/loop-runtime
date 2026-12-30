@@ -235,17 +235,22 @@ func untilNil(t *testing.T, what string, f func() error) {
 
 // A router chart without the preview entry point disables a route that names it, on every
 // router pod, and serves its host on no other entry point: a twin the operator writes before
-// the chart has the entry point reaches no client.
+// the chart has the entry point reaches no client. The control, the same route on websecure,
+// is enabled and answers, so the refusal comes from the entry point and nothing else.
 func TestARouteOnAnEntryPointTheRoutersLackIsDisabledByEveryRouter(t *testing.T) {
 	ctx := context.Background()
 	ns := previewNamespace(t, "preview-unknown")
 	host := "preview-unknown-" + runID + ".apps.kind.test"
 	const entryPoint = "preview-absent"
 	twin := previewRoute(ns, "twin", []any{entryPoint}, "Host(`"+host+"`)", "candidate", map[string]any{})
-	if err := admin.Create(ctx, twin); err != nil {
-		t.Fatal(err)
+	control := previewRoute(ns, "control", []any{"websecure"}, "Host(`control-"+host+"`)", "candidate", map[string]any{})
+	for _, o := range []client.Object{twin, control} {
+		if err := admin.Create(ctx, o); err != nil {
+			t.Fatal(err)
+		}
 	}
 	pods := runningRouters(t)
+	waitRouter(t, pods, ns, "control", func(r routerState) bool { return r.Status == "enabled" })
 	states := waitRouter(t, pods, ns, "twin", func(r routerState) bool { return r.Status != "" })
 	for pod, r := range states {
 		if r.Status != "disabled" || !strings.Contains(strings.Join(r.Error, "; "), `entryPoint "`+entryPoint+`" doesn't exist`) {
@@ -253,10 +258,18 @@ func TestARouteOnAnEntryPointTheRoutersLackIsDisabledByEveryRouter(t *testing.T)
 		}
 	}
 	for _, pod := range pods {
-		code, from, err := ask(forward(t, pod, "8443"), host, nil, "")
+		public := forward(t, pod, "8443")
+		code, from, err := ask(public, host, nil, "")
 		if err != nil || code != http.StatusNotFound || from != "" {
 			t.Errorf("router pod %s on websecure: %d from %q (%v), want 404 from no backend", pod.Name, code, from, err)
 		}
+		untilNil(t, pod.Name+": control on websecure", func() error {
+			code, from, err := ask(public, "control-"+host, nil, "")
+			if err != nil || code != http.StatusOK || from != "candidate" {
+				return fmt.Errorf("%d from %q (%v), want 200 from candidate", code, from, err)
+			}
+			return nil
+		})
 	}
 }
 
@@ -264,6 +277,10 @@ func TestARouteOnAnEntryPointTheRoutersLackIsDisabledByEveryRouter(t *testing.T)
 // keeps requiring the client certificate its TLSOption names, as prod-host's default does,
 // while preview answers the prober, which sends none. On preview the instance header picks
 // the twin, so two twins of one host never compete.
+//
+// The controls show each answer comes from the TLSOption the route names, so the test fails if
+// the options stop taking effect: on a second host, websecure without the client certificate
+// option answers without one, and a twin on preview that names it refuses the handshake.
 func TestThePreviewEntryPointServesAHostWithoutTheClientCertificateWebsecureRequires(t *testing.T) {
 	ctx := context.Background()
 	ns := previewNamespace(t, "preview-tls")
@@ -288,13 +305,17 @@ func TestThePreviewEntryPointServesAHostWithoutTheClientCertificateWebsecureRequ
 		map[string]any{"options": map[string]any{"name": "preview", "namespace": ns}})
 	twinA := previewRoute(ns, "twin-a", []any{"preview"}, "Host(`"+host+"`) && Header(`"+instanceHeader+"`, `a`)", "stable",
 		map[string]any{"options": map[string]any{"name": "preview", "namespace": ns}})
-	for _, o := range []client.Object{ca, mtls, plain, stable, twinB, twinA} {
+	control := "preview-tls-control-" + runID + ".apps.kind.test"
+	openStable := previewRoute(ns, "control-stable", []any{"websecure"}, "Host(`"+control+"`)", "stable", map[string]any{})
+	closedTwin := previewRoute(ns, "control-twin", []any{"preview"}, "Host(`"+control+"`) && Header(`"+instanceHeader+"`, `b`)", "candidate",
+		map[string]any{"options": map[string]any{"name": "mtls", "namespace": ns}})
+	for _, o := range []client.Object{ca, mtls, plain, stable, twinB, twinA, openStable, closedTwin} {
 		if err := admin.Create(ctx, o); err != nil {
 			t.Fatal(err)
 		}
 	}
 	pods := runningRouters(t)
-	for _, name := range []string{"stable", "twin-b", "twin-a"} {
+	for _, name := range []string{"stable", "twin-b", "twin-a", "control-stable", "control-twin"} {
 		waitRouter(t, pods, ns, name, func(r routerState) bool { return r.Status == "enabled" })
 	}
 	for _, pod := range pods {
@@ -326,6 +347,20 @@ func TestThePreviewEntryPointServesAHostWithoutTheClientCertificateWebsecureRequ
 		if err != nil || code != http.StatusNotFound || from != "" {
 			t.Errorf("router pod %s on preview with no instance header: %d from %q (%v), want 404", pod.Name, code, from, err)
 		}
+		untilNil(t, pod.Name+": control, websecure with no client certificate option", func() error {
+			code, from, err := ask(public, control, nil, "")
+			if err != nil || code != http.StatusOK || from != "stable" {
+				return fmt.Errorf("%d from %q (%v), want 200 from stable without a client certificate", code, from, err)
+			}
+			return nil
+		})
+		untilNil(t, pod.Name+": control, a twin on preview that names the client certificate option", func() error {
+			_, _, err := ask(preview, control, nil, "b")
+			if err == nil || !strings.Contains(err.Error(), "certificate required") {
+				return fmt.Errorf("got %v, want the handshake refused for want of a client certificate", err)
+			}
+			return nil
+		})
 	}
 }
 
