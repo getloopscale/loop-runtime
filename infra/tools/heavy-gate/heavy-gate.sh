@@ -92,6 +92,10 @@ start)
   changelog=$(bash "$here/gate-changelog.sh" "$repo" "$head" "$base" 2>&1) || changelog_rc=$?
   # shellcheck disable=SC2029
   printf 'rc=%s\n%s\n' "$changelog_rc" "$changelog" | ssh "$host" "cat > $root/$name.changelog"
+  # Whether CI passed the base, for gate-verdict.sh: asked now, so that result reads what start saw.
+  base_ci=$(bash "$here/gate-base-ci.sh" "$base")
+  # shellcheck disable=SC2029
+  ssh "$host" "echo $base_ci > $root/$name.base-ci"
   mapfile -t head_parts < <(parts "$repo" "$head" "$suites")
   mapfile -t base_parts < <(parts "$repo" "$base" "$suites")
   side head "$head" "$repo" "$(cache "$head")" 0 - "${head_parts[@]}"
@@ -108,8 +112,11 @@ result)
     dirs+=("$root/$name-$s")
   done
   [ ${#dirs[@]} -ge 2 ] || { echo "heavy-gate.sh: $name has no head and base on $host" >&2; exit 2; }
+  # shellcheck disable=SC2029
+  base_ci=$(ssh "$host" "cat $root/$name.base-ci") || { echo "heavy-gate.sh: $name has no record of its base's CI" >&2; exit 2; }
   verdict_rc=0
-  ssh "$host" bash -s -- "${dirs[@]}" < "$here/gate-verdict.sh" || verdict_rc=$?
+  # shellcheck disable=SC2029
+  ssh "$host" "GATE_BASE_CI=$base_ci bash -s -- ${dirs[*]}" < "$here/gate-verdict.sh" || verdict_rc=$?
   # shellcheck disable=SC2029
   changelog=$(ssh "$host" "cat $root/$name.changelog") || changelog="rc=missing"
   if [ "${changelog%%$'\n'*}" != rc=0 ]; then
@@ -127,6 +134,6 @@ clean)
       done < $name-\$s.gate
       rm -rf $name-\$s $name-\$s-src $name-\$s.gate
     done
-    rm -f $name.changelog" ;;
+    rm -f $name.changelog $name.base-ci" ;;
 *) usage ;;
 esac

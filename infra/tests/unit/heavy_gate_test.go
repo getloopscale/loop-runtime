@@ -114,9 +114,12 @@ func (g *gateTree) job(suites string, env ...string) (string, int) {
 	return exitOf(g.t, cmd)
 }
 
+// verdict runs gate-verdict.sh over a base without a green CI gate, the comparison alone.
 func verdict(t *testing.T, dirs ...string) (string, int) {
 	t.Helper()
-	return exitOf(t, exec.Command("bash", append([]string{filepath.Join(repoRoot(), "infra", "tools", "heavy-gate", "gate-verdict.sh")}, dirs...)...))
+	cmd := exec.Command("bash", append([]string{filepath.Join(repoRoot(), "infra", "tools", "heavy-gate", "gate-verdict.sh")}, dirs...)...)
+	cmd.Env = append(os.Environ(), "GATE_BASE_CI=not-green")
+	return exitOf(t, cmd)
 }
 
 func exitOf(t *testing.T, cmd *exec.Cmd) (string, int) {
@@ -794,5 +797,82 @@ func TestScanSeesAPullRequest(t *testing.T) {
 	fails, _ := os.ReadFile(filepath.Join(g.dir, "secrets.fails"))
 	if code != 0 || len(strings.TrimSpace(string(fails))) != 0 {
 		t.Errorf("the secrets suite did not run as a pull request on the gate's base (exit %d): %s\n%s", code, fails, out)
+	}
+}
+
+// gateSide writes a side's directory as gate-collect.sh leaves it: gate.done and, for each suite,
+// its failures and an empty blind file.
+func gateSide(t *testing.T, fails map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	files := map[string]string{"gate.done": "rc=0\n"}
+	for suite, lines := range fails {
+		files[suite+".fails"], files[suite+".blind"] = lines, ""
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// A base whose CI gate passed on GitHub ran every suite green there: a failure the gate sees on
+// both sides is the gate's environment, never the change, and is GATE-BLIND with the test's name.
+// A base without a green CI gate keeps the comparison: what it fails, the head may fail too.
+func TestTheGateIsBlindOnAFailureBothSidesShareOverABaseCIPassed(t *testing.T) {
+	shared := "--- FAIL: TestRealTreeIsAdjudicated\nFAIL\tgithub.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/quality/trufflehogscan\n"
+	head := gateSide(t, map[string]string{"secrets": shared, "pkg": ""})
+	base := gateSide(t, map[string]string{"secrets": shared, "pkg": ""})
+	run := func(baseCI string) (string, int) {
+		cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "tools", "heavy-gate", "gate-verdict.sh"), head, base)
+		cmd.Env = append(os.Environ(), "GATE_BASE_CI="+baseCI)
+		return exitOf(t, cmd)
+	}
+	if out, code := run("green"); code != 1 || !strings.Contains(out, "GATE-BLIND") || !strings.Contains(out, "TestRealTreeIsAdjudicated") || !strings.Contains(out, "VERDICT RED") {
+		t.Errorf("gate-verdict.sh exited %d on a failure both sides share over a base whose CI passed, want 1 with GATE-BLIND naming the test:\n%s", code, out)
+	}
+	if out, code := run("not-green"); code != 0 || !strings.Contains(out, "VERDICT GREEN") {
+		t.Errorf("gate-verdict.sh exited %d on a failure both sides share over a base without a green CI, want 0:\n%s", code, out)
+	}
+	if out, code := run(""); code != 2 || !strings.Contains(out, "GATE_BASE_CI") {
+		t.Errorf("gate-verdict.sh exited %d without GATE_BASE_CI, want 2 naming it:\n%s", code, out)
+	}
+}
+
+// gate-base-ci.sh reads the base's CI gate check on GitHub: green only on a completed success.
+func TestTheGateReadsTheCIGateOfItsBase(t *testing.T) {
+	for _, tc := range []struct {
+		name, runs, want string
+		code             int
+	}{
+		{"success", "completed\tsuccess\n", "green", 0},
+		{"failure", "completed\tfailure\n", "not-green", 0},
+		{"running", "in_progress\t\n", "not-green", 0},
+		{"none", "", "not-green", 0},
+		{"one success among failures", "completed\tfailure\ncompleted\tsuccess\n", "green", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := t.TempDir()
+			gh := "#!/bin/sh\ncase \"$*\" in *commits/" + strings.Repeat("5", 40) + "/check-runs?check_name=CI%20gate*) printf '" + strings.ReplaceAll(tc.runs, "\n", "\\n") + "' ;; *) echo \"unexpected: $*\" >&2; exit 9 ;; esac\n"
+			if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "tools", "heavy-gate", "gate-base-ci.sh"), strings.Repeat("5", 40))
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+			out, code := exitOf(t, cmd)
+			if code != tc.code || strings.TrimSpace(out) != tc.want {
+				t.Errorf("gate-base-ci.sh = %q, exit %d; want %q, exit %d", out, code, tc.want, tc.code)
+			}
+		})
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\necho 'HTTP 502' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "tools", "heavy-gate", "gate-base-ci.sh"), strings.Repeat("5", 40))
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	if out, code := exitOf(t, cmd); code == 0 || strings.Contains(out, "green") {
+		t.Errorf("gate-base-ci.sh exited %d when GitHub did not answer, want an error and no verdict:\n%s", code, out)
 	}
 }

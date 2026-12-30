@@ -1051,3 +1051,5 @@
 0	TestTheGateStopsWhenASuiteCannotStart	0.20
 0	TestTheGateCollectsEverySuiteOfAPart	0.20
 0	TestTheGateScansSecretsAsAPullRequestOnItsBase	1.60
+0	TestTheGateIsBlindOnAFailureBothSidesShareOverABaseCIPassed	0.05
+0	TestTheGateReadsTheCIGateOfItsBase	0.05
