@@ -34,7 +34,11 @@ while read -r part dir out_file cache suites; do
     complete=false
   fi
   for s in ${suites//,/ }; do
-    case $s in infra-unit | infra-charts | infra-unit-[0-9]* | infra-charts-[0-9]*) suite=infra ;; *) suite=$s ;; esac
+    case $s in
+      infra-unit | infra-charts | infra-unit-[0-9]* | infra-charts-[0-9]*) suite=infra ;;
+      api-db-[0-9]*) suite=api-db ;;
+      *) suite=$s ;;
+    esac
     touch "$out/$suite.fails" "$out/$suite.blind"
     if [ ! -f "$dir/$s.fails" ]; then
       echo "gate-collect.sh: $part ran no $s ($dir)"

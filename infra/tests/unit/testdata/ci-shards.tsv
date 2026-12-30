@@ -1053,3 +1053,5 @@
 0	TestTheGateScansSecretsAsAPullRequestOnItsBase	1.60
 0	TestTheGateIsBlindOnAFailureBothSidesShareOverABaseCIPassed	0.05
 0	TestTheGateReadsTheCIGateOfItsBase	0.05
+0	TestTheGateCollectsTheDatabaseShardsAsOneSuite	0.05
+0	TestTheGateRefusesADatabaseShardItDoesNotKnow	0.30
