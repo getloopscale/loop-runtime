@@ -173,6 +173,15 @@ type StartedRun struct {
 	RunID      string
 }
 
+// UnsettledRun is a workflow run of an environment that has not settled: it is not terminal,
+// still holds its reservation, or its cell has not reported it stopped. The deletion of the
+// environment waits for none to be left before its cells retire it.
+type UnsettledRun struct {
+	RunID    string
+	State    string
+	Terminal bool
+}
+
 // WorkflowRun is a run as the store records it.
 type WorkflowRun struct {
 	RunID               string

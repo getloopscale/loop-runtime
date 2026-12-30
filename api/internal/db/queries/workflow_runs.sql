@@ -22,6 +22,16 @@ FROM workflow_retry(@tenant_id::text, @previous_run_id::uuid, @operation_id::uui
 -- Raises LW003.
 SELECT r.run_id::text AS run_id FROM workflow_run_cancel(@tenant_id::text, @run_id::uuid) AS r;
 
+-- name: UnsettledEnvironmentRuns :many
+-- The runs of the environment that have not settled: not terminal, holding their
+-- reservation, or not reported stopped by their cell. The deletion of the environment waits
+-- for none to be left before its cells retire it. Read on the worker pool (000127).
+SELECT r.run_id::text AS run_id, r.state, (r.terminal_at IS NOT NULL)::boolean AS terminal
+FROM workflow_runs r
+WHERE r.tenant_id = @tenant_id AND r.environment_uid = @environment_uid
+    AND NOT (r.terminal_at IS NOT NULL AND r.reservation_released_at IS NOT NULL AND workflow_run_stopped(r))
+ORDER BY r.run_id;
+
 -- name: ResolveWorkflowRun :one
 -- Raises LW003 or LW005.
 SELECT r.run_id::text AS run_id FROM workflow_run_resolve(@tenant_id::text, @run_id::uuid) AS r;

@@ -517,6 +517,48 @@ func (q *Queries) TickWorkflowRunDeadline(ctx context.Context, db DBTX, runID pg
 	return run_id, err
 }
 
+const unsettledEnvironmentRuns = `-- name: UnsettledEnvironmentRuns :many
+SELECT r.run_id::text AS run_id, r.state, (r.terminal_at IS NOT NULL)::boolean AS terminal
+FROM workflow_runs r
+WHERE r.tenant_id = $1 AND r.environment_uid = $2
+    AND NOT (r.terminal_at IS NOT NULL AND r.reservation_released_at IS NOT NULL AND workflow_run_stopped(r))
+ORDER BY r.run_id
+`
+
+type UnsettledEnvironmentRunsParams struct {
+	TenantID       string      `json:"tenant_id"`
+	EnvironmentUid pgtype.UUID `json:"environment_uid"`
+}
+
+type UnsettledEnvironmentRunsRow struct {
+	RunID    string `json:"run_id"`
+	State    string `json:"state"`
+	Terminal bool   `json:"terminal"`
+}
+
+// The runs of the environment that have not settled: not terminal, holding their
+// reservation, or not reported stopped by their cell. The deletion of the environment waits
+// for none to be left before its cells retire it. Read on the worker pool (000127).
+func (q *Queries) UnsettledEnvironmentRuns(ctx context.Context, db DBTX, arg UnsettledEnvironmentRunsParams) ([]UnsettledEnvironmentRunsRow, error) {
+	rows, err := db.Query(ctx, unsettledEnvironmentRuns, arg.TenantID, arg.EnvironmentUid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []UnsettledEnvironmentRunsRow
+	for rows.Next() {
+		var i UnsettledEnvironmentRunsRow
+		if err := rows.Scan(&i.RunID, &i.State, &i.Terminal); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const workflowRunsAwaitingOutput = `-- name: WorkflowRunsAwaitingOutput :many
 SELECT run_id::text AS run_id FROM workflow_runs WHERE state = 'AwaitingOutput' ORDER BY run_id
 `

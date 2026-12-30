@@ -1403,10 +1403,12 @@ components:
         step:
           type: string
           description: >-
-            the step the deletion is at: stop_deploys, tenant_environments, gitops_paths,
-            project_links, registry_repositories or project_row; "" before the first attempt
+            the step the deletion is at: stop_deploys, delivery_retirement, tenant_environments,
+            gitops_paths, project_links, registry_repositories or project_row; "" before the
+            first attempt. At delivery_retirement the deletion waits for the environment's
+            workflow runs to stop and for each of its cells to retire it.
         attempts: {type: integer}
-        last_error: {type: string, description: the error of the last failed attempt while the deletion retries}
+        last_error: {type: string, description: the error of the last failed attempt while the deletion retries, or what it waits on}
         requested_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
         completed_at: {type: string, format: date-time, nullable: true}

@@ -38,6 +38,9 @@ type ProjectDeleterDeps struct {
 	Repositories      ProjectDeleteRepositories // nil-safe: when nil, the project's repository stays connected
 	Registry          ProjectDeleteRegistry     // nil-safe: when nil, the project's image repositories stay
 	Demands           ProjectDeleteDemands      // nil-safe: when nil, environment_demands rows stay
+	// Retirement deletes the environments the cells' operators deliver before they leave the
+	// tenant. nil-safe: when nil, no environment is registered for delivery (no outbox).
+	Retirement *EnvironmentRetirement
 }
 
 // ProjectDeleteDemands forgets the CPU and memory an environment admitted on its
@@ -108,6 +111,7 @@ type ProjectDeleter struct {
 	repositories      ProjectDeleteRepositories
 	registry          ProjectDeleteRegistry
 	demands           ProjectDeleteDemands
+	retirement        *EnvironmentRetirement
 }
 
 // NewProjectDeleter creates a new ProjectDeleter with all dependencies injected.
@@ -125,12 +129,14 @@ func NewProjectDeleter(deps ProjectDeleterDeps) *ProjectDeleter {
 		repositories:      deps.Repositories,
 		registry:          deps.Registry,
 		demands:           deps.Demands,
+		retirement:        deps.Retirement,
 	}
 }
 
 // Steps of a deletion, in order, as Delete reports them through ProjectDeleteInput.Progress.
 const (
 	StepStopDeploys          = "stop_deploys"
+	StepDeliveryRetirement   = "delivery_retirement"
 	StepTenantEnvironments   = "tenant_environments"
 	StepGitOpsPaths          = "gitops_paths"
 	StepProjectLinks         = "project_links"
@@ -144,17 +150,21 @@ const (
 //
 //  1. stop_deploys: per environment, under its lock, cancel the active builds and the
 //     releases in flight and delete the environment target; then cancel the workflows.
-//  2. tenant_environments: take the environments off the tenant. The operator then deletes
+//  2. delivery_retirement: per environment its cells' operators deliver, the deletion
+//     through the delivery outbox (EnvironmentRetirement): the attempt waits, and is taken
+//     again, until every cell confirmed the retirement. The environment stays on the tenant
+//     until then, because its entry's deletion marker is what the cells retire it under.
+//  3. tenant_environments: take the environments off the tenant. The operator then deletes
 //     their Argo CD Applications, and resources-finalizer takes the workloads down. No prune
 //     sync is asked for: a cell whose Argo CD does not reconcile held every delete on
 //     preprod, after the GitOps paths were gone and before this step (#1011).
-//  3. gitops_paths: remove each environment's path from the tenant's GitOps repository.
+//  4. gitops_paths: remove each environment's path from the tenant's GitOps repository.
 //
 // For the whole project, then:
 //
-//  4. project_links: the scaling configuration and the repository link.
-//  5. registry_repositories: the image repositories the registry holds under the project id (#1018).
-//  6. project_row: the project row. Its builds, releases and rollbacks keep their rows with
+//  5. project_links: the scaling configuration and the repository link.
+//  6. registry_repositories: the image repositories the registry holds under the project id (#1018).
+//  7. project_row: the project row. Its builds, releases and rollbacks keep their rows with
 //     project_ref set to NULL (#908, #909).
 func (d *ProjectDeleter) Delete(ctx context.Context, req ProjectDeleteInput) (*ProjectDeleteOutput, error) {
 	progress := req.Progress
@@ -180,6 +190,25 @@ func (d *ProjectDeleter) Delete(ctx context.Context, req ProjectDeleteInput) (*P
 			return nil, fmt.Errorf("project delete: env %s: %w", env, err)
 		}
 		result.CancelledBuilds += cancelled
+	}
+
+	if d.retirement != nil {
+		progress(StepDeliveryRetirement)
+		// Every environment's deletion is carried as far as it goes on each attempt: one
+		// that waits on its cells does not hold back the others.
+		var waiting []error
+		for _, env := range envs {
+			err := d.retirement.Retire(ctx, req, name, env)
+			switch {
+			case errors.Is(err, ErrDeletionWaiting):
+				waiting = append(waiting, err)
+			case err != nil:
+				return nil, err
+			}
+		}
+		if len(waiting) > 0 {
+			return nil, errors.Join(waiting...)
+		}
 	}
 
 	progress(StepTenantEnvironments)

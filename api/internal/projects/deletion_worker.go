@@ -5,6 +5,7 @@ package projects
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -32,6 +33,9 @@ const (
 	deletionLease          = 10 * time.Minute
 	deletionMinBackoff     = 10 * time.Second
 	deletionMaxBackoff     = 15 * time.Minute
+	// deletionWaitInterval is the wait of an attempt that stopped on ErrDeletionWaiting: the
+	// runs or cells it waits on finish by themselves, so it is not a failure to back off from.
+	deletionWaitInterval = 10 * time.Second
 )
 
 // DeletionWorker carries out project deletions off the request (#1011). It runs on the
@@ -97,7 +101,7 @@ func (w *DeletionWorker) attempt(ctx context.Context, d ports.ProjectDeletion) {
 	_, err := w.Deleter.Delete(attemptCtx, ProjectDeleteInput{
 		TenantID: d.TenantID, ProjectID: d.ProjectID, ProjectName: d.ProjectName,
 		Environment: d.Environment, Environments: d.Environments,
-		DeletedBy: d.RequestedBy, CorrelationID: d.CorrelationID,
+		DeletedBy: d.RequestedBy, CorrelationID: d.CorrelationID, DeletionID: d.ID,
 		Progress: func(s string) {
 			step = s
 			if err := w.Queue.SetStep(ctx, d, s); err != nil {
@@ -105,6 +109,14 @@ func (w *DeletionWorker) attempt(ctx context.Context, d ports.ProjectDeletion) {
 			}
 		},
 	})
+	if errors.Is(err, ErrDeletionWaiting) {
+		next := w.now().Add(deletionWaitInterval)
+		log.Info("project deletion: waiting", "step", step, "reason", err.Error(), "next_attempt_at", next)
+		if derr := w.Queue.Defer(ctx, d, next, err.Error()); derr != nil {
+			log.Error("project deletion: defer", "error", derr)
+		}
+		return
+	}
 	if err != nil {
 		next := w.now().Add(deletionBackoff(d.Attempts))
 		metrics.ProjectDeletionAttemptFailures.WithLabelValues(step).Inc()

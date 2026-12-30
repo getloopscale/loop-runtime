@@ -1061,3 +1061,60 @@ func (f deliveryOutboxFixture) deleteBehindTheCascade(t *testing.T, env ports.De
 		}
 	}
 }
+
+// unsettledRuns lists the environment's runs that have not settled, on the worker role, as
+// the project deletion worker reads them.
+func (f workflowRunFixture) unsettledRuns(t *testing.T, env ports.DeliveryEnvironment) map[string]ports.UnsettledRun {
+	t.Helper()
+	runs, err := f.cell.UnsettledInEnvironment(context.Background(), wfrTenant, env.UID)
+	if err != nil {
+		t.Fatalf("list the unsettled runs of %s: %v", env.UID, err)
+	}
+	out := map[string]ports.UnsettledRun{}
+	for _, r := range runs {
+		out[r.RunID] = r
+	}
+	return out
+}
+
+// The deletion of an environment marks it for its cells only once every run settled. A run
+// open at the deletion is cancelled and stays unsettled while it is Cancelling; a run that
+// failed is terminal but holds its reservation and is not reported stopped; each settles only
+// with its cell's report of the stop, which releases the reservation.
+func TestDeliveryDeletionWaitsForEveryRunToSettle(t *testing.T) {
+	f := newWorkflowRunFixture(t)
+	env, rev := f.environment(t, wfrTenant, "del-settle")
+	open := f.start(t, startRequest(wfrTenant, env, rev, "del-settle-open", "agent"))
+	f.running(t, open.RunID)
+	failed := f.start(t, startRequest(wfrTenant, env, rev, "del-settle-failed", "agent"))
+	f.running(t, failed.RunID)
+	r := reportOf(failed.RunID, ports.RunCellCreate)
+	r.JobCondition, r.ConditionOf = ports.JobConditionFailed, wfrJob
+	f.report(t, r)
+	f.deleteEnvironment(t, env)
+
+	if _, err := f.cell.Cancel(asTenant(wfrTenant), wfrTenant, open.RunID); err != nil {
+		t.Fatalf("cancel the open run on the worker role: %v", err)
+	}
+	unsettled := f.unsettledRuns(t, env)
+	if run, ok := unsettled[open.RunID]; !ok || run.Terminal || run.State != string(ports.WorkflowRunCancelling) {
+		t.Fatalf("the cancelled run reads %+v (listed %v), want it unsettled and Cancelling", run, ok)
+	}
+	if run, ok := unsettled[failed.RunID]; !ok || !run.Terminal {
+		t.Fatalf("the failed run reads %+v (listed %v), want it unsettled and terminal", run, ok)
+	}
+
+	f.stopped(t, open.RunID)
+	if got := f.get(t, open.RunID); got.State != ports.WorkflowRunCancelled || !got.ReservationReleased {
+		t.Fatalf("after the stop the cancelled run is %s, released %v", got.State, got.ReservationReleased)
+	}
+	unsettled = f.unsettledRuns(t, env)
+	if _, ok := unsettled[open.RunID]; ok || len(unsettled) != 1 {
+		t.Fatalf("unsettled after the first stop: %v, want only the failed run", unsettled)
+	}
+
+	f.stopped(t, failed.RunID)
+	if unsettled := f.unsettledRuns(t, env); len(unsettled) != 0 {
+		t.Fatalf("unsettled after both stops: %v, want none", unsettled)
+	}
+}

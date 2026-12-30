@@ -219,6 +219,7 @@ func setupOrchestrator(
 	projectRepositories projects.ProjectDeleteRepositories,
 	tenantRepositories registrycleanup.Repositories,
 	tenantRegistry *tenantregistry.AWS,
+	retirement *projects.EnvironmentRetirement,
 ) *OrchestratorDeps {
 	// The orchestrator builds its OWN project store for the deploy-time
 	// EnsureProject path (`loopscale deploy <new-name>`). It is wired through the same
@@ -595,6 +596,7 @@ func setupOrchestrator(
 		Repositories:      projectRepositories,
 		Registry:          projectRegistry,
 		Demands:           &store.PostgresEnvironmentDemandCleaner{DB: dbAdapter},
+		Retirement:        retirement,
 	})
 
 	// ArgoCD sync callback activator — processes webhook from ArgoCD Notifications.

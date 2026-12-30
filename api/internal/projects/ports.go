@@ -18,6 +18,10 @@ type ProjectDeleteInput struct {
 	Environments  []string
 	DeletedBy     string
 	CorrelationID string
+	// DeletionID is the project deletion this attempt carries out (project_deletions.id). The
+	// deletion of an environment registered for delivery is recorded in the outbox under an
+	// operation derived from it, the same on every attempt.
+	DeletionID string
 	// Progress, when set, is told each step as the deletion reaches it.
 	Progress func(step string)
 }
