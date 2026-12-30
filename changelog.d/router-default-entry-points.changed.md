@@ -1,0 +1,1 @@
+`web` and `websecure` are now the routers' default entry points, so a route or Ingress that names no entry point is served on them alone and no longer on the API, metrics or preview entry points. (#1967)
