@@ -375,3 +375,149 @@ func TestTheTokenCheckIsInstalledAndRunsEveryDay(t *testing.T) {
 		t.Errorf("staging:nightly does not install and enable loop-runtime-staging-tokens.timer")
 	}
 }
+
+// fakeOpenAI stands in for the OpenAI API: it accepts only the key it is given and records
+// the Authorization header of each GET /v1/models.
+type fakeOpenAI struct {
+	mu       sync.Mutex
+	accepted string
+	auths    []string
+}
+
+func (f *fakeOpenAI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
+		http.NotFound(w, r)
+		return
+	}
+	f.auths = append(f.auths, r.Header.Get("Authorization"))
+	if r.Header.Get("Authorization") != "Bearer "+f.accepted {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error": {"code": "invalid_api_key"}}`))
+		return
+	}
+	_, _ = w.Write([]byte(`{"object": "list", "data": []}`))
+}
+
+// openAIKeyEnv is alarmEnv with the host's issued keys file holding key, checked against openai.
+func openAIKeyEnv(t *testing.T, issues, openai *httptest.Server, key string) []string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "platform-issued-keys.json")
+	if err := os.WriteFile(file, []byte(`{"data-plane-openai-api-key": "`+key+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return append(alarmEnv(t, issues), "PLATFORM_ISSUED_KEYS_FILE="+file, "ALARM_OPENAI_API="+openai.URL)
+}
+
+// The OpenAI key of staging expired on 2026-12-30 and four journeys failed with errors that
+// never named it (#1987): the check names the refusal, raises the alarm and fails.
+func TestAnOpenAIKeyTheAPIRejectsRaisesTheKeyAlarmAndFails(t *testing.T) {
+	issues := &fakeIssues{}
+	server := httptest.NewServer(issues)
+	defer server.Close()
+	openai := &fakeOpenAI{accepted: "sk-live-key"}
+	api := httptest.NewServer(openai)
+	defer api.Close()
+
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra/staging/alarm.sh"), "check-openai-key")
+	cmd.Env = openAIKeyEnv(t, server, api, "sk-expired-key")
+	out, err := cmd.CombinedOutput()
+
+	if err == nil {
+		t.Fatalf("a rejected key passed the check:\n%s", out)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if last := lines[len(lines)-1]; !strings.HasPrefix(last, "OpenAI key rejected (401)") {
+		t.Errorf("the last line does not name the refusal: %q", last)
+	}
+	if len(openai.auths) != 1 || openai.auths[0] != "Bearer sk-expired-key" {
+		t.Errorf("the check sent %q to GET /v1/models, want the issued key once", openai.auths)
+	}
+	if len(issues.issues) != 1 || issues.issues[0].Title != "staging alarm: openai-key" {
+		t.Fatalf("a rejected key raised %+v", issues.issues)
+	}
+	report := issues.issues[0].Comments[0]
+	if !strings.Contains(report, "OpenAI key rejected (401)") || !strings.Contains(report, "data-plane-openai-api-key") {
+		t.Errorf("the alarm does not say which key was rejected: %q", report)
+	}
+	if strings.Contains(report, "sk-expired-key") || strings.Contains(string(out), "sk-expired-key") {
+		t.Errorf("the check leaks the key:\n%s\n%s", out, report)
+	}
+}
+
+func TestAnOpenAIKeyTheAPIAcceptsClearsTheKeyAlarm(t *testing.T) {
+	issues := &fakeIssues{}
+	server := httptest.NewServer(issues)
+	defer server.Close()
+	openai := &fakeOpenAI{accepted: "sk-live-key"}
+	api := httptest.NewServer(openai)
+	defer api.Close()
+	runAlarm(t, alarmEnv(t, server), "raise", "openai-key", "OpenAI key rejected (401)")
+
+	out := runAlarm(t, openAIKeyEnv(t, server, api, "sk-live-key"), "check-openai-key")
+
+	if len(openai.auths) != 1 {
+		t.Errorf("the check called GET /v1/models %d times, want 1", len(openai.auths))
+	}
+	if len(issues.issues) != 1 || issues.issues[0].State != "closed" {
+		t.Fatalf("an accepted key left %+v\n%s", issues.issues, out)
+	}
+}
+
+// Any answer but 200 and 401 is no verdict on the key: the check fails with the status and
+// leaves the key alarm alone.
+func TestAnOpenAIAnswerThatIsNoVerdictFailsTheCheckWithItsStatus(t *testing.T) {
+	issues := &fakeIssues{}
+	server := httptest.NewServer(issues)
+	defer server.Close()
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer api.Close()
+
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra/staging/alarm.sh"), "check-openai-key")
+	cmd.Env = openAIKeyEnv(t, server, api, "sk-live-key")
+	out, err := cmd.CombinedOutput()
+
+	if err == nil || !strings.Contains(string(out), "HTTP 503") {
+		t.Fatalf("a 503 from OpenAI passed or was not named: %v\n%s", err, out)
+	}
+	if len(issues.issues) != 0 {
+		t.Errorf("a 503 raised the key alarm: %+v", issues.issues)
+	}
+}
+
+// On staging the platform's OpenAI key comes only from the host's file: without it the key is
+// the seed's placeholder and the same four journeys fail, so the check fails and says how to
+// write the file.
+func TestAHostWithoutTheIssuedKeysFileFailsTheKeyCheck(t *testing.T) {
+	issues := &fakeIssues{}
+	server := httptest.NewServer(issues)
+	defer server.Close()
+	openai := &fakeOpenAI{accepted: "sk-live-key"}
+	api := httptest.NewServer(openai)
+	defer api.Close()
+	absent := filepath.Join(t.TempDir(), "platform-issued-keys.json")
+
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra/staging/alarm.sh"), "check-openai-key")
+	cmd.Env = append(alarmEnv(t, server), "PLATFORM_ISSUED_KEYS_FILE="+absent, "ALARM_OPENAI_API="+api.URL)
+	out, err := cmd.CombinedOutput()
+
+	if err == nil {
+		t.Fatalf("a host without %s passed the check:\n%s", absent, out)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	last := lines[len(lines)-1]
+	for _, want := range []string{absent, "data-plane-openai-api-key", "platform-issued-keys.sh"} {
+		if !strings.Contains(last, want) {
+			t.Errorf("the last line does not say %q: %q", want, last)
+		}
+	}
+	if len(openai.auths) != 0 {
+		t.Errorf("the check called OpenAI without a key: %q", openai.auths)
+	}
+	if len(issues.issues) != 1 || issues.issues[0].Title != "staging alarm: openai-key" {
+		t.Errorf("a missing key file raised %+v", issues.issues)
+	}
+}

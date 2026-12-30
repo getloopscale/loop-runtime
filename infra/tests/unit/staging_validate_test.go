@@ -96,6 +96,8 @@ func (h *validateHarness) validate(args ...string) (string, error) {
 		"VALIDATE_CLEAR_CMD=true",
 		"VALIDATE_SUITE_CMD="+suiteCmd,
 		"VALIDATE_SCREENS_CMD="+screensCmd,
+		// staging's check of the host's OpenAI key (alarm.sh check-openai-key) passes.
+		"VALIDATE_ALARM_SCRIPT="+h.script("alarm", "exit 0\n"),
 	)
 	cmd.Env = append(cmd.Env, h.extraEnv...)
 	out, err := cmd.CombinedOutput()
@@ -695,5 +697,40 @@ func TestStagingDeployTimerLooksForANewHeadEveryMinute(t *testing.T) {
 	}
 	if !regexp.MustCompile(`(?m)^OnUnitInactiveSec=1min$`).Match(data) {
 		t.Errorf("loop-runtime-staging-deploy.timer does not look for a new head every minute:\n%s", data)
+	}
+}
+
+// A round on a platform whose OpenAI key is refused stops before the journeys and says so in
+// its status, where it used to fail four journeys with errors that never named the key (#1987).
+func TestAStagingRoundStopsOnARejectedOpenAIKey(t *testing.T) {
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	alarm := filepath.Join(dir, "alarm.sh")
+	body := "echo \"$*\" >>" + calls + "\necho 'alarm openai-key: opened #1'\n" +
+		"echo 'OpenAI key rejected (401): renew data-plane-openai-api-key' >&2\nexit 1\n"
+	if err := os.WriteFile(alarm, []byte("#!/usr/bin/env bash\n"+body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := newValidateHarness(t)
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("status-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	run := runValidate(t, "infra/staging/validate.sh", []string{validatedSHA}, "DEPLOY_GITHUB_API="+h.server.URL,
+		"DEPLOY_STATUS_TOKEN_FILE="+token, "VALIDATE_DEV_IMAGES_LEFT_DIR="+t.TempDir(), "VALIDATE_ALARM_SCRIPT="+alarm)
+
+	if run.err == nil {
+		t.Fatalf("a round validated a platform whose OpenAI key is refused\n%s", run.out)
+	}
+	if got, _ := os.ReadFile(calls); strings.TrimSpace(string(got)) != "check-openai-key" {
+		t.Errorf("the round ran the alarm script with %q, want check-openai-key once", got)
+	}
+	if run.groups != "" {
+		t.Errorf("journey groups ran with a refused key: %q", run.groups)
+	}
+	state, description := lastImpactStatus(readStatuses(t, run.dir), "staging/validate")
+	if state != "failure" || !strings.Contains(description, "OpenAI key rejected (401)") {
+		t.Errorf("staging/validate is %s %q, want failure naming the refused key", state, description)
 	}
 }
