@@ -278,73 +278,91 @@ MonFinal == CASE Witness = 1 -> 4 [] Witness = 2 -> 3 [] Witness = 3 -> 4 [] Wit
 PendCreate(a) == att[a].kind = "unit" /\ att[a].st \in {"admitted", "executing"}
 StoredNow(a) == att[a].st # "stored" /\ att'[a].st = "stored"
 
-MonNext ==
-  CASE Witness = 1 ->
+\* MonEvent(k) is the event that takes the monitor of the witness under check from step
+\* k - 1 to step k.
+MonEvent(k) ==
+  CASE Witness = 1 /\ k = 1 ->
          \* CREATE admitted, closing, storage during closing, namespace finalized after drain
-         IF mon = 0 /\ \E a \in Attempts : PendCreate(a) /\ auth'.phase = "Closing" /\ auth.phase = "Open" THEN 1
-         ELSE IF mon = 1 /\ \E a \in Attempts : att[a].kind = "unit" /\ StoredNow(a) /\ auth.phase = "Closing" THEN 2
-         ELSE IF mon = 2 /\ auth.phase = "Closing" /\ auth'.phase = "Drained" THEN 3
-         ELSE IF mon = 3 /\ ns.app # "Gone" /\ ns'.app = "Gone" THEN 4 ELSE mon
-    [] Witness = 2 ->
+         \E a \in Attempts : PendCreate(a) /\ auth'.phase = "Closing" /\ auth.phase = "Open"
+    [] Witness = 1 /\ k = 2 -> \E a \in Attempts : att[a].kind = "unit" /\ StoredNow(a) /\ auth.phase = "Closing"
+    [] Witness = 1 /\ k = 3 -> auth.phase = "Closing" /\ auth'.phase = "Drained"
+    [] Witness = 1 /\ k = 4 -> ns.app # "Gone" /\ ns'.app = "Gone"
+    [] Witness = 2 /\ k = 1 ->
          \* 5xx answered, the same attempt stores later, resolved by reading its UID
-         IF mon = 0 /\ \E a \in Attempts : att[a].st = "admitted" /\ att'[a].st = "executing" THEN 1
-         ELSE IF mon = 1 /\ \E a \in Attempts : att[a].st = "executing" /\ att'[a].st = "stored" THEN 2
-         ELSE IF mon = 2 /\ \E a \in Attempts : a \in pend /\ a \notin pend' /\ att[a].st = "stored" THEN 3 ELSE mon
-    [] Witness = 3 ->
+         \E a \in Attempts : att[a].st = "admitted" /\ att'[a].st = "executing"
+    [] Witness = 2 /\ k = 2 -> \E a \in Attempts : att[a].st = "executing" /\ att'[a].st = "stored"
+    [] Witness = 2 /\ k = 3 -> \E a \in Attempts : a \in pend /\ a \notin pend' /\ att[a].st = "stored"
+    [] Witness = 3 /\ k = 1 ->
          \* issuance admitted, closing, late storage of the Secret, collected with the namespace
-         IF mon = 0 /\ \E a \in Attempts : att[a].prod = "cm" /\ att[a].st = "sent" /\ att'[a].st = "admitted" THEN 1
-         ELSE IF mon = 1 /\ auth.phase = "Open" /\ auth'.phase = "Closing" /\ \E a \in Attempts : att[a].prod = "cm" /\ att[a].st \in {"admitted", "executing"} THEN 2
-         ELSE IF mon = 2 /\ \E a \in Attempts : att[a].prod = "cm" /\ StoredNow(a) THEN 3
-         ELSE IF mon = 3 /\ \E d \in Units : secret[d] # NoUnit /\ secret'[d] = NoUnit /\ ns.app # "Active" THEN 4 ELSE mon
-    [] Witness = 4 ->
+         \E a \in Attempts : att[a].prod = "cm" /\ att[a].st = "sent" /\ att'[a].st = "admitted"
+    [] Witness = 3 /\ k = 2 ->
+         auth.phase = "Open" /\ auth'.phase = "Closing" /\ \E a \in Attempts : att[a].prod = "cm" /\ att[a].st \in {"admitted", "executing"}
+    [] Witness = 3 /\ k = 3 -> \E a \in Attempts : att[a].prod = "cm" /\ StoredNow(a)
+    [] Witness = 3 /\ k = 4 -> \E d \in Units : secret[d] # NoUnit /\ secret'[d] = NoUnit /\ ns.app # "Active"
+    [] Witness = 4 /\ k = 1 ->
          \* DELETE accepted with a finalizer, reuse of that content refused, removal after
-         IF mon = 0 /\ \E u \in Units : st[u] = "Retiring" /\ st'[u] = "Terminating" THEN 1
-         ELSE IF mon = 1 /\ \E d \in Revs, u \in Units : st[u] = "Terminating" /\ snap[d]["srv"] = NoUnit /\ snap'[d]["srv"] # NoUnit
-                               /\ u[2] = "srv" /\ Content(u[1], "srv") = Content(d, "srv") /\ snap'[d]["srv"] # u THEN 2
-         ELSE IF mon = 2 /\ \E u \in Units : st[u] = "Terminating" /\ st'[u] = "Gone" THEN 3 ELSE mon
-    [] Witness = 5 ->
+         \E u \in Units : st[u] = "Retiring" /\ st'[u] = "Terminating"
+    [] Witness = 4 /\ k = 2 ->
+         \E d \in Revs, u \in Units : st[u] = "Terminating" /\ snap[d]["srv"] = NoUnit /\ snap'[d]["srv"] # NoUnit
+           /\ u[2] = "srv" /\ Content(u[1], "srv") = Content(d, "srv") /\ snap'[d]["srv"] # u
+    [] Witness = 4 /\ k = 3 -> \E u \in Units : st[u] = "Terminating" /\ st'[u] = "Gone"
+    [] Witness = 5 /\ k = 1 ->
          \* L1 decides, L2 takes over and writes, L1's late write is refused, L2's stays
-         IF mon = 0 /\ plan["L1"].u = NoUnit /\ plan'["L1"].u # NoUnit THEN 1
-         ELSE IF mon = 1 /\ auth'.gen = 2 /\ auth.gen = 1 THEN 2
-         ELSE IF mon = 2 /\ auth.applied = 1 /\ auth'.applied = 2 THEN 3
-         ELSE IF mon = 3 /\ plan["L1"].u # NoUnit /\ plan'["L1"].u = NoUnit /\ retired' = retired THEN 4 ELSE mon
-    [] Witness = 6 ->
+         plan["L1"].u = NoUnit /\ plan'["L1"].u # NoUnit
+    [] Witness = 5 /\ k = 2 -> auth'.gen = 2 /\ auth.gen = 1
+    [] Witness = 5 /\ k = 3 -> auth.applied = 1 /\ auth'.applied = 2
+    [] Witness = 5 /\ k = 4 -> plan["L1"].u # NoUnit /\ plan'["L1"].u = NoUnit /\ retired' = retired
+    [] Witness = 6 /\ k = 1 ->
          \* KEDA and HPA decide, limits and pause change, both writes land late
-         IF mon = 0 /\ \E u \in Units : sc[u].kd # -1 /\ sc'[u].hd # -1 /\ sc[u].hd = -1 THEN 1
-         ELSE IF mon = 0 /\ \E u \in Units : sc[u].hd # -1 /\ sc'[u].kd # -1 /\ sc[u].kd = -1 THEN 1
-         ELSE IF mon = 1 /\ \E u \in Units : sc[u].kd # -1 /\ sc[u].hd # -1 /\ sc'[u].mode # sc[u].mode THEN 2
-         ELSE IF mon = 2 /\ ~pz.eff /\ pz'.eff /\ \E u \in Units : sc[u].kd # -1 /\ sc[u].hd # -1 THEN 3
-         ELSE IF mon = 3 /\ \E u \in Units : (sc[u].kd # -1 \/ sc[u].hd # -1) /\ sc'[u].kd = -1 /\ sc'[u].hd = -1 THEN 4
-         ELSE mon
-    [] Witness = 7 ->
+         \/ \E u \in Units : sc[u].kd # -1 /\ sc'[u].hd # -1 /\ sc[u].hd = -1
+         \/ \E u \in Units : sc[u].hd # -1 /\ sc'[u].kd # -1 /\ sc[u].kd = -1
+    [] Witness = 6 /\ k = 2 -> \E u \in Units : sc[u].kd # -1 /\ sc[u].hd # -1 /\ sc'[u].mode # sc[u].mode
+    [] Witness = 6 /\ k = 3 -> ~pz.eff /\ pz'.eff /\ \E u \in Units : sc[u].kd # -1 /\ sc[u].hd # -1
+    [] Witness = 6 /\ k = 4 -> \E u \in Units : (sc[u].kd # -1 \/ sc[u].hd # -1) /\ sc'[u].kd = -1 /\ sc'[u].hd = -1
+    [] Witness = 7 /\ k = 1 ->
          \* 20 certified, 50 published, loss, second loss during recovery, exact recertification of 20, resume
-         IF mon = 0 /\ cn.vstep = 1 /\ cn.pub = 2 /\ cn.w # 0 /\ cn'.w = 0 THEN 1
-         ELSE IF mon = 1 /\ cn.phase = "recovering" /\ cn.w # 0 /\ cn'.w = 0 THEN 2
-         ELSE IF mon = 2 /\ cn'.vgen = cn'.gen /\ cn.vgen # cn.gen /\ cn'.vstep = 1 THEN 3
-         ELSE IF mon = 3 /\ cn.phase = "recovering" /\ cn'.phase = "progress" THEN 4
-         ELSE IF mon = 4 /\ cn'.vstep = 2 /\ cn.vstep = 1 THEN 5 ELSE mon
-    [] Witness = 8 ->
+         cn.vstep = 1 /\ cn.pub = 2 /\ cn.w # 0 /\ cn'.w = 0
+    [] Witness = 7 /\ k = 2 -> cn.phase = "recovering" /\ cn.w # 0 /\ cn'.w = 0
+    [] Witness = 7 /\ k = 3 -> cn'.vgen = cn'.gen /\ cn.vgen # cn.gen /\ cn'.vstep = 1
+    [] Witness = 7 /\ k = 4 -> cn.phase = "recovering" /\ cn'.phase = "progress"
+    [] Witness = 7 /\ k = 5 -> cn'.vstep = 2 /\ cn.vstep = 1
+    [] Witness = 8 /\ k = 1 ->
          \* routers diverge, a request to a draining root, retirement blocked until it ends and every router drains
-         IF mon = 0 /\ rt["R1"] # rt["R2"] /\ \E q \in inflight' \ inflight : q[2] \notin Eff(CurCfg) THEN 1
-         ELSE IF mon = 1 /\ \E q \in inflight \ inflight' : q[2] \notin Eff(CurCfg) THEN 2
-         ELSE IF mon = 2 /\ rt'["R1"] = rt'["R2"] /\ rt["R1"] # rt["R2"] THEN 3
-         ELSE IF mon = 3 /\ retired' # retired THEN 4 ELSE mon
-    [] Witness = 9 ->
+         rt["R1"] # rt["R2"] /\ \E q \in inflight' \ inflight : q[2] \notin Eff(CurCfg)
+    [] Witness = 8 /\ k = 2 -> \E q \in inflight \ inflight' : q[2] \notin Eff(CurCfg)
+    [] Witness = 8 /\ k = 3 -> rt'["R1"] = rt'["R2"] /\ rt["R1"] # rt["R2"]
+    [] Witness = 8 /\ k = 4 -> retired' # retired
+    [] Witness = 9 /\ k = 1 ->
          \* confirmation, answer lost, local failure, restoration, requery, reconciliation
-         IF mon = 0 /\ core.answer = "none" /\ core'.answer = "lost" /\ core'.active # core.active THEN 1
-         ELSE IF mon = 1 /\ wk'.bad # wk.bad THEN 2
-         ELSE IF mon = 2 /\ dec.phase = "promoting" /\ dec'.phase = "compensating" THEN 3
-         ELSE IF mon = 3 /\ dec.phase = "compensating" /\ dec'.phase = "compensated" THEN 4
-         ELSE IF mon = 4 /\ dec.known = "none" /\ dec'.known = "confirmed" THEN 5
-         ELSE IF mon = 5 /\ dec'.confirmed # dec.confirmed THEN 6 ELSE mon
-    [] Witness = 10 ->
+         core.answer = "none" /\ core'.answer = "lost" /\ core'.active # core.active
+    [] Witness = 9 /\ k = 2 -> wk'.bad # wk.bad
+    [] Witness = 9 /\ k = 3 -> dec.phase = "promoting" /\ dec'.phase = "compensating"
+    [] Witness = 9 /\ k = 4 -> dec.phase = "compensating" /\ dec'.phase = "compensated"
+    [] Witness = 9 /\ k = 5 -> dec.known = "none" /\ dec'.known = "confirmed"
+    [] Witness = 9 /\ k = 6 -> dec'.confirmed # dec.confirmed
+    [] Witness = 10 /\ k = 1 ->
          \* A confirmed, B in recovery, C arrives, B's certification refused late, C prepared, C active
-         IF mon = 0 /\ dec.candidate = 2 /\ cn.phase = "progress" /\ cn'.phase = "recovering" THEN 1
-         ELSE IF mon = 1 /\ core.desired = 2 /\ core'.desired = 3 THEN 2
-         ELSE IF mon = 2 /\ core.cert.rev = 2 /\ core'.answer = "rejected" /\ core.answer = "none" THEN 3
-         ELSE IF mon = 3 /\ snap[3]["srv"] = NoUnit /\ snap'[3]["srv"] # NoUnit THEN 4
-         ELSE IF mon = 4 /\ core'.active = 3 /\ core.active # 3 THEN 5 ELSE mon
-    [] OTHER -> mon
+         dec.candidate = 2 /\ cn.phase = "progress" /\ cn'.phase = "recovering"
+    [] Witness = 10 /\ k = 2 -> core.desired = 2 /\ core'.desired = 3
+    [] Witness = 10 /\ k = 3 -> core.cert.rev = 2 /\ core'.answer = "rejected" /\ core.answer = "none"
+    [] Witness = 10 /\ k = 4 -> snap[3]["srv"] = NoUnit /\ snap'[3]["srv"] # NoUnit
+    [] Witness = 10 /\ k = 5 -> core'.active = 3 /\ core.active # 3
+    [] OTHER -> FALSE
+
+MonNext == IF mon < MonFinal /\ MonEvent(mon + 1) THEN mon + 1 ELSE mon
+
+\* WitnessGuide prunes the search of a witness: no event of its interleaving happens before
+\* the events that come before it there. A witness configuration checks it as its
+\* ACTION_CONSTRAINT, so TLC explores only the behaviors that keep the order (on 600e15aa8
+\* witness 10 took 294,949 distinct states with it and 2,420,568 without it).
+\*
+\* The guide is safe by construction. A witness asks whether one behavior of Spec reaches
+\* the end of its interleaving, and a constraint only removes states, so every trace TLC finds
+\* under it is a behavior of Spec. A wrong guide can only make the witness unreachable, and
+\* then the check fails loudly; it can never hide a violation of a safety or liveness
+\* property, because no safety, mutant or progress configuration uses it. The deep profile
+\* checks each witness again without the guide.
+WitnessGuide == \A k \in 2..MonFinal : mon < k - 1 => ~MonEvent(k)
 
 Mon == mon' = MonNext
 

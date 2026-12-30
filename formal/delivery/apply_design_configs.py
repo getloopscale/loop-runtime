@@ -126,7 +126,7 @@ CHECKS = []
 OP_FAILURES = {'handoff': 1, 'handoff-deep': 2, 'progress-handoff': 1}
 
 def cfg(name, scen, off=(), invs=None, props=None, spec='Spec', witness=0, feasible=None, evidence=None,
-        comment='', expect='pass'):
+        comment='', expect='pass', constraint=None, deep=False):
     mech, nrev, nsteps, ml, na, fe, ev = SCEN[scen]
     # scale-objects takes two steps of the scale chain in the quick profile and
     # three in the deep one. The deletion mutants violate with two; the
@@ -146,9 +146,10 @@ def cfg(name, scen, off=(), invs=None, props=None, spec='Spec', witness=0, feasi
     if spec == 'Spec': L.append('VIEW View')
     if invs: L.append('INVARIANTS ' + ' '.join(invs))
     if props: L.append('PROPERTIES ' + ' '.join(props))
+    if constraint: L.append('ACTION_CONSTRAINT ' + constraint)
     L.append('CHECK_DEADLOCK FALSE')
     open(os.path.join(OUT, f'apply-design-{name}.cfg'), 'w').write('\n'.join(L) + '\n')
-    CHECKS.append((name, scen, expect))
+    CHECKS.append((name, 'deep' if deep or scen.endswith('-deep') else 'quick', expect))
 
 
 # Mutants: guard off -> (scenario, kind, name). kind inv = invariant, prop = property.
@@ -243,9 +244,17 @@ def emit_all():
             props=[p] if k == 'prop' else None,
             comment=f'Mutant: {why} ({" and ".join(off)} = FALSE). Must violate {p}.',
             expect=('invariant:' if k == 'inv' else 'property:') + p)
+    # A witness searches only the behaviors that keep the order of its interleaving
+    # (WitnessGuide in ApplyDesign.tla); the deep profile searches it again without the guide.
     for w, s in WITNESSES.items():
-        cfg(f'witness-{w}', s, witness=w, invs=['WitnessUnreached'],
-            comment=f'Interleaving {w} of section 11.3: its monitor reaches the end (WitnessUnreached violated).',
+        cfg(f'witness-{w}', s, witness=w, invs=['WitnessUnreached'], constraint='WitnessGuide',
+            comment=f'Interleaving {w} of section 11.3: its monitor reaches the end (WitnessUnreached violated),\n'
+                    'searched in the order of the interleaving (WitnessGuide).',
+            expect='invariant:WitnessUnreached')
+    for w, s in WITNESSES.items():
+        cfg(f'witness-{w}-unguided-deep', s, witness=w, invs=['WitnessUnreached'], deep=True,
+            comment=f'Interleaving {w} of section 11.3 without WitnessGuide: its monitor reaches the end\n'
+                    '(WitnessUnreached violated) in a search of every behavior.',
             expect='invariant:WitnessUnreached')
     cfg('progress-converge', 'progress-clean', spec='FairSpec', props=['Converges', 'RetirementCompletes'],
         comment='Executable intent without failures: converges for good and unprotected roots are retired.')
@@ -327,7 +336,7 @@ def emit_all():
         props=['LostStaysPending'], comment='Without evidence the deletion stays pending, reserve kept, no ACK.')
 
 emit_all()
-# The check.sh lines: deep scenarios run in the deep profile only.
+# The check.sh lines: deep scenarios and the unguided witnesses run in the deep profile only.
 with open(os.path.join(OUT, 'apply-design-checks.txt'), 'w') as f:
-    for name, scen, expect in CHECKS:
-        f.write(f"{'deep' if scen.endswith('-deep') else 'quick'} apply-design-{name} {expect}\n")
+    for name, profile, expect in CHECKS:
+        f.write(f"{profile} apply-design-{name} {expect}\n")

@@ -887,6 +887,7 @@
 2	TestNoCellLoadBalancerFailsTheOrigins	0.01
 2	TestNothingAppliedAsksForTheExternalSecretsV1beta1API	0.10
 2	TestOnlyCIsPushAndTheWarmerSaveTheToolDownloads	1.00
+2	TestOnlyTheQuickWitnessesOfApplyDesignSearchUnderTheGuide	1.00
 2	TestOnlyThePRBotJobsReadTheBotKey	0.01
 2	TestOpenBaoGivesTheGatewayIssuerAServerCertificateForTheGatewayServiceOnly	10.23
 2	TestOpenBaoInitIsNotRunAgainWhenWhatItRendersDidNotChange	0.26

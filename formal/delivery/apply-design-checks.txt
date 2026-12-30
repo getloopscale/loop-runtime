@@ -115,6 +115,16 @@ quick apply-design-witness-7 invariant:WitnessUnreached
 quick apply-design-witness-8 invariant:WitnessUnreached
 quick apply-design-witness-9 invariant:WitnessUnreached
 quick apply-design-witness-10 invariant:WitnessUnreached
+deep apply-design-witness-1-unguided-deep invariant:WitnessUnreached
+deep apply-design-witness-2-unguided-deep invariant:WitnessUnreached
+deep apply-design-witness-3-unguided-deep invariant:WitnessUnreached
+deep apply-design-witness-4-unguided-deep invariant:WitnessUnreached
+deep apply-design-witness-5-unguided-deep invariant:WitnessUnreached
+deep apply-design-witness-6-unguided-deep invariant:WitnessUnreached
+deep apply-design-witness-7-unguided-deep invariant:WitnessUnreached
+deep apply-design-witness-8-unguided-deep invariant:WitnessUnreached
+deep apply-design-witness-9-unguided-deep invariant:WitnessUnreached
+deep apply-design-witness-10-unguided-deep invariant:WitnessUnreached
 quick apply-design-progress-converge pass
 quick apply-design-progress-held-reported pass
 quick apply-design-progress-held-unreported property:HeldIsReported
