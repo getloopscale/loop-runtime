@@ -521,27 +521,7 @@ func extractStepOutputs(wfObject map[string]interface{}) map[string]map[string]s
 		if display == "" {
 			continue
 		}
-		outputs, ok := node["outputs"].(map[string]interface{})
-		if !ok {
-			continue
-		}
-		params, ok := outputs["parameters"].([]interface{})
-		if !ok {
-			continue
-		}
-		paramMap := make(map[string]string)
-		for _, p := range params {
-			pm, ok := p.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			name, _ := pm["name"].(string)
-			value, _ := pm["value"].(string)
-			if name == "" {
-				continue
-			}
-			paramMap[name] = value
-		}
+		paramMap := nodeParameters(node)
 		if len(paramMap) > 0 {
 			out[display] = paramMap
 		}
@@ -570,4 +550,56 @@ func (cfg WorkflowSubmitterConfig) infraParams() InfraParams {
 		SyftImage:             cfg.SyftImage,
 		Env:                   cfg.Env, // T1.1 of plan 2026-06-01-p1-security-hardening (sec-010)
 	}
+}
+
+// nodeParameters is the output parameters of one node of a workflow's status, by name, or
+// an empty map when it has none.
+func nodeParameters(node map[string]interface{}) map[string]string {
+	paramMap := make(map[string]string)
+	outputs, ok := node["outputs"].(map[string]interface{})
+	if !ok {
+		return paramMap
+	}
+	params, ok := outputs["parameters"].([]interface{})
+	if !ok {
+		return paramMap
+	}
+	for _, p := range params {
+		pm, ok := p.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		name, _ := pm["name"].(string)
+		value, _ := pm["value"].(string)
+		if name == "" {
+			continue
+		}
+		paramMap[name] = value
+	}
+	return paramMap
+}
+
+// templateOutputs is the output parameters of the Pod or Retry node that ran template, by
+// name, or nil when no such node has any. A node is known by its templateName: the
+// displayName of a workflow's root node is the workflow's name, so a workflow whose
+// entrypoint is the template itself has no node named after it.
+func templateOutputs(wfObject map[string]interface{}, template string) map[string]string {
+	status, _ := wfObject["status"].(map[string]interface{})
+	nodes, _ := status["nodes"].(map[string]interface{})
+	for _, raw := range nodes {
+		node, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if t, _ := node["type"].(string); t != "Pod" && t != "Retry" {
+			continue
+		}
+		if name, _ := node["templateName"].(string); name != template {
+			continue
+		}
+		if params := nodeParameters(node); len(params) > 0 {
+			return params
+		}
+	}
+	return nil
 }

@@ -5,6 +5,7 @@ package argo
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -120,7 +121,9 @@ func TestSubmittingAnSBOMScanWritesItsWorkflowAndItsOwnSecretOnce(t *testing.T) 
 // succeeded, image gone when the scan exited 3, and failed otherwise.
 func TestAnSBOMScanResultReadsTheWorkflowsEnd(t *testing.T) {
 	pod := func(phase, exit string) map[string]any {
-		return map[string]any{"type": "Pod", "displayName": sbomScanStep, "phase": phase, "message": "exit " + exit,
+		// The root node, named after the Workflow, as Argo names it.
+		return map[string]any{"type": "Pod", "displayName": "loop-runtime-sbom-k-0", "templateName": sbomScanStep,
+			"phase": phase, "message": "exit " + exit,
 			"outputs": map[string]any{"exitCode": exit, "parameters": []any{
 				map[string]any{"name": "sbom_s3_key", "value": "sbom/k.cdx.json"},
 				map[string]any{"name": "sbom_format", "value": "cyclonedx-json"},
@@ -133,7 +136,7 @@ func TestAnSBOMScanResultReadsTheWorkflowsEnd(t *testing.T) {
 			status["finishedAt"] = finished
 		}
 		if node != nil {
-			status["nodes"] = map[string]any{"n1": node}
+			status["nodes"] = map[string]any{"loop-runtime-sbom-k-0": node}
 		}
 		return map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "Workflow", "status": status}
 	}
@@ -246,4 +249,28 @@ func syftPrinting(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	return fmt.Sprintf("cat '%s' >&2; exit 1", path)
+}
+
+// Argo names the one node of a scan after the Workflow, not after its template: the scan's
+// template is the Workflow's entrypoint, so its Pod node is the root node, whose displayName
+// is the Workflow's name. testdata/workflows/sbom-scan-succeeded.json has the shape Argo
+// v4.0.3 gives a finished scan on staging's build cluster. The node's fields and naming are
+// those of the root and Pod nodes of build workflow loop-runtime-build-build-bfb1725ed50dd640
+// (2026-12-30), and the controller logged the same name for the scan's node ("letting display
+// name to be nodeName"). The output values are made up.
+func TestAnSBOMScanReadsItsOutputsFromTheNodeArgoGivesIt(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "workflows", "sbom-scan-succeeded.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var object map[string]any
+	if err := json.Unmarshal(raw, &object); err != nil {
+		t.Fatal(err)
+	}
+	got, err := sbomScanResultOf(object)
+	want := SBOMScanResult{State: SBOMScanSucceeded, S3Key: "sbom/tn-9cae52429de3830b/e1441139b5465088cccd.cdx.json",
+		Format: "cyclonedx-json", ComponentCount: 57}
+	if err != nil || got != want {
+		t.Errorf("result = %+v, %v; want %+v", got, err, want)
+	}
 }

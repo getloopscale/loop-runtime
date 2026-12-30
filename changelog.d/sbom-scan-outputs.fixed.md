@@ -1,0 +1,1 @@
+A release image's SBOM scan that succeeds is now recorded as ready: its outputs were read from a node named after the scan's template, which Argo never creates, so every scan that succeeded was recorded as failed with "the scan succeeded without its outputs". (#1963)
