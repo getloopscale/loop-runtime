@@ -305,5 +305,50 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "a weighted route carries the revision header", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "spec, routes, err := shape(o.Manifest, false)", To: "spec, routes, err := shape(o.Manifest, true)"}},
 			CaughtBy: []string{"TestAWeightedRouteCarriesNoRevisionHeader"}, Cause: "want ErrSnapshotInvalid"},
+		{Name: "a twin is derived for an instance that already serves", Edits: []mutationtest.Edit{
+			{File: "preview.go", From: "\treturn p.Serving[w.Name] != p.Roots[w.Name]\n", To: "\treturn true\n"}},
+			CaughtBy: []string{"TestAServingInstanceGetsNoTwin"}, Cause: "want none"},
+		{Name: "a server that scales to zero gets a twin", Edits: []mutationtest.Edit{
+			{File: "preview.go", From: "\tif w.MinReplicas == nil || *w.MinReplicas < 1 {\n\t\treturn false\n\t}\n", To: ""}},
+			CaughtBy: []string{"TestOnlyADirectServerWithAFloorGetsATwin"}, Cause: "direct-scale-to-zero"},
+		{Name: "a progressive server gets a twin", Edits: []mutationtest.Edit{
+			{File: "preview.go", From: "w.Role != RoleServer || w.Delivery != DeliveryDirect {", To: "w.Role != RoleServer {"}},
+			CaughtBy: []string{"TestOnlyADirectServerWithAFloorGetsATwin"}, Cause: "canary-manual"},
+		{Name: "the domain unit's routes get no twin", Edits: []mutationtest.Edit{
+			{File: "preview.go", From: "\t\t\tif w, ok := leadsTo[r.RefersTo[0]]; ok {\n\t\t\t\tleadsTo[r.Name] = w\n\t\t\t}\n", To: ""}},
+			CaughtBy: []string{"TestACandidateServerGetsATwinOfEachStableRoute"}, Cause: "want one for each"},
+		{Name: "a twin leads to the serving instance", Edits: []mutationtest.Edit{
+			{File: "preview.go", From: "Serving: with(p.Serving, w.Name, p.Roots[w.Name])", To: "Serving: p.Serving"}},
+			CaughtBy: []string{"TestACandidateServerGetsATwinOfEachStableRoute"}, Cause: "want the candidate's"},
+		{Name: "a twin hangs from its routes root", Edits: []mutationtest.Edit{
+			{File: "preview.go", From: "out = append(out, SnapshotObject{Root: w.Name, Manifest: twin})", To: "out = append(out, SnapshotObject{Root: o.Root, Manifest: twin})"}},
+			CaughtBy: []string{"TestACandidateServerGetsATwinOfEachStableRoute"}, Cause: "want the workload's"},
+		{Name: "a twin keeps the public entry points", Edits: []mutationtest.Edit{
+			{File: "preview.go", From: "\tif err := unstructured.SetNestedStringSlice(twin, []string{PreviewEntryPoint}, \"spec\", \"entryPoints\"); err != nil {", To: "\tif err := unstructured.SetNestedStringSlice(twin, eps, \"spec\", \"entryPoints\"); err != nil {"}},
+			CaughtBy: []string{"TestACandidateServerGetsATwinOfEachStableRoute"}, Cause: "is on entry points"},
+		{Name: "a twin matches no instance header", Edits: []mutationtest.Edit{
+			{File: "preview.go", From: "\t\troute[\"match\"] = \"Host(`\" + host + \"`) && Header(`\" + InstanceHeader + \"`, `\" + id + \"`)\"\n", To: "\t\troute[\"match\"] = \"Host(`\" + host + \"`)\"\n"}},
+			CaughtBy: []string{"TestACandidateServerGetsATwinOfEachStableRoute"}, Cause: "with the candidate's instance header"},
+		{Name: "a twin keeps the stable route's TLS option", Edits: []mutationtest.Edit{
+			{File: "preview.go", From: "map[string]any{\"name\": opts.TLSOption, \"namespace\": opts.RouterNamespace}, \"spec\", \"tls\", \"options\")", To: "map[string]any{}, \"spec\", \"tls\", \"x\")"}},
+			CaughtBy: []string{"TestACandidateServerGetsATwinOfEachStableRoute"}, Cause: "want traefik/preview"},
+		{Name: "a stable route on any entry point is twinned", Edits: []mutationtest.Edit{
+			{File: "preview.go", From: "\tif len(eps) == 0 || slices.ContainsFunc(eps, func(ep string) bool { return !cellapi.IsIngressEntryPoint(ep) }) {", To: "\tif false && (len(eps) == 0 || slices.ContainsFunc(eps, func(ep string) bool { return !cellapi.IsIngressEntryPoint(ep) })) {"}},
+			CaughtBy: []string{"TestAStableRouteTheTwinCannotFollowIsRefused"}, Cause: "on preview"},
+		{Name: "a match of more than one host is twinned", Edits: []mutationtest.Edit{
+			{File: "preview.go", From: "\t\tif c == '`' || c == '(' || c == ')' || c == ' ' || c == '&' || c == '|' {", To: "\t\tif c == 0 {"}},
+			CaughtBy: []string{"TestAStableRouteTheTwinCannotFollowIsRefused"}, Cause: "matching two hosts"},
+		{Name: "a twin needs no router settings", Edits: []mutationtest.Edit{
+			{File: "preview.go", From: "\tif opts.RouterNamespace == \"\" || opts.TLSOption == \"\" {", To: "\tif opts.RouterNamespace == \"\" && opts.TLSOption == \"\" {"}},
+			CaughtBy: []string{"TestATwinNeedsTheRoutersSettings"}, Cause: "want one"},
+		{Name: "a twin's name is not bounded", Edits: []mutationtest.Edit{
+			{File: "preview.go", From: "\tif len(name) <= validation.DNS1123LabelMaxLength {", To: "\tif true {"}},
+			CaughtBy: []string{"TestPreviewRouteNameIsABoundedLabel"}, Cause: "want at most 63"},
+		{Name: "two long names share a twin name", Edits: []mutationtest.Edit{
+			{File: "preview.go", From: "\tsum := sha256.Sum256([]byte(stable))", To: "\tsum := sha256.Sum256([]byte(stable[:8]))"}},
+			CaughtBy: []string{"TestPreviewRouteNameIsABoundedLabel"}, Cause: "share twin name"},
+		{Name: "a list holding preview is taken for a twin", Edits: []mutationtest.Edit{
+			{File: "preview.go", From: "\treturn len(entryPoints) == 1 && entryPoints[0] == PreviewEntryPoint", To: "\treturn slices.Contains(entryPoints, PreviewEntryPoint)"}},
+			CaughtBy: []string{"TestIsPreviewIsExactlyThePreviewEntryPoint"}, Cause: "IsPreview([preview websecure])"},
 	})
 }
