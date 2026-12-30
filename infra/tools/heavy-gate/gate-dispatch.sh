@@ -55,6 +55,11 @@ done < <(find "$src" -name go.sum -not -path '*/node_modules/*' -exec awk '$1 ~ 
 for part in "$@"; do
   job=$name-$side-$part
   git_env=HEAVY_RUN_GIT=1
+  # The operators part and the database shards take no slot of fewer than 5 CPUs: on a 2 CPU slot
+  # of the ops host their go tests passed timeouts a runner slot passes (2026-12-30), and the
+  # verdict depended on the slot drawn. A heavy-run older than HEAVY_RUN_MIN_CPUS ignores it.
+  floor=HEAVY_RUN_MIN_CPUS=
+  case $part in operators | api-db-*) floor=HEAVY_RUN_MIN_CPUS=5 ;; esac
   case $part in
     operators) suites="build operators" ;;
     ops) suites="ops secrets" git_env="HEAVY_RUN_GIT=1 HEAVY_RUN_GIT_DEPTH=0 HEAVY_RUN_GIT_BASE=$base" ;;
@@ -71,8 +76,8 @@ for part in "$@"; do
   fi
   [ ! -e "$root/$job" ] || heavy-run clean "$job"
   cp -a "$src" "$root/$job"
-  # shellcheck disable=SC2086 # $git_env and $extra are lists of VAR=value words
-  nohup env $git_env $extra heavy-run "$job" "$image" env GATE_SUITES="$suites" GATE_BASE="$base" \
+  # shellcheck disable=SC2086 # $git_env, $floor and $extra are lists of VAR=value words
+  nohup env $git_env $floor $extra heavy-run "$job" "$image" env GATE_SUITES="$suites" GATE_BASE="$base" \
     bash /work/infra/tools/heavy-gate/gate-job.sh > "/tmp/$job.out" 2>&1 < /dev/null &
   echo "$part $root/$job /tmp/$job.out $keep ${suites// /,}" >> "$manifest"
 done

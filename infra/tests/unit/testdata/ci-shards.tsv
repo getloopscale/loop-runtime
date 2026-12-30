@@ -1061,6 +1061,7 @@
 0	TestTheGateRunsEveryShardOfAPackageAtOnce	0.60
 0	TestTheGateChecksTheChangelogFragments	0.15
 0	TestTheGateGivesOpsTheWholeHistoryOfTheBase	0.20
+0	TestTheGateGivesTheOperatorsAndDatabasePartsAFloorOfFiveCPUs	0.50
 0	TestTheGateStopsWhenASuiteCannotStart	0.20
 0	TestTheGateCollectsEverySuiteOfAPart	0.20
 0	TestTheGateScansSecretsAsAPullRequestOnItsBase	1.60

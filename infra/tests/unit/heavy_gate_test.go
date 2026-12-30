@@ -511,7 +511,7 @@ func dispatchPart(t *testing.T, src, gomod, part string) (string, string, string
 	}
 	bin := t.TempDir()
 	ran := filepath.Join(t.TempDir(), "ran")
-	stand := "#!/bin/sh\necho \"HEAVY_RUN_GIT=$HEAVY_RUN_GIT HEAVY_RUN_GIT_DEPTH=$HEAVY_RUN_GIT_DEPTH HEAVY_RUN_GIT_BASE=$HEAVY_RUN_GIT_BASE $*\" >> " + ran + "\necho \"heavy-run: $1 exited 0\"\n"
+	stand := "#!/bin/sh\necho \"HEAVY_RUN_GIT=$HEAVY_RUN_GIT HEAVY_RUN_GIT_DEPTH=$HEAVY_RUN_GIT_DEPTH HEAVY_RUN_GIT_BASE=$HEAVY_RUN_GIT_BASE HEAVY_RUN_MIN_CPUS=$HEAVY_RUN_MIN_CPUS $*\" >> " + ran + "\necho \"heavy-run: $1 exited 0\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "heavy-run"), []byte(stand), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -745,6 +745,21 @@ func TestTheGateGivesOpsTheWholeHistoryOfTheBase(t *testing.T) {
 	_, manifest, out, code = dispatchPart(t, t.TempDir(), t.TempDir(), "operators")
 	if code != 0 || !strings.Contains(manifest, "GATE_SUITES=build operators") || strings.Contains(manifest, "HEAVY_RUN_GIT_DEPTH=0") {
 		t.Errorf("the operators part was not dispatched as build and operators on develop's tip (exit %d):\n%s\n%s", code, manifest, out)
+	}
+}
+
+// The operators part and the database shards never take a slot of fewer than 5 CPUs: on a 2 CPU
+// slot of the ops host their go tests passed their timeouts where a runner slot passes them, so
+// the verdict would depend on the slot the part drew. The other parts take any slot.
+func TestTheGateGivesTheOperatorsAndDatabasePartsAFloorOfFiveCPUs(t *testing.T) {
+	for part, floor := range map[string]string{"operators": "5", "api-db-0": "5", "api-db-4": "5", "pkg": "", "ops": ""} {
+		_, manifest, out, code := dispatchPart(t, t.TempDir(), t.TempDir(), part)
+		if code != 0 {
+			t.Fatalf("gate-dispatch.sh %s exited %d:\n%s", part, code, out)
+		}
+		if want := "HEAVY_RUN_MIN_CPUS=" + floor + " "; !strings.Contains(manifest, want) {
+			t.Errorf("the %s part was not dispatched with %q:\n%s", part, want, manifest)
+		}
 	}
 }
 
