@@ -1,0 +1,1 @@
+A first deploy that the platform refuses, because it failed, was cancelled or was superseded before it became active, is no longer served. Its route and its pods are removed. Before, the public URL kept sending requests to the pods of the refused revision. (#1952)

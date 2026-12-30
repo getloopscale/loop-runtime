@@ -64,12 +64,18 @@ func (a *Applier) retire(ctx context.Context, release *loopruntimev1.Environment
 // retireConfirmed takes the next step of the retirement of the roots no revision uses, with
 // the routes of the confirmed revision read from its copy (snapshotCopy): the step of
 // a release whose own revision ended, once Settle gave its candidate up. A record with a
-// candidate, or with no confirmed revision, retires nothing.
+// candidate retires nothing. A record with no confirmed revision is a first revision the
+// API ended: nothing replaces its roots, and no router serves a confirmed instance, so its
+// roots are retired, the routing ones first, with no routes to wait for (#1952;
+// RefusedRevisionIsRetired of formal/delivery/FirstRoute.tla).
 func (a *Applier) retireConfirmed(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (reconcile.Result, error) {
 	env, ns := Environment(release), release.Namespace
 	rec, ok, err := a.Roots.Lookup(ctx, env)
-	if err != nil || !ok || rec.Candidate != 0 || rec.Confirmed == 0 {
+	if err != nil || !ok || rec.Candidate != 0 {
 		return reconcile.Result{}, err
+	}
+	if rec.Confirmed == 0 {
+		return a.retireUnused(ctx, release, rec, nil, nil)
 	}
 	raw, err := a.snapshotCopy(ctx, ns, env, rec.Confirmed)
 	if err != nil {
@@ -145,8 +151,13 @@ func (a *Applier) retireUnused(ctx context.Context, release *loopruntimev1.Envir
 		// still serve them.
 		return a.deleteStep(ctx, env, end[0].name)
 	case len(decide) > 0:
-		if converged, res, err := a.routesConverged(ctx, release, served, servedErr); !converged || err != nil {
-			return res, err
+		// With nothing confirmed no router serves an instance to wait for. The routing roots
+		// went first, but a router may lead to a root decided now until it drops the route:
+		// the revision was refused, so nothing it serves is owed (#1952).
+		if rec.Confirmed != 0 {
+			if converged, res, err := a.routesConverged(ctx, release, served, servedErr); !converged || err != nil {
+				return res, err
+			}
 		}
 		return a.decideRetirement(ctx, env, decide[0].name)
 	case len(end) > 0:

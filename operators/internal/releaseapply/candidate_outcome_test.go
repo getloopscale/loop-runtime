@@ -125,11 +125,17 @@ func TestAnEndedCandidateIsGivenUpAndItsRevisionStalls(t *testing.T) {
 			if rec := f.record(t); rec.Confirmed != 0 || rec.Candidate != 0 {
 				t.Fatalf("record confirmed %d candidate %d, want nothing confirmed and no candidate", rec.Confirmed, rec.Candidate)
 			}
+			// The passes after the give up retire the roots of a first revision, which nothing
+			// confirmed replaces (#1952); then the revision stalls and nothing is written again.
+			for pass := 0; pass < 4; pass++ {
+				f.applyRead(t)
+			}
+			stalledWith(t, f, releaseapply.ReasonRevisionEnded)
 			before := f.objectWrites()
 			f.applyRead(t)
 			stalledWith(t, f, releaseapply.ReasonRevisionEnded)
 			if got := f.objectWrites(); got != before {
-				t.Fatalf("the pass after the candidate was given up wrote %d objects", got-before)
+				t.Fatalf("a pass after the roots of the given up candidate were retired wrote %d objects", got-before)
 			}
 		})
 	}

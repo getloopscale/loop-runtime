@@ -452,6 +452,10 @@ check route-without-replica-service RouteHysteresis invariant:Reachable 5
 check first-route FirstRoute pass 5
 check first-route-without-ready-endpoints FirstRoute invariant:TrafficReachesOnlyReadyPods 5
 check first-route-without-route-first FirstRoute property:FirstDeployActivates 5
+# A candidate the API ended with nothing confirmed has its route, then its instance, retired
+# (#1952).
+check first-route-without-retire-refused FirstRoute property:RefusedRevisionIsRetired 5
+check first-route-without-route-first-out FirstRoute invariant:NoRouteToAGoneInstance 5
 
 # Postgres restore, old API processes and cell rebuild (phase 8 of #1062). The
 # witnesses must be violated: each shows the safe model reaches its case. The

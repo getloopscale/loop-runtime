@@ -873,6 +873,16 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the retirement of a given up candidate reads its copy as canonical JSON", Edits: []mutationtest.Edit{
 		{File: "routeprobe.go", From: "\tsnap, err := parseStoredSnapshot(raw)\n\tif err != nil {\n\t\treturn reconcile.Result{}, fmt.Errorf(\"the copy of the confirmed revision", To: "\tsnap, err := celldelivery.ParseSnapshot(raw)\n\tif err != nil {\n\t\treturn reconcile.Result{}, fmt.Errorf(\"the copy of the confirmed revision"}},
 		CaughtBy: []string{"TestTheRootsOfAGivenUpCandidateAreRetiredWhileItsRevisionHasEnded"}, Cause: "the copy of the confirmed revision 1"},
+	{Name: "a refused first revision retires nothing", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "\tif rec.Confirmed == 0 {\n\t\treturn a.retireUnused(ctx, release, rec, nil, nil)\n\t}", To: "\tif rec.Confirmed == 0 {\n\t\treturn reconcile.Result{}, nil\n\t}"}},
+		CaughtBy: []string{"TestARefusedFirstRevisionIsNoLongerServed"}, Cause: "an IngressRoute still leads to"},
+	{Name: "an instance is retired with no probe while a revision is confirmed", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "\t\tif rec.Confirmed != 0 {\n\t\t\tif converged, res, err := a.routesConverged(", To: "\t\tif false {\n\t\t\tif converged, res, err := a.routesConverged("}},
+		CaughtBy: []string{"TestTheReplacedInstanceIsRetiredOnlyOnceTheRouteServesTheNewOne", "TestNoProbeRetiresNothing"},
+		Cause:    "want Retained"},
+	{Name: "a refused first revision is said to be served by every router", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "\t\tif rec.Confirmed != 0 {\n\t\t\tif converged, res, err := a.routesConverged(", To: "\t\tif true {\n\t\t\tif converged, res, err := a.routesConverged("}},
+		CaughtBy: []string{"TestARefusedFirstRevisionIsNoLongerServed"}, Cause: "has RouteConverged True"},
 	{Name: "the record of a restore reads the copy as canonical JSON", Edits: []mutationtest.Edit{
 		{File: "restore.go", From: "\tsnap, err := parseStoredSnapshot(raw)\n\tif err != nil {\n\t\treturn err\n\t}\n\tif err := a.Roots.Written(", To: "\tsnap, err := celldelivery.ParseSnapshot(raw)\n\tif err != nil {\n\t\treturn err\n\t}\n\tif err := a.Roots.Written("}},
 		CaughtBy: []string{"TestAnAbandonedCandidateIsRestoredFromAGzipCopy"}, Cause: "abandon revision 2 over a gzip copy"},
