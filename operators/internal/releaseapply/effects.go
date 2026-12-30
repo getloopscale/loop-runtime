@@ -442,16 +442,15 @@ func (a *Applier) applyObjects(ctx context.Context, w *barrier.Writer, release *
 // have prepared a candidate,
 // which only the record names yet, and no watch event would bring the release back. The
 // record's revisions go on the status, conditional on the pass's read, and the next pass
-// starts at once; a release that moved since is read again by that pass, whose Settle
-// restates the record first.
+// starts at once. A release that moved since refuses the write, as certify's does, and the
+// pass that reads it again restates the record first, in Settle.
 func (a *Applier) restateAfter(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (reconcile.Result, error) {
 	st := *release.Status.DeepCopy()
 	changed, err := a.restate(ctx, release, &st)
 	if err != nil || !changed {
 		return reconcile.Result{}, err
 	}
-	err = a.RecordStatus(ctx, release, st)
-	if err != nil && !errors.Is(err, barrier.ErrApplyConflict) {
+	if err := a.RecordStatus(ctx, release, st); err != nil {
 		return reconcile.Result{}, err
 	}
 	return reconcile.Result{RequeueAfter: nextStep}, nil

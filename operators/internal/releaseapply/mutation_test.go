@@ -334,7 +334,7 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the reconciler leaves a status held by an attempt", Edits: []mutationtest.Edit{
 		{File: "reconciler.go", From: "if barrier.HeldByAttempts(release, \"status\") {", To: "if false && barrier.HeldByAttempts(release, \"status\") {"}},
 		CaughtBy: []string{"TestTheReconcilerHandsBackAStatusLeftWithAnAttempt"},
-		Cause:    "before it handed the status back"},
+		Cause:    "the pass after the cut hand back"},
 	{Name: "the reconciler's intent goes around the barrier", Edits: []mutationtest.Edit{
 		{File: "reconciler.go", From: "r.Effects.RecordStatus(ctx, release, d.Status)", To: "RecordStatus(ctx, r.Client, release, d.Status)"}},
 		CaughtBy: []string{"TestTheReconcilersStatusWritesGoThroughTheBarrier"},
@@ -863,7 +863,10 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestTheStatusRestatesTheRevisionsOfTheRecord"}, Cause: "revision 1 prepared"},
 	{Name: "a pass with no component to certify leaves the prepared candidate off the status", Edits: []mutationtest.Edit{
 		{File: "componenthealth.go", From: "\t\treturn a.restateAfter(ctx, release)\n", To: "\t\treturn reconcile.Result{}, nil\n"}},
-		CaughtBy: []string{"TestTheStatusRestatesTheRevisionsOfTheRecord"}, Cause: "revision 1 prepared"},
+		CaughtBy: []string{"TestARevisionWithNoComponentIsNamedByThePassThatPreparesIt"}, Cause: "once revision 1 is prepared"},
+	{Name: "the pass that names the prepared candidate waits for the health read", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\tif restated {\n\t\treturn reconcile.Result{RequeueAfter: nextStep}, nil\n\t}\n", To: "\t_ = restated\n"}},
+		CaughtBy: []string{"TestThePassThatNamesThePreparedCandidateAsksForTheNextAtOnce"}, Cause: "asked for the next pass after"},
 	{Name: "a stall leaves the prepared candidate off the status", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tchanged, err := a.restate(ctx, release, &st)\n\tif err != nil {\n\t\treturn reconcile.Result{}, err\n\t}\n\tchanged = setCondition(", To: "\tchanged := false\n\tchanged = setCondition("}},
 		CaughtBy: []string{"TestAStallAfterThePreparationNamesTheCandidate"}, Cause: "after the stall"},

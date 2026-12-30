@@ -78,8 +78,9 @@ func (p passes) pass() {
 }
 
 // event runs the passes one watch event starts: the first, then each one the pass before
-// asked for, until a pass asks for none. No pass runs that the reconciler did not ask for,
-// so a pass that leaves the status behind the record and asks for nothing shows.
+// asked for at once (NextStep), until a pass asks for none, or only for a later read of the
+// health. No pass runs that the reconciler did not ask for at once, so a pass that leaves the
+// status behind the record and asks for nothing shows.
 func (p passes) event() {
 	p.t.Helper()
 	for range 50 {
@@ -87,7 +88,7 @@ func (p passes) event() {
 		if err != nil {
 			p.t.Fatalf("reconcile: %v", err)
 		}
-		if res.RequeueAfter <= 0 && !res.Requeue {
+		if res.RequeueAfter != releaseapply.NextStep && !res.Requeue {
 			return
 		}
 	}
@@ -169,7 +170,7 @@ func TestTheStatusNeverNamesARevisionTheRecordDoesNotHold(t *testing.T) {
 // stall's own write: no other pass follows a stall.
 func TestAStallAfterThePreparationNamesTheCandidate(t *testing.T) {
 	f := effectsFor(t, faults{})
-	foreignConfigMap(t, f, nil)
+	foreignObject(t, f, nil)
 	if err := f.apply(t); err != nil {
 		t.Fatal(err)
 	}
@@ -377,4 +378,46 @@ func TestAnOperatorThatDoesNotKnowTheRestatedRevisionsKeepsOperating(t *testing.
 	if c, k := revisionsOnTheWire(t, p.key); c != 0 || k != 1 {
 		t.Fatalf("status confirmedRevision %d candidateRevision %d after the roll forward, want the record's 0 and 1", c, k)
 	}
+}
+
+// A revision with no component to certify (the fixture's snapshot holds no workload root) is
+// named on the status by the pass that prepares it, as one with components is.
+func TestARevisionWithNoComponentIsNamedByThePassThatPreparesIt(t *testing.T) {
+	f := effectsFor(t, faults{})
+	p := reconcilerFor(t, f)
+	p.created()
+	if rec := f.record(t); rec.Confirmed != 0 || rec.Candidate != 1 {
+		t.Fatalf("record confirmed %d candidate %d, want revision 1 prepared", rec.Confirmed, rec.Candidate)
+	}
+	if c, k := revisionsOnTheWire(t, p.key); c != 0 || k != 1 {
+		t.Fatalf("status confirmedRevision %d candidateRevision %d, want the record's 0 and 1 once revision 1 is prepared", c, k)
+	}
+}
+
+// The pass that prepares a candidate and names it on the status asks for the next pass at
+// once: that write is the pass's own, and the watch no longer delivers it.
+func TestThePassThatNamesThePreparedCandidateAsksForTheNextAtOnce(t *testing.T) {
+	f := effectsFor(t, faults{snapshot: func(ns string) []byte { return imageSnapshot(t, ns, strings.Repeat("a", 64)) }})
+	p := reconcilerFor(t, f)
+	for range 50 {
+		res, err := p.r.Reconcile(context.Background(), reconcile.Request{NamespacedName: p.key})
+		if err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+		rec, ok, err := f.roots.Lookup(context.Background(), releaseapply.Environment(f.release))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok || rec.Candidate != 1 {
+			continue
+		}
+		if c, k := revisionsOnTheWire(t, p.key); c != 0 || k != 1 {
+			t.Fatalf("status confirmedRevision %d candidateRevision %d after the pass that prepared revision 1, want 0 and 1", c, k)
+		}
+		if res.RequeueAfter != releaseapply.NextStep {
+			t.Fatalf("the pass that named the prepared revision 1 asked for the next pass after %v, want %v", res.RequeueAfter, releaseapply.NextStep)
+		}
+		return
+	}
+	t.Fatal("no pass of 50 prepared revision 1")
 }
