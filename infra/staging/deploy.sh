@@ -228,15 +228,23 @@ monotonic() {
 # this run releases it and hands the head back to the deploy timer when it is done. A reboot
 # counts, since systemd forgets the rebuild's last exit with the boot. When the emulator started
 # before the last rebuild ended, that rebuild left it without the clusters: the run fails, and
-# starts no other rebuild, which would run again every time this one failed. A rebuild never
-# runs during a deploy: both hold the same lock.
+# starts no other rebuild, which would run again every time this one failed.
+#
+# The comparison holds only while no rebuild runs: a running rebuild has restarted the emulator,
+# which is then newer than the last rebuild's exit, and the run would start a second one. The
+# deploy unit and the rebuild unit take the same lock, so a deploy never runs during a rebuild; a
+# run that finds one running anyway was started without the lock, and fails before it compares.
 ensure_clusters() {
-  local listed missing="" cluster emulator_started rebuild_ended
+  local listed missing="" cluster emulator_started rebuild_ended rebuild_state
   listed=$(emulator_clusters) || fail "could not list the emulator's EKS clusters; is $EMULATOR_UNIT running?"
   for cluster in $STAGING_CLUSTERS; do
     grep -qxF "$cluster" <<<"$listed" || missing+=" $cluster"
   done
   [[ -z "$missing" ]] && return 0
+  rebuild_state=$($SYSTEMCTL show --property=ActiveState --value "$REBUILD_UNIT") && [[ -n "$rebuild_state" ]] \
+    || fail "could not read the ActiveState of $REBUILD_UNIT (got '${rebuild_state:-}')"
+  [[ "$rebuild_state" == inactive || "$rebuild_state" == failed ]] \
+    || fail "${1:0:7}: the EKS clusters$missing are gone and $REBUILD_UNIT is $rebuild_state: a deploy runs only under /run/loop-runtime-staging-platform.lock, which a running rebuild holds, so this run was started without it"
   emulator_started=$(monotonic ActiveEnterTimestampMonotonic "$EMULATOR_UNIT")
   rebuild_ended=$(monotonic ExecMainExitTimestampMonotonic "$REBUILD_UNIT")
   (( emulator_started > 0 )) || fail "${1:0:7}: the EKS clusters$missing are gone and $EMULATOR_UNIT has not started this boot"

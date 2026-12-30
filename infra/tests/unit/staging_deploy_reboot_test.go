@@ -13,8 +13,9 @@ import (
 
 // rebootHarness is a deploy harness whose emulator lists only the clusters given, and whose
 // systemctl records each call and answers the monotonic timestamps of the emulator's start and
-// of the rebuild's last exit from the two files it returns. They start as after a reboot: the
-// emulator started this boot, and no rebuild ran yet.
+// of the rebuild's last exit from the two files it returns, and the rebuild's ActiveState from
+// rebuildStateFile. They start as after a reboot: the emulator started this boot, and no rebuild
+// ran yet nor runs now.
 func rebootHarness(t *testing.T, clusters string) (h *deployHarness, systemctlCalls, emulatorStarted, rebuildEnded string) {
 	t.Helper()
 	h = newDeployHarness(t)
@@ -25,19 +26,26 @@ func rebootHarness(t *testing.T, clusters string) (h *deployHarness, systemctlCa
 	rebuildEnded = filepath.Join(dir, "rebuild-ended")
 	writeTimestamp(t, emulatorStarted, "40000000")
 	writeTimestamp(t, rebuildEnded, "0")
+	writeTimestamp(t, rebuildStateFile(systemctlCalls), "inactive")
 	systemctl := filepath.Join(dir, "fake-systemctl")
 	script := fmt.Sprintf(`#!/usr/bin/env bash
 echo "$*" >> %q
 case "$*" in
   "show --property=ActiveEnterTimestampMonotonic --value aws-emulator.service") cat %q ;;
   "show --property=ExecMainExitTimestampMonotonic --value loop-runtime-staging-rebuild.service") cat %q ;;
+  "show --property=ActiveState --value loop-runtime-staging-rebuild.service") cat %q ;;
 esac
-`, systemctlCalls, emulatorStarted, rebuildEnded)
+`, systemctlCalls, emulatorStarted, rebuildEnded, rebuildStateFile(systemctlCalls))
 	if err := os.WriteFile(systemctl, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	h.extraEnv = append(h.extraEnv, "DEPLOY_SYSTEMCTL="+systemctl)
 	return h, systemctlCalls, emulatorStarted, rebuildEnded
+}
+
+// rebuildStateFile is where rebootHarness's systemctl reads the rebuild's ActiveState from.
+func rebuildStateFile(systemctlCalls string) string {
+	return filepath.Join(filepath.Dir(systemctlCalls), "rebuild-state")
 }
 
 func writeTimestamp(t *testing.T, path, microseconds string) {
@@ -198,5 +206,43 @@ func TestStagingDeployFailsWithoutARebuildWhenTheEmulatorDoesNotAnswer(t *testin
 	}
 	if !strings.Contains(out, "could not list the emulator's EKS clusters") {
 		t.Errorf("the failure does not name the listing:\n%s", out)
+	}
+}
+
+// A running rebuild restarts the emulator, so while it runs the emulator is newer than the last
+// rebuild's exit and the comparison would start a second rebuild. Only the shared lock keeps a
+// deploy from running then; a run that finds the rebuild running anyway fails before comparing.
+func TestStagingDeployFailsWhileTheRebuildRuns(t *testing.T) {
+	for _, state := range []string{"activating", "active", "deactivating", "reloading"} {
+		t.Run(state, func(t *testing.T) {
+			h, calls, _, _ := rebootHarness(t, "")
+			writeTimestamp(t, rebuildStateFile(calls), state)
+			h.commit(stagingPins + "# change\n")
+			h.artifactsRun("completed", "success")
+
+			out, err := h.deploy()
+			if exitStatus(err) != 1 || rebuildStarts(calls) != 0 {
+				t.Fatalf("a deploy during a rebuild that is %s: exit %d and %d rebuilds started, want 1 and none:\n%s", state, exitStatus(err), rebuildStarts(calls), out)
+			}
+			if strings.Contains(readOrEmpty(calls), "ActiveEnterTimestampMonotonic") {
+				t.Errorf("the run read the emulator's start while the rebuild was %s", state)
+			}
+			if !strings.Contains(out, "loop-runtime-staging-rebuild.service is "+state) || !strings.Contains(out, "loop-runtime-staging-platform.lock") {
+				t.Errorf("the failure does not name the running rebuild and the lock:\n%s", out)
+			}
+		})
+	}
+}
+
+// The rebuild's state is read, not assumed: a systemctl that cannot answer fails the run.
+func TestStagingDeployFailsWhenTheRebuildsStateCannotBeRead(t *testing.T) {
+	h, calls, _, _ := rebootHarness(t, "")
+	writeTimestamp(t, rebuildStateFile(calls), "")
+	h.commit(stagingPins + "# change\n")
+	h.artifactsRun("completed", "success")
+
+	out, err := h.deploy()
+	if exitStatus(err) != 1 || rebuildStarts(calls) != 0 || !strings.Contains(out, "could not read the ActiveState of loop-runtime-staging-rebuild.service") {
+		t.Fatalf("no rebuild state: exit %d and %d rebuilds, want 1 and none, naming the property:\n%s", exitStatus(err), rebuildStarts(calls), out)
 	}
 }
