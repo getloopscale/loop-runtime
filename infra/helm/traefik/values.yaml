@@ -148,6 +148,7 @@ ports:
 # milliseconds, so a healthy pod never comes near it.
 additionalArguments:
   - "--entryPoints.routerapi.address=127.0.0.1:9001/tcp"
+  - "--entryPoints.preview.address=127.0.0.1:9002/tcp"
   - "--entryPoints.websecure.transport.respondingTimeouts.readTimeout=60s"
   - "--entryPoints.websecure.transport.respondingTimeouts.writeTimeout=300s"
   - "--entryPoints.websecure.transport.respondingTimeouts.idleTimeout=600s"
