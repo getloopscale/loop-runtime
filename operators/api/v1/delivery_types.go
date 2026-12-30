@@ -246,7 +246,7 @@ const EnvironmentReleaseFinalizer = "runtime.getloopscale.com/environment-releas
 // +kubebuilder:printcolumn:name="Epoch",type=integer,JSONPath=`.spec.epoch`
 // +kubebuilder:printcolumn:name="Revision",type=integer,JSONPath=`.spec.revision`
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.schemaVersion) || (has(self.status) && has(self.status.schemaVersion))",message="status.schemaVersion stays once set: a writer that does not know it may not write or remove the status"
-// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=5"
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=6"
 type EnvironmentRelease struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
