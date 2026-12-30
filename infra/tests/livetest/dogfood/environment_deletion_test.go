@@ -550,3 +550,42 @@ func TestDistinctEnvironmentEventsRefusesADeliveryItCannotIdentify(t *testing.T)
 		}
 	}
 }
+
+// The environment's objects are looked for on every cell of the run, not only on the cell that
+// delivered it: a deletion that leaves a copy on another cell is not a deletion.
+func TestLabelledObjectsOnCellsNamesTheCellOfEachObject(t *testing.T) {
+	kubectl := answeringKubectl(map[string]string{
+		"--context cell-0 api-resources --verbs=list -o name":                      "pods\nsecrets",
+		"--context cell-0 get pods,secrets -A -l " + deletionSelector + " -o json": objectList(t, object("Secret", deletionApp, "app-env")),
+		discoveryCommand: "pods",
+		"--context cell-1 get pods -A -l " + deletionSelector + " -o json": objectList(t),
+	})
+	got, err := LabelledObjectsOnCells(context.Background(), kubectl, []string{"cell-0", deletionCell}, deletionSelector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"cell-0: Secret " + deletionApp + "/app-env"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("labelled objects %v, want %v", got, want)
+	}
+}
+
+// One cell that cannot be read hides what it keeps, so the whole answer is an error.
+func TestLabelledObjectsOnCellsFailsWhenOneCellCannotBeRead(t *testing.T) {
+	kubectl := answeringKubectl(map[string]string{
+		discoveryCommand: "pods",
+		"--context cell-1 get pods -A -l " + deletionSelector + " -o json": objectList(t),
+	})
+	got, err := LabelledObjectsOnCells(context.Background(), kubectl, []string{"cell-0", deletionCell}, deletionSelector)
+	if err == nil {
+		t.Fatalf("labelled objects %v with cell-0 unreadable, want an error", got)
+	}
+}
+
+// No cell to read would report every deletion clean.
+func TestLabelledObjectsOnCellsRefusesNoCell(t *testing.T) {
+	got, err := LabelledObjectsOnCells(context.Background(), answeringKubectl(nil), nil, deletionSelector)
+	if err == nil {
+		t.Fatalf("labelled objects %v on no cell, want an error", got)
+	}
+}

@@ -140,6 +140,27 @@ func LabelledObjects(ctx context.Context, kubectl Kubectl, cell, selector string
 	return found, nil
 }
 
+// LabelledObjectsOnCells runs LabelledObjects on each cell and returns what it finds as
+// "<cell>: <Kind> <namespace>/<name>", in the order of cells. A deleted environment must leave
+// nothing on any cell of the run, not only on the one that delivered it. No cell, and a cell that
+// cannot be read, are errors: either would report a deletion clean without having looked.
+func LabelledObjectsOnCells(ctx context.Context, kubectl Kubectl, cells []string, selector string) ([]string, error) {
+	if len(cells) == 0 {
+		return nil, fmt.Errorf("no cell to look on for %s: set %s to the kubectl contexts of the cells", selector, CellContextsEnv)
+	}
+	var found []string
+	for _, cell := range cells {
+		objects, err := LabelledObjects(ctx, kubectl, cell, selector)
+		if err != nil {
+			return nil, err
+		}
+		for _, object := range objects {
+			found = append(found, cell+": "+object)
+		}
+	}
+	return found, nil
+}
+
 type listedObject struct {
 	Kind     string `json:"kind"`
 	Metadata struct {

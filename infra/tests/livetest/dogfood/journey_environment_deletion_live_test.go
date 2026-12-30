@@ -19,7 +19,7 @@
 //     and the environment becomes empty, with no apps;
 //  4. deletes the environment and follows the deletion until the API reports it done. Its status
 //     then answers 404 ENVIRONMENT_DELETED, none of its namespaces is left on cell-1, and no
-//     object of any listable type carries its labels;
+//     object of any listable type carries its labels on any cell of the run;
 //  5. finds exactly one environment.deleted event at the receiver. loop-console sends a receiver
 //     neither the event's platform_events id nor its idempotency key (its Idempotency-Key header
 //     names the delivery), so the event is told by the environment_uid and operation_id of its
@@ -306,9 +306,10 @@ var _ = Describe("Environment deletion on the cell operator", Label("live", "dog
 		left, err := NamespacesLeft(ctx, HostKubectl, environmentDeletionCell, namespaces)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(left).To(BeEmpty(), "namespaces of the deleted environment still on %s", environmentDeletionCell)
-		objects, err := LabelledObjects(ctx, HostKubectl, environmentDeletionCell, selector)
+		// Every cell, not only the one that delivered it: a copy left elsewhere is not deleted.
+		objects, err := LabelledObjectsOnCells(ctx, HostKubectl, CellContexts(), selector)
 		Expect(err).ToNot(HaveOccurred())
-		Expect(objects).To(BeEmpty(), "objects with %s still on %s", selector, environmentDeletionCell)
+		Expect(objects).To(BeEmpty(), "objects with %s still on the cells", selector)
 	})
 
 	It("emits environment.deleted exactly once", func() {
