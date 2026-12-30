@@ -258,6 +258,8 @@ var _ = Describe("Build cache reuse", Label("live", "dogfood", "build-cache-reus
 
 		bom, err := engine.DownloadSBOM(ctx, ready.DownloadPath)
 		Expect(err).ToNot(HaveOccurred(), "spec 3: download %s", ready.DownloadPath)
+		// The size each validate records, against sbomDownloadLimit.
+		By(fmt.Sprintf("spec 3: the SBOM of build %s holds %d components in %d bytes", firstBuild, len(bom.Components), bom.Size))
 		Expect(bom.BOMFormat).To(Equal("CycloneDX"))
 		Expect(bom.Components).To(HaveLen(ready.ComponentCount),
 			"spec 3: the downloaded SBOM of build %s has %d components, the API reports %d", firstBuild, len(bom.Components), ready.ComponentCount)

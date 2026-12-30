@@ -265,13 +265,36 @@ func NewEngine(env Env, token string) *Engine {
 		deletionPoll: 2 * time.Second}
 }
 
+// answerLimit bounds what the engine reads of an API answer: every answer of the API the
+// journeys read is a JSON object of a few KiB, apart from an SBOM (sbomDownloadLimit).
+const answerLimit = 4 << 20
+
+// readBounded reads r whole, and fails naming limit when it holds more: a body cut at the
+// limit would otherwise fail as a JSON error far from its cause.
+func readBounded(r io.Reader, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, fmt.Errorf("body exceeds %d bytes", limit)
+	}
+	return raw, nil
+}
+
 // do sends one request and decodes a 2xx JSON answer into out (nil to ignore
 // it). A refusal names the request and the API's answer. It never includes
 // what was sent, which may be a secret value.
 func (e *Engine) do(ctx context.Context, method, path string, headers map[string]string, body io.Reader, out any) error {
+	_, err := e.doBounded(ctx, method, path, headers, body, out, answerLimit)
+	return err
+}
+
+// doBounded is do with limit bounding the answer, and returns how many bytes it held.
+func (e *Engine) doBounded(ctx context.Context, method, path string, headers map[string]string, body io.Reader, out any, limit int64) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, method, e.base+path, body)
 	if err != nil {
-		return fmt.Errorf("build %s %s: %w", method, path, err)
+		return 0, fmt.Errorf("build %s %s: %w", method, path, err)
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+e.token)
@@ -280,23 +303,23 @@ func (e *Engine) do(ctx context.Context, method, path string, headers map[string
 	}
 	resp, err := e.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("%s %s: %w", method, path, err)
+		return 0, fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	raw, err := readBounded(resp.Body, limit)
 	if err != nil {
-		return fmt.Errorf("%s %s: read the answer: %w", method, path, err)
+		return 0, fmt.Errorf("%s %s: read the answer: %w", method, path, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return &EngineRefusal{Method: method, Path: path, Status: resp.StatusCode, Body: truncate(string(raw), 400)}
+		return len(raw), &EngineRefusal{Method: method, Path: path, Status: resp.StatusCode, Body: truncate(string(raw), 400)}
 	}
 	if out == nil || len(raw) == 0 {
-		return nil
+		return len(raw), nil
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("%s %s: the answer is not JSON: %w", method, path, err)
+		return len(raw), fmt.Errorf("%s %s: the answer is not JSON: %w", method, path, err)
 	}
-	return nil
+	return len(raw), nil
 }
 
 func (e *Engine) json(ctx context.Context, method, path string, headers map[string]string, in, out any) error {
