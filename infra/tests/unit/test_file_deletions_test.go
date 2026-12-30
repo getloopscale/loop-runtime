@@ -23,6 +23,9 @@ var approvedTestFileDeletions = []string{
 	// The render test of the loop-runtime-platform umbrella chart, which ef0ea5cc8 removed, so
 	// it tested a chart that no longer exists (#1516).
 	"infra/tests/helm/loop-runtime-platform/defaults_test.go",
+	// The lifecycle stand-in of the release sequence tests, which took the retirement production
+	// now takes (releaseprop.TestLifecycleStandInLeavesWithTheRealLifecycle asks for its removal) (#1719).
+	"operators/internal/kindtest/release_sequence_lifecycle_test.go",
 }
 
 func TestNoTestFileDeletedWithoutDeclaration(t *testing.T) {
