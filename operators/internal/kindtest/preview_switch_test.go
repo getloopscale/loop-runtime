@@ -40,11 +40,8 @@ import (
 
 var ingressRoutes = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "ingressroutes"}
 
-// The workload root of healthSnapshot and the stable route it renders.
-const (
-	switchWorkload = "app-workload"
-	switchRoute    = "app"
-)
+// The workload root of healthSnapshot.
+const switchWorkload = "app-workload"
 
 // deploymentRoots lists the OwnershipRoots that control the Deployments of ns: the root of
 // each workload instance that runs. The test reads the instances this way rather than from the
@@ -170,7 +167,11 @@ func retiredBy(t *testing.T, o *sequenceOperator, ns, root string, within time.D
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("root %s is still in %s after %s (%v)", root, ns, within, getErr)
+			rec, recErr := o.rs.Get(ctx, o.env)
+			release := &loopruntimev1.EnvironmentRelease{}
+			relErr := o.reader.Get(ctx, client.ObjectKey{Namespace: o.ns, Name: releaseName}, release)
+			t.Fatalf("root %s is still in %s after %s (%v); the last pass asked again after %s; roots record %+v (%v); release conditions %+v (%v)",
+				root, ns, within, getErr, res.RequeueAfter, rec, recErr, release.Status.Conditions, relErr)
 		}
 		wait := res.RequeueAfter
 		if wait == 0 || err != nil {
@@ -263,7 +264,7 @@ func TestASecondRevisionOfAServerIsProvenThroughItsPreviewTwinBeforeTheRouteMove
 	host := prefix + "-" + runID + ".apps.kind.test"
 	prober := switchProber(t)
 	e, o := deliverForHealthAt(t, prefix, host, switchRouterProver(prober))
-	bindPreview(o)
+	bindPreview(o, prober)
 	pods := runningRouters(t)
 
 	// Revision 1, the first deploy: proven on the stable route, activated by the API.
@@ -315,9 +316,13 @@ func TestASecondRevisionOfAServerIsProvenThroughItsPreviewTwinBeforeTheRouteMove
 		t.Fatalf("no Deployment of %s runs an instance other than revision 1's %s", e.ns, firstRoot)
 	}
 	id := celldelivery.InstanceID(candidate)
-	twin, err := adminDyn.Resource(ingressRoutes).Namespace(e.ns).Get(ctx, previewTwinName(switchRoute, id), metav1.GetOptions{})
+	// The twin is named after the stable route as the cell holds it, under its routes root's
+	// instance name, not after the snapshot's name.
+	stable := stableRoute(t, e.ns)
+	twin, err := adminDyn.Resource(ingressRoutes).Namespace(e.ns).Get(ctx, previewTwinName(stable, id), metav1.GetOptions{})
 	if err != nil {
-		t.Fatalf("the twin of route %s for instance %s: %v", switchRoute, id, err)
+		t.Fatalf("the twin of route %s for instance %s: %v; release confirmed %d candidate %d; the IngressRoutes of %s: %s",
+			stable, id, err, release.Status.ConfirmedRevision, release.Status.CandidateRevision, e.ns, describeRoutes(t, e.ns))
 	}
 	if entryPoints, _, _ := unstructured.NestedStringSlice(twin.Object, "spec", "entryPoints"); !previewIsTheOnlyEntryPoint(entryPoints) {
 		t.Errorf("twin %s is on entry points %v, want the preview entry point alone", twin.GetName(), entryPoints)
@@ -338,4 +343,56 @@ func TestASecondRevisionOfAServerIsProvenThroughItsPreviewTwinBeforeTheRouteMove
 	if stale := previewRoutesTo(t, e.ns, retiring); len(stale) > 0 {
 		t.Errorf("twins on the preview entry point lead to revision 1's Services: %v", stale)
 	}
+}
+
+// describeRoutes names each IngressRoute of ns with its entry points, matches, Services and
+// controller, for a failure to say what the operator applied instead of the twin.
+func describeRoutes(t *testing.T, ns string) string {
+	t.Helper()
+	list, err := adminDyn.Resource(ingressRoutes).Namespace(ns).List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		return err.Error()
+	}
+	var out []string
+	for _, r := range list.Items {
+		eps, _, _ := unstructured.NestedStringSlice(r.Object, "spec", "entryPoints")
+		routes, _, _ := unstructured.NestedSlice(r.Object, "spec", "routes")
+		var matches []string
+		for _, x := range routes {
+			route, _ := x.(map[string]any)
+			m, _ := route["match"].(string)
+			services, _, _ := unstructured.NestedSlice(route, "services")
+			for _, sv := range services {
+				svc, _ := sv.(map[string]any)
+				m += fmt.Sprintf(" -> %v", svc["name"])
+			}
+			matches = append(matches, m)
+		}
+		controller := ""
+		if c := metav1.GetControllerOf(&r); c != nil {
+			controller = c.Name
+		}
+		out = append(out, fmt.Sprintf("%s %v %v controller %s", r.GetName(), eps, matches, controller))
+	}
+	return strings.Join(out, "; ")
+}
+
+// stableRoute is the name of the one IngressRoute of ns on the public entry point: the
+// snapshot's route under its routes root's instance name.
+func stableRoute(t *testing.T, ns string) string {
+	t.Helper()
+	list, err := adminDyn.Resource(ingressRoutes).Namespace(ns).List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, r := range list.Items {
+		if eps, _, _ := unstructured.NestedStringSlice(r.Object, "spec", "entryPoints"); slices.Equal(eps, []string{"websecure"}) {
+			names = append(names, r.GetName())
+		}
+	}
+	if len(names) != 1 {
+		t.Fatalf("the IngressRoutes of %s on websecure are %v, want the stable route alone; all of them: %s", ns, names, describeRoutes(t, ns))
+	}
+	return names[0]
 }
