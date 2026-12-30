@@ -1,0 +1,1 @@
+When the API or controller replica holding the background loops lease cannot renew it, the replica now stops the loops two thirds of the way to the point where another replica may take the lease over, and no heartbeat stuck on a dead connection outlasts that point. It used to retry the heartbeat for as long as it failed while another replica ran the loops too (#831)

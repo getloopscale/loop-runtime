@@ -163,7 +163,9 @@ true`)
 	cmd.Env = append(cmd.Env, "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"),
 		"RECORD="+dir, "RUNNER_TEMP="+dir, "KUBECONFIG="+filepath.Join(dir, "kubeconfig"), "MISSING_SECRET=none", "FAIL_SUITE=never", "RULES="+loadedRules(t),
 		"VALIDATE_CHECKOUT="+dir, "VALIDATE_TOKEN_CMD=true", "VALIDATE_PLAN_CMD=true", "VALIDATE_BIND_CMD=true", "VALIDATE_CLEAR_CMD=true",
-		"VALIDATE_SUITE_CMD=source "+suite, "VALIDATE_SCREENS_CMD=true", "DEPLOY_STATE_DIR="+filepath.Join(dir, "state"))
+		"VALIDATE_SUITE_CMD=source "+suite, "VALIDATE_SCREENS_CMD=true", "DEPLOY_STATE_DIR="+filepath.Join(dir, "state"),
+		// staging's check of the host's OpenAI key (alarm.sh check-openai-key) passes.
+		"VALIDATE_ALARM_SCRIPT="+write("bin/alarm.sh", "exit 0\n"))
 	cmd.Env = append(cmd.Env, extraEnv...)
 	out, err := cmd.CombinedOutput()
 	read := func(name string) string {

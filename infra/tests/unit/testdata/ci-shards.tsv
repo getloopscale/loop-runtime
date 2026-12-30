@@ -24,6 +24,11 @@
 0	TestARunRefusesToStartWhileAPodOfTheJobStillRuns	0.13
 0	TestARunReplacesTheFinishedJobOfAnEarlierRun	0.18
 0	TestAStagingRoundRefusesAPlatformThatRunsADevImage	1.00
+0	TestAStagingRoundStopsOnARejectedOpenAIKey	0.40
+0	TestAnOpenAIKeyTheAPIRejectsRaisesTheKeyAlarmAndFails	0.20
+0	TestAnOpenAIKeyTheAPIAcceptsClearsTheKeyAlarm	0.30
+0	TestAnOpenAIAnswerThatIsNoVerdictFailsTheCheckWithItsStatus	0.10
+0	TestAHostWithoutTheIssuedKeysFileFailsTheKeyCheck	0.10
 0	TestAStagingRoundWhoseChangeReachesNoJourneyRunsNone	1.00
 0	TestAddonCRDCheckFailsWhenAnHTTPScaledObjectExists	0.01
 0	TestAddonCRDCheckPassesWhenTheCRDsAreOfTheImageTag	0.01

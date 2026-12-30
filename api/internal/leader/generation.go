@@ -34,8 +34,10 @@
 //  3. Release() the lease on clean shutdown (best effort; not required
 //     for correctness because a missed heartbeat is an adequate signal).
 //  4. Stop everything started under the lease if Heartbeat() returns
-//     ErrFenced — another leader has taken over. The controller exits; the
-//     API cancels the context its loops run under and re-enters the election.
+//     ErrFenced — another leader has taken over — or if no Heartbeat()
+//     succeeded within Config.RenewDeadline, after which another holder may
+//     soon take over. Hold does both. The controller exits; the API cancels
+//     the context its loops run under and re-enters the election.
 //
 // The package deliberately does NOT start goroutines. The caller owns the
 // heartbeat loop so tests and the controller main can drive it explicitly.
@@ -90,6 +92,16 @@ type Config struct {
 	// HeartbeatInterval is the expected cadence of Heartbeat() calls.
 	// Used only for documentation and validation. Default: 5s.
 	HeartbeatInterval time.Duration
+}
+
+// RenewDeadline is how long a holder may go without a successful heartbeat
+// before it stops the work it runs under the lease: two thirds of StaleAfter,
+// so it stops before another holder may take the lease over, with a third of
+// StaleAfter left for its work to see the cancellation (#831). It schedules
+// the stop and cannot prove one: a write that lands after a takeover is fenced
+// only by the generation it carries (#1982).
+func (c Config) RenewDeadline() time.Duration {
+	return c.StaleAfter * 2 / 3
 }
 
 // DefaultConfig returns conservative defaults.

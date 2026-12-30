@@ -85,6 +85,7 @@ var notNeeded = map[string]string{
 	"loop-runtime-system/loop-runtime-api -> loop-runtime-auth/ory-hydra-public":                                  lazyJWKS,
 	"loop-runtime-system/loop-runtime-mcp -> loop-runtime-auth/ory-hydra-public":                                  lazyJWKS,
 	"loop-runtime-system/loop-console -> loop-runtime-data-plane/loopstore":                                       perRequest,
+	"loop-runtime-system/loop-console -> loop-runtime-data-plane/looptrace":                                       perRequest,
 	"loop-runtime-system/loop-edge -> loop-runtime-system/loop-runtime-api":                                       perRequest,
 	"loop-runtime-system/public-routes -> loop-runtime-system/loop-console":                                       perRequest,
 	"loop-runtime-mcp/mcp-gateway -> loop-runtime-system/loop-runtime-mcp":                                        perRequest,

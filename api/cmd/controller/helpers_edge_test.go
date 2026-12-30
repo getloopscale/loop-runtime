@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -240,7 +241,7 @@ func TestRunHeartbeat_StopsOnContextCancel(t *testing.T) {
 	}
 
 	wg.Add(1)
-	go runHeartbeat(ctx, &wg, acq, lease, slog.Default(), func() {})
+	go runHeartbeat(ctx, &wg, acq, lease, productionTimers(), slog.Default(), func() {}, make(chan leader.HoldEnd, 1))
 
 	// Cancel immediately — runHeartbeat should return quickly
 	cancel()
@@ -290,7 +291,7 @@ func TestRunHeartbeat_InvokesCancelRoot_WhenFenced(t *testing.T) {
 
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go runHeartbeat(ctx, &wg, acq, lease, slog.Default(), cancelFn)
+	go runHeartbeat(ctx, &wg, acq, lease, productionTimers(), slog.Default(), cancelFn, make(chan leader.HoldEnd, 1))
 
 	select {
 	case <-cancelCalled:
@@ -380,3 +381,201 @@ func init() {
 	// Ensure HOSTNAME is accessible during tests
 	_ = os.Getenv("HOSTNAME")
 }
+
+// failingHeartbeater answers every heartbeat with err.
+type failingHeartbeater struct{ err error }
+
+func (h failingHeartbeater) Heartbeat(context.Context, *leader.Lease) error { return h.err }
+
+// A controller whose heartbeats keep failing with an error that is not a
+// fence stops its loops (cancelRoot) once the renewal deadline passes, before
+// another controller or API replica may take the lease over (#831).
+func TestRunHeartbeat_InvokesCancelRoot_WhenNoHeartbeatSucceedsWithinTheRenewDeadline(t *testing.T) {
+	ctx, rootCancel := context.WithCancel(context.Background())
+	defer rootCancel()
+	cancelCalled := make(chan struct{}, 1)
+	cancelFn := func() {
+		cancelCalled <- struct{}{}
+		rootCancel()
+	}
+	timers := leaseTimers{renewed: time.Now(), renewDeadline: 200 * time.Millisecond, interval: 10 * time.Millisecond, clock: leader.SystemClock{}}
+	lease := &leader.Lease{Name: leaderLoopName, CellID: domain.DefaultCellID, Holder: "my-pod", GenerationID: 1}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	ended := make(chan leader.HoldEnd, 1)
+	go runHeartbeat(ctx, &wg, failingHeartbeater{err: errors.New("statement timeout")}, lease, timers, slog.Default(), cancelFn, ended)
+
+	select {
+	case <-cancelCalled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the controller kept its loops running while every heartbeat failed past the renewal deadline")
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("runHeartbeat did not return after the renewal deadline")
+	}
+	if end := <-ended; end != leader.HoldExpired || releaseAtShutdown(end) {
+		t.Fatalf("the heartbeat ended %s and the lease is released at shutdown: %v; want expired and left to go stale", end, releaseAtShutdown(end))
+	}
+}
+
+// productionTimers are the timers acquireLeaderLease gives a lease just taken.
+func productionTimers() leaseTimers {
+	cfg := leader.DefaultConfig()
+	return leaseTimers{renewed: time.Now(), renewDeadline: cfg.RenewDeadline(), interval: cfg.HeartbeatInterval, clock: leader.SystemClock{}}
+}
+
+// testClock is a clock set by hand.
+type testClock struct{ now time.Time }
+
+func (c *testClock) Now() time.Time                         { return c.now }
+func (c *testClock) After(d time.Duration) <-chan time.Time { return make(chan time.Time) }
+
+// takerFunc is a leaseTaker from a function.
+type takerFunc func(ctx context.Context) (*leader.Lease, error)
+
+func (f takerFunc) Acquire(ctx context.Context, _, _, _ string) (*leader.Lease, error) { return f(ctx) }
+
+// The controller takes its lease within the renewal deadline: the Acquire
+// waits no longer, the timers run from its send, and a lease answered at or
+// after the deadline is refused, since it may be stale already (#831).
+func TestAcquireLeaderLease_RunsTheRenewDeadlineFromTheSend(t *testing.T) {
+	cfg := leader.DefaultConfig()
+	sent := time.Unix(1000, 0)
+	for _, c := range []struct {
+		took    time.Duration
+		refused bool
+	}{{0, false}, {cfg.RenewDeadline() - time.Millisecond, false}, {cfg.RenewDeadline(), true}, {cfg.RenewDeadline() + time.Second, true}} {
+		clock := &testClock{now: sent}
+		var deadline time.Time
+		var called time.Time
+		lease, timers, err := acquireLeaderLease(context.Background(), takerFunc(func(ctx context.Context) (*leader.Lease, error) {
+			called = time.Now()
+			deadline, _ = ctx.Deadline()
+			clock.now = clock.now.Add(c.took)
+			return &leader.Lease{Name: leaderLoopName, GenerationID: 1}, nil
+		}), domain.DefaultCellID, "my-pod", cfg, clock)
+		if deadline.IsZero() || deadline.Sub(called) > cfg.RenewDeadline() {
+			t.Fatalf("answered after %s: the Acquire may wait until %s (called %s), past the renew deadline %s", c.took, deadline, called, cfg.RenewDeadline())
+		}
+		if c.refused {
+			if !errors.Is(err, errLeaseAnsweredLate) {
+				t.Errorf("answered %s after its send: error %v, want the lease refused as late", c.took, err)
+			}
+			continue
+		}
+		if err != nil || lease == nil {
+			t.Fatalf("answered %s after its send: %v", c.took, err)
+		}
+		if timers.renewed != sent || timers.renewDeadline != cfg.RenewDeadline() || timers.renewDeadline >= cfg.StaleAfter ||
+			timers.interval != cfg.HeartbeatInterval || timers.clock != leader.Clock(clock) {
+			t.Errorf("answered %s after its send: timers %+v, want renewed at the send %s within %s, before StaleAfter %s", c.took, timers, sent, cfg.RenewDeadline(), cfg.StaleAfter)
+		}
+	}
+	notLeader := takerFunc(func(context.Context) (*leader.Lease, error) { return nil, leader.ErrNotLeader })
+	if _, _, err := acquireLeaderLease(context.Background(), notLeader, domain.DefaultCellID, "my-pod", cfg, &testClock{now: sent}); !errors.Is(err, leader.ErrNotLeader) {
+		t.Errorf("a live peer's lease: error %v, want ErrNotLeader", err)
+	}
+}
+
+// Only a lease that went unrenewed past its deadline is left to go stale at
+// shutdown; the others are released so the next holder starts at once.
+func TestReleaseAtShutdown(t *testing.T) {
+	for end, want := range map[leader.HoldEnd]bool{leader.HoldDone: true, leader.HoldFenced: true, leader.HoldExpired: false} {
+		if got := releaseAtShutdown(end); got != want {
+			t.Errorf("heartbeat ended %s: release %v, want %v", end, got, want)
+		}
+	}
+}
+
+// recordingReleaser records the leases it releases.
+type recordingReleaser struct{ released []*leader.Lease }
+
+func (r *recordingReleaser) Release(_ context.Context, l *leader.Lease) error {
+	r.released = append(r.released, l)
+	return nil
+}
+
+// At shutdown the controller releases its lease, unless its heartbeat ended
+// with the lease unrenewed past its deadline: that one is left to go stale
+// (#831).
+func TestReleaseLeaseAtShutdown_LeavesAnExpiredLeaseToGoStale(t *testing.T) {
+	lease := &leader.Lease{Name: leaderLoopName, GenerationID: 1}
+	for name, c := range map[string]struct {
+		end      *leader.HoldEnd
+		released bool
+	}{
+		"heartbeat still running": {nil, true},
+		"shut down":               {ptr(leader.HoldDone), true},
+		"fenced":                  {ptr(leader.HoldFenced), true},
+		"expired":                 {ptr(leader.HoldExpired), false},
+	} {
+		ended := make(chan leader.HoldEnd, 1)
+		if c.end != nil {
+			ended <- *c.end
+		}
+		r := &recordingReleaser{}
+		got := releaseLeaseAtShutdown(r, lease, ended, slog.Default())
+		if got != c.released || (len(r.released) == 1) != c.released {
+			t.Errorf("%s: released %v (%d calls), want %v", name, got, len(r.released), c.released)
+		}
+	}
+}
+
+// A heartbeat stuck on a dead connection ends when the controller shuts down,
+// and an Acquire stuck at startup ends with SIGTERM too.
+func TestRunHeartbeat_AStuckHeartbeatEndsWithTheProcess(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(1)
+	timers := leaseTimers{renewed: time.Now(), renewDeadline: time.Hour, interval: 10 * time.Millisecond, clock: leader.SystemClock{}}
+	entered := make(chan struct{}, 1)
+	stuck := stuckHeartbeater{entered: entered}
+	go runHeartbeat(ctx, &wg, stuck, &leader.Lease{Name: leaderLoopName}, timers, slog.Default(), func() {}, make(chan leader.HoldEnd, 1))
+	<-entered
+	cancel()
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a stuck heartbeat held runHeartbeat after the process context ended")
+	}
+
+	actx, acancel := context.WithCancel(context.Background())
+	errs := make(chan error, 1)
+	go func() {
+		_, _, err := acquireLeaderLease(actx, takerFunc(func(ctx context.Context) (*leader.Lease, error) {
+			acancel()
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}), domain.DefaultCellID, "my-pod", leader.Config{StaleAfter: time.Hour, HeartbeatInterval: time.Minute}, leader.SystemClock{})
+		errs <- err
+	}()
+	select {
+	case err := <-errs:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("a stuck Acquire ended with %v, want the process's cancellation", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a stuck Acquire held the controller's startup after the process context ended")
+	}
+}
+
+// stuckHeartbeater blocks every heartbeat until its context ends.
+type stuckHeartbeater struct{ entered chan<- struct{} }
+
+func (h stuckHeartbeater) Heartbeat(ctx context.Context, _ *leader.Lease) error {
+	select {
+	case h.entered <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func ptr[T any](v T) *T { return &v }

@@ -29,6 +29,12 @@ config:
   kratosInternalUrl: "http://ory-kratos-public.loop-runtime-auth.svc.cluster.local:80"
   jwtIssuer: {{ printf "%s/" (.Values.publicAuthUrl | trimSuffix "/") | quote }}
   earlyAccessGate: "true"
+  # The edge's forward-auth for /v1/lens: the console checks the caller's key and mints its
+  # LoopTrace key there with LENS_PLATFORM_ADMIN_KEY, the Secret loop-runtime-lens-admin-key
+  # prod-host.sh secrets writes with LoopTrace's own platform-admin bootstrap. With no address
+  # the route is not mounted and /v1/lens answers 404; with an address and no key the console
+  # refuses to start.
+  lensBaseUrl: "http://looptrace.loop-runtime-data-plane.svc.cluster.local:4318"
 
 # public-routes serves the console on the app host.
 ingressRoute:

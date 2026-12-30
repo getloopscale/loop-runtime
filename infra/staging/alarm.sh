@@ -12,6 +12,9 @@
 #   alarm.sh clear <alarm> <summary>
 #   alarm.sh check-disk     raises or clears "disk" against DISK_LIMIT_PERCENT of /
 #   alarm.sh check-tokens   raises or clears "token-expiry" for the host's GitHub tokens
+#   alarm.sh check-openai-key  raises or clears "openai-key" for the OpenAI key the host issues
+#                           to the platform; fails when OpenAI refuses it or the host has no
+#                           key file (validate runs it)
 #
 # The "rebuild" alarm is also pushed to the phone through ntfy, straight from this host:
 # Alertmanager holds every alert back while the rebuild runs
@@ -32,6 +35,11 @@ DISK_LIMIT_PERCENT="${ALARM_DISK_LIMIT_PERCENT:-80}"
 TOKEN_FILES="${ALARM_TOKEN_FILES:-$TOKEN_FILE /etc/loop-runtime-staging/ghcr-pull.json}"
 TOKEN_WARN_DAYS="${ALARM_TOKEN_WARN_DAYS:-14}"
 APP_CONFIG="${GITHUB_APP_CONFIG-/etc/loop-runtime-staging/github-deploy-app.json}"
+# The keys a third party issues to the platform (infra/staging/platform-issued-keys.sh) and
+# the API that tells whether OpenAI still takes its key.
+ISSUED_KEYS_FILE="${PLATFORM_ISSUED_KEYS_FILE:-/etc/loop-runtime-staging/platform-issued-keys.json}"
+OPENAI_KEY_NAME=data-plane-openai-api-key
+OPENAI_API="${ALARM_OPENAI_API:-https://api.openai.com}"
 NTFY_URL="${ALARM_NTFY_URL:-https://ntfy.sh}"
 NTFY_TOPIC_FILE="${ALARM_NTFY_TOPIC_FILE:-/etc/loop-runtime-staging/ntfy-alert-topic}"
 LABEL=staging-alarm
@@ -189,10 +197,46 @@ check_tokens() {
   fi
 }
 
+# check_openai_key: asks GET /v1/models whether OpenAI takes the platform's key. A 401 raises
+# the alarm and fails with one line that names the refusal, the last one printed; a 200 clears
+# it. Any other answer says nothing about the key: the check fails with the status and leaves
+# the alarm alone. The key reaches curl through a file descriptor and is never printed.
+check_openai_key() {
+  local key code rejected missing
+  if [[ ! -e "$ISSUED_KEYS_FILE" ]]; then
+    # Without the file the platform keeps the seed's placeholder (platform-issued-keys.sh
+    # tolerates that, for the hosts that need no key), and on staging the journeys that call
+    # OpenAI fail with errors that never name the key.
+    missing="No $ISSUED_KEYS_FILE, so $OPENAI_KEY_NAME is the seed's placeholder: write it (mode 0600) as {\"$OPENAI_KEY_NAME\": \"<key>\"} and run infra/staging/platform-issued-keys.sh loop-runtime/staging/platform."
+    raise openai-key "$missing"
+    echo "$missing" >&2
+    return 1
+  fi
+  key=$(jq -er --arg name "$OPENAI_KEY_NAME" '.[$name] // empty' "$ISSUED_KEYS_FILE") \
+    || fail "$ISSUED_KEYS_FILE holds no $OPENAI_KEY_NAME"
+  code=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' \
+    -H @<(printf 'Authorization: Bearer %s\n' "$key") "$OPENAI_API/v1/models") || code=${code:-000}
+  case "$code" in
+    200)
+      clear_alarm openai-key "OpenAI takes $OPENAI_KEY_NAME again."
+      ;;
+    401)
+      rejected="OpenAI key rejected (401): put a new $OPENAI_KEY_NAME in $ISSUED_KEYS_FILE and run infra/staging/platform-issued-keys.sh loop-runtime/staging/platform."
+      raise openai-key "$rejected"
+      echo "$rejected" >&2
+      return 1
+      ;;
+    *)
+      fail "OpenAI answered HTTP $code to GET /v1/models, which says nothing about $OPENAI_KEY_NAME"
+      ;;
+  esac
+}
+
 case "${1:-}" in
   raise) [[ $# -ge 3 ]] || fail "usage: alarm.sh raise <alarm> <summary> [details-file]"; raise "$2" "$3" "${4:-}" ;;
   clear) [[ $# -ge 3 ]] || fail "usage: alarm.sh clear <alarm> <summary>"; clear_alarm "$2" "$3" ;;
   check-disk) check_disk ;;
   check-tokens) check_tokens ;;
-  *) fail "usage: alarm.sh raise|clear|check-disk|check-tokens ..." ;;
+  check-openai-key) check_openai_key ;;
+  *) fail "usage: alarm.sh raise|clear|check-disk|check-tokens|check-openai-key ..." ;;
 esac

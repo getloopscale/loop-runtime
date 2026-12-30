@@ -150,14 +150,25 @@ secret_files() {
 # "<image ref> <sha> <UTC time>", before it upgrades the component, and removes it only once its
 # rollback succeeded, so a journey never passes on an image no commit deployed.
 DEV_IMAGES_LEFT_DIR="${VALIDATE_DEV_IMAGES_LEFT_DIR:-/var/lib/loop-runtime-staging/dev-images-left}"
+# It also refuses a platform whose OpenAI key OpenAI refuses: the memory, knowledge base and
+# observability journeys would fail with errors that never name the key. alarm.sh raises the
+# openai-key alarm, and its last line, which names the refusal, is the round's status.
+ALARM_SCRIPT="${VALIDATE_ALARM_SCRIPT:-$VALIDATE_DIR/../staging/alarm.sh}"
 prepare() {
-  local left found=""
+  local left found="" answer
   for left in "$DEV_IMAGES_LEFT_DIR"/*; do
     [[ -f "$left" ]] || continue
     echo "dev image left on $(basename "$left"): $(head -n 1 "$left")" | tee -a "$log_file" >&2
     found=yes
   done
-  [[ -z "$found" ]]
+  [[ -z "$found" ]] || return 1
+  if ! answer=$(bash "$ALARM_SCRIPT" check-openai-key 2>&1); then
+    printf '%s\n' "$answer" | tee -a "$log_file" >&2
+    reported=yes
+    status failure "$(printf '%s\n' "$answer" | tail -n 1); see $LOG_PLACE"
+    return 1
+  fi
+  [[ -z "$answer" ]] || printf '%s\n' "$answer" >>"$log_file"
 }
 finish() { :; }
 

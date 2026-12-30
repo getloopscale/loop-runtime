@@ -43,70 +43,90 @@ type loopsElection struct {
 	// passes a ticker, tests drive it by hand.
 	tick   <-chan time.Time
 	logger *slog.Logger
+	// renewDeadline is how long the lease may go without a successful
+	// heartbeat before the loops stop (leader.Config.RenewDeadline).
+	renewDeadline time.Duration
+	// clock reads the time and runs the renewal deadline's timer; tests drive
+	// it by hand.
+	clock leader.Clock
 }
 
 // run acquires the lease, starts the loops with a context that is cancelled
-// when the lease is lost, keeps it alive, and re-enters the election after a
-// fence. It returns when ctx is done, releasing a held lease on the way out.
+// when the lease is lost or cannot be renewed in time, keeps it alive, and
+// re-enters the election after either. It returns when ctx is done, releasing
+// a held lease on the way out.
 func (e *loopsElection) run(ctx context.Context, startLoops func(ctx context.Context)) {
+	if e.renewDeadline <= 0 || e.clock == nil {
+		e.logger.Error("background loops election has no renewal deadline or no clock: the loops will not run here",
+			"renew_deadline", e.renewDeadline)
+		return
+	}
 	for {
-		lease, ok := e.acquire(ctx)
+		lease, renewed, ok := e.acquire(ctx)
 		if !ok {
 			return
+		}
+		if late := e.clock.Now().Sub(renewed); late >= e.renewDeadline {
+			// The database stamped the lease when the Acquire was sent: it may be
+			// stale already, so nothing runs under it.
+			e.logger.Error("background loops lease answered after its renewal deadline: no loops under it, re-entering the election",
+				"name", lease.Name, "generation", lease.GenerationID, "answered_after", late)
+			e.release(lease)
+			continue
 		}
 		e.logger.Info("background loops lease acquired", "name", lease.Name, "generation", lease.GenerationID)
 		metrics.LeaderStatus.Set(1)
 		loopsCtx, stopLoops := context.WithCancel(ctx)
 		startLoops(loopsCtx)
-		fenced := e.hold(ctx, lease)
+		end := e.hold(ctx, lease, renewed)
 		stopLoops()
 		metrics.LeaderStatus.Set(0)
-		if !fenced {
+		switch end {
+		case leader.HoldDone:
 			e.release(lease)
 			return
+		case leader.HoldFenced:
+			e.logger.Error("background loops lease fenced: loops stopped, re-entering the election",
+				"name", lease.Name, "generation", lease.GenerationID)
+		case leader.HoldExpired:
+			e.logger.Error("background loops lease not renewed within its deadline: loops stopped, re-entering the election",
+				"name", lease.Name, "generation", lease.GenerationID, "renew_deadline", e.renewDeadline)
 		}
-		e.logger.Error("background loops lease fenced — loops stopped, re-entering the election",
-			"name", lease.Name, "generation", lease.GenerationID)
 	}
 }
 
-// acquire retries until the lease is held (true) or ctx is done (false).
-func (e *loopsElection) acquire(ctx context.Context) (*leader.Lease, bool) {
+// acquire retries until the lease is held (true) or ctx is done (false). It
+// returns the time the successful Acquire was sent: the database stamped the
+// lease no earlier, so the renewal deadline runs from it.
+func (e *loopsElection) acquire(ctx context.Context) (*leader.Lease, time.Time, bool) {
 	for {
-		lease, err := e.acquirer.Acquire(ctx, e.name, e.cellID, e.holder)
+		sent := e.clock.Now()
+		// An answer after the renewal deadline is not used (run), so the call
+		// waits no longer than that.
+		acquireCtx, cancel := context.WithTimeout(ctx, e.renewDeadline)
+		lease, err := e.acquirer.Acquire(acquireCtx, e.name, e.cellID, e.holder)
+		cancel()
 		if err == nil {
-			return lease, true
+			return lease, sent, true
 		}
 		if !errors.Is(err, leader.ErrNotLeader) {
-			e.logger.Warn("background loops lease: acquire failed — will retry", "error", err)
+			e.logger.Warn("background loops lease: acquire failed, will retry", "error", err)
 		}
 		select {
 		case <-ctx.Done():
-			return nil, false
+			return nil, time.Time{}, false
 		case <-e.tick:
 		}
 	}
 }
 
-// hold heartbeats the lease until it is fenced (true) or ctx is done (false).
-// A transient heartbeat error is retried: only a fence means another process
-// owns the loops.
-func (e *loopsElection) hold(ctx context.Context, lease *leader.Lease) bool {
-	for {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-e.tick:
-		}
-		err := e.acquirer.Heartbeat(ctx, lease)
-		if err == nil {
-			continue
-		}
-		if errors.Is(err, leader.ErrFenced) {
-			return true
-		}
-		e.logger.Warn("background loops lease: heartbeat failed — will retry", "error", err)
-	}
+// hold keeps the lease with leader.Hold. renewed is when the Acquire that
+// took it was sent.
+func (e *loopsElection) hold(ctx context.Context, lease *leader.Lease, renewed time.Time) leader.HoldEnd {
+	return leader.Hold(ctx, e.acquirer, lease, renewed, e.renewDeadline, e.tick, e.clock, func(err error) {
+		e.logger.Warn("background loops lease: heartbeat failed, will retry until the renewal deadline",
+			"error", err, "renew_deadline", e.renewDeadline)
+	})
 }
 
 func (e *loopsElection) release(lease *leader.Lease) {
@@ -114,6 +134,22 @@ func (e *loopsElection) release(lease *leader.Lease) {
 	defer cancel()
 	if err := e.acquirer.Release(ctx, lease); err != nil && !errors.Is(err, leader.ErrFenced) {
 		e.logger.Warn("background loops lease: release failed", "error", err)
+	}
+}
+
+// newLoopsElection is the election production runs: the background loops
+// lease of the default cell, renewed within cfg's renewal deadline on the
+// process's clock.
+func newLoopsElection(acquirer leaseAcquirer, cfg leader.Config, holder string, tick <-chan time.Time, logger *slog.Logger) *loopsElection {
+	return &loopsElection{
+		acquirer:      acquirer,
+		name:          leader.BackgroundLoopsLeaseName,
+		cellID:        domain.DefaultCellID,
+		holder:        holder,
+		tick:          tick,
+		logger:        logger,
+		renewDeadline: cfg.RenewDeadline(),
+		clock:         leader.SystemClock{},
 	}
 }
 
@@ -132,14 +168,7 @@ func startLoopsElection(ctx context.Context, bgWg *sync.WaitGroup, cfg config.Co
 	}
 	leaderCfg := leader.DefaultConfig()
 	ticker := time.NewTicker(leaderCfg.HeartbeatInterval)
-	election := &loopsElection{
-		acquirer: leader.NewAcquirer(bgAdapter, leaderCfg),
-		name:     leader.BackgroundLoopsLeaseName,
-		cellID:   domain.DefaultCellID,
-		holder:   leaseHolder(),
-		tick:     ticker.C,
-		logger:   logger,
-	}
+	election := newLoopsElection(leader.NewAcquirer(bgAdapter, leaderCfg), leaderCfg, leaseHolder(), ticker.C, logger)
 	bgWg.Add(1)
 	go func() {
 		defer bgWg.Done()
