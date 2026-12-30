@@ -870,6 +870,9 @@ var mutants = []mutationtest.Mutant{
 	{Name: "a stall leaves the prepared candidate off the status", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tchanged, err := a.restate(ctx, release, &st)\n\tif err != nil {\n\t\treturn reconcile.Result{}, err\n\t}\n\tchanged = setCondition(", To: "\tchanged := false\n\tchanged = setCondition("}},
 		CaughtBy: []string{"TestAStallAfterThePreparationNamesTheCandidate"}, Cause: "after the stall"},
+	{Name: "a restatement that waits for an open attempt fails the pass", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tcase errors.Is(err, barrier.ErrAttemptPending), errors.Is(err, barrier.ErrHandBackIncomplete):\n\t\t// An attempt of a pass before", To: "\tcase false:\n\t\t// An attempt of a pass before"}},
+		CaughtBy: []string{"TestRestatingTheRecordWaitsForAnOpenAttemptWithoutAnError"}, Cause: "want a wait"},
 	{Name: "the record's revisions count toward the status schema", Edits: []mutationtest.Edit{
 		{File: "reconciler.go", From: "\tprojected := withoutProjections(st)\n", To: "\tprojected := map[string]any{}\n"}},
 		CaughtBy: []string{"TestTheRecordsRevisionsCountTowardNoSchema"}, Cause: "under schema 1"},

@@ -35,6 +35,9 @@ func (r *Reconciler) SetupWithOptions(mgr ctrl.Manager, opts controller.Options)
 // NextStep is the requeue of a step after its own status write.
 const NextStep = nextStep
 
+// PendingRetry is how long the effects wait for an open attempt to end.
+const PendingRetry = pendingRetry
+
 // RuleOf is the rule the applier certifies a component of role with, or nil.
 func (a *Applier) RuleOf(role health.Role) ComponentRule { return a.rule(role) }
 

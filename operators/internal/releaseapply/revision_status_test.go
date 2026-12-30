@@ -421,3 +421,35 @@ func TestThePassThatNamesThePreparedCandidateAsksForTheNextAtOnce(t *testing.T) 
 	}
 	t.Fatal("no pass of 50 prepared revision 1")
 }
+
+// A status behind the record while an attempt of the pass before is still open waits for that
+// attempt like any write of the namespace: Settle ends the step and asks for the pass after the
+// wait, with no error the controller's backoff would stretch.
+func TestRestatingTheRecordWaitsForAnOpenAttemptWithoutAnError(t *testing.T) {
+	var f *effectsFixture
+	f = effectsFor(t, faults{denyRoots: true, lose: func(req *http.Request) bool {
+		return req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/ownershiproots")
+	}})
+	if err := f.apply(t); err == nil {
+		t.Fatal("the pass whose root CREATE lost its answer succeeded, want its error")
+	}
+	if p := f.pending(t); len(p) != 1 {
+		t.Fatalf("pending %+v after the unanswered CREATE, want its attempt", p)
+	}
+	if rec := f.record(t); rec.Candidate != 1 {
+		t.Fatalf("record candidate %d, want revision 1 prepared before the root CREATE", rec.Candidate)
+	}
+	if c, k := revisionsOnTheWire(t, f.key()); c != 0 || k != 0 {
+		t.Fatalf("status confirmedRevision %d candidateRevision %d, want none: the pass ended on the lost answer", c, k)
+	}
+	res, ended, err := f.applier.Settle(context.Background(), read(t, f.key()))
+	if err != nil {
+		t.Fatalf("settle on a status behind the record while an attempt is open: %v, want a wait", err)
+	}
+	if !ended || res.RequeueAfter != releaseapply.PendingRetry {
+		t.Fatalf("settle while an attempt is open: ended %v, %+v; want the step ended and the next pass after %v", ended, res, releaseapply.PendingRetry)
+	}
+	if c, k := revisionsOnTheWire(t, f.key()); c != 0 || k != 0 {
+		t.Fatalf("status confirmedRevision %d candidateRevision %d written while an attempt is open, want none yet", c, k)
+	}
+}
