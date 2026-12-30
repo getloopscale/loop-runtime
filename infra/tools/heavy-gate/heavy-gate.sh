@@ -7,12 +7,14 @@
 #   heavy-gate.sh start <name> <repo> <head> <base> [parts]    parts: "infra pkg api operators ops" (default)
 #   heavy-gate.sh result <name>                                VERDICT GREEN exits 0, RED 1
 #   heavy-gate.sh clean <name>
+#   heavy-gate.sh parts <name> <repo> <sha> [parts]           the jobs start gives that side
 #
 # start syncs both trees (git archive) to the ops host, and gate-dispatch.sh gives each part of
 # each side a heavy-run job of its own, <name>-<side>-<part>, with HEAVY_RUN_GIT=1: heavy-run makes
 # each tree a commit on develop's tip, as CI's merge commit of a pull request is, so the tests that
 # read the repository work. The parts are infra-unit and infra-charts, which run the shards of
-# infra/tests/{unit,charts}/testdata/ci-shards.tsv at once inside the job, then pkg and api. All
+# infra/tests/{unit,charts}/testdata/ci-shards.tsv at once inside the job, infra-helm and
+# infra-other, the rest of ci.yml's infra shard in infra/tests, then pkg and api. All
 # of them queue at once and run side by side, in the free local slots and on the EC2 runners.
 # On the head, with HEAVY_RUN_DOCKER=1: infra's Docker tests (infra-docker) and, with api, ci.yml's
 # tenant-isolation job against PostgreSQL and Gitea (api-db).
@@ -29,16 +31,17 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 host=${HEAVY_GATE_HOST:-loopscale-ops}
 image=${HEAVY_GATE_IMAGE:-go}
-usage() { sed -n '7,9p' "$0" >&2; exit 2; }
+usage() { sed -n '7,10p' "$0" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 cmd=$1 name=$2
 [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "heavy-gate.sh: name '$name' is not lower case letters, digits and dashes" >&2; exit 2; }
 
 root=/srv/test-runner
 
-# parts <repo> <sha> <suites>: the jobs of one side. infra is two jobs, infra-unit and
-# infra-charts, each running its package's shards at once; a tree without the shard files of
-# CI (testdata/ci-shards.tsv) runs infra in one job.
+# parts <repo> <sha> <suites>: the jobs of one side. infra is four jobs: infra-unit and
+# infra-charts, each running its package's shards at once (a tree without the shard files of CI,
+# testdata/ci-shards.tsv, runs the two in one job, infra), and infra-helm and infra-other, the
+# other go test lines ci.yml's infra shard runs in infra/tests (#1973).
 parts() {
   local repo=$1 sha=$2 suite pkg
   for suite in $3; do
@@ -49,6 +52,8 @@ parts() {
     else
       echo infra
     fi
+    echo infra-helm
+    echo infra-other
   done
 }
 
@@ -75,6 +80,9 @@ sides() {
 }
 
 case $cmd in
+parts)
+  [ $# -ge 4 ] || usage
+  parts "$3" "$(git -C "$3" rev-parse --verify "$4^{commit}")" "${5:-infra pkg api operators ops}" ;;
 start)
   [ $# -ge 5 ] || usage
   repo=$3 suites=${6:-infra pkg api operators ops}

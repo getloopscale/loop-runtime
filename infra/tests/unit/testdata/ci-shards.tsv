@@ -1060,6 +1060,9 @@
 1	TestSandboxUpReadsTheHostsDaemonWhateverTheCallersDockerHost	0.10
 0	TestTheGateRunsEveryShardOfAPackageAtOnce	0.60
 0	TestTheGateChecksTheChangelogFragments	0.15
+0	TestTheGateRunsEveryInfraTestLineOfCI	0.05
+0	TestTheGateGivesEachInfraLineOfCIAPart	0.10
+0	TestTheGateRendersTheChartsBehindTheirTag	0.80
 0	TestTheGateGivesOpsTheWholeHistoryOfTheBase	0.20
 0	TestTheGateGivesTheOperatorsAndDatabasePartsAFloorOfFiveCPUs	0.50
 0	TestTheGateStopsWhenASuiteCannotStart	0.20

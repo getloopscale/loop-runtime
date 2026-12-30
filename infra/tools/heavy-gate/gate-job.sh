@@ -13,6 +13,10 @@
 #                 one of those shards alone (infra-unit-0, infra-charts-2)
 #   infra-unit, infra-charts
 #                 every shard of the package at once, each on a copy of the tree (infra_package)
+#   infra-helm    ci.yml's "Render the charts": the render tests of infra/tests/helm, behind the
+#                 helm_render tag
+#   infra-other   ci.yml's line for the other packages of infra/tests (the load clients, the
+#                 journeys' offline tests and the rest), which run without Docker
 #   infra-docker  only the tests that call dockertest.Require, for a job with a Docker daemon
 #                 (HEAVY_RUN_DOCKER=1 on an EC2 runner)
 #   pkg, api      go test ./... of pkg and api
@@ -122,6 +126,20 @@ ops() {
   mapfile -t pkgs < <(go list ./... | grep -v '/internal/quality/trufflehogscan$')
   [ "${#pkgs[@]}" -gt 0 ] || { echo "GATE-BLIND: go list returned no package for cmd/loop-runtime-ops"; return 2; }
   go test -count=1 "${pkgs[@]}"
+}
+
+# The rest of ci.yml's infra shard in infra/tests, the same go test lines (#1973): a test reads
+# ci.yml and fails when one of its lines there is missing here.
+infra_helm() {
+  cd infra/tests || return 2
+  export LOOP_RUNTIME_CHART_CACHE=$root/.chart-cache
+  go test -tags helm_render -count=1 -p 1 ./helm/...
+}
+
+infra_other() {
+  cd infra/tests || return 2
+  export LOOP_RUNTIME_CHART_CACHE=$root/.chart-cache
+  go test -count=1 ./internal/... ./testimages/ ./config/ ./e2e/ ./scripts/ ./secrets/ ./livetest/alertsignals/ ./livetest/chaos/ ./livetest/cleanroom/ ./livetest/counterproof/ ./livetest/dogfood/ ./livetest/platformcapacity/ ./performance/load/ ./performance/capacity/
 }
 
 # infra_package <package>: every shard of the package at once, each on a copy of the tree of its
@@ -257,6 +275,8 @@ for s in ${GATE_SUITES:-infra pkg api}; do
   case $s in
     infra) (infra) > "$root/$s.log" 2>&1 ;;
     infra-docker) (infra_docker) > "$root/$s.log" 2>&1 ;;
+    infra-helm) (infra_helm) > "$root/$s.log" 2>&1 ;;
+    infra-other) (infra_other) > "$root/$s.log" 2>&1 ;;
     api-db-*) (api_db "${s#api-db-}") > "$root/$s.log" 2>&1 ;;
     infra-unit | infra-charts) (infra_package "${s#infra-}") > "$root/$s.log" 2>&1 ;;
     infra-unit-[0-9]* | infra-charts-[0-9]*)
