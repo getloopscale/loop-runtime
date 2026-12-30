@@ -290,6 +290,7 @@ func (c *cell) awaitRefusal(t *testing.T, state string, probe func() error, poli
 const (
 	releasePolicy    = "loop-runtime-environment-release"
 	writesPolicy     = "loop-runtime-cell-operator-writes"
+	previewPolicy    = "loop-runtime-preview-entry-point"
 	namespacesPolicy = "loop-runtime-cell-operator-namespaces"
 	// The cell operator's CREATE and DELETE of namespaces, and the labels of a namespace
 	// created again for cleanup (#1202).

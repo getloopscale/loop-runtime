@@ -89,6 +89,10 @@ ports:
     port: 9000
   web:
     port: 8000
+    # web and websecure are the default entry points: a route that names none, as the
+    # platform's routes and Ingresses do, is served on them alone, never on preview, routerapi
+    # or metrics (#1967). Without a default, Traefik serves such a route on every entry point.
+    asDefault: true
     expose:
       default: true
     exposedPort: 80
@@ -104,6 +108,7 @@ ports:
       aliasHeadersStrategy: keep
   websecure:
     port: 8443
+    asDefault: true
     expose:
       default: true
     exposedPort: 443
@@ -146,8 +151,14 @@ ports:
 # Middleware), but only once the dial gives up: at the former 30s, a client that waits 30s
 # gave up first. 5s is Envoy's default connect timeout; a connect inside the cluster takes
 # milliseconds, so a healthy pod never comes near it.
+# preview, like routerapi, listens on the pod's loopback alone and is in no `ports` entry, so
+# no Service, container port or node port carries it (#1967). The cell operator derives a twin
+# of a stable route there for a candidate instance, matched on X-Loopscale-Instance
+# (cellapi.PreviewEntryPoint and cellapi.InstanceHeader), and its prober asks the candidate
+# through a port forward before the stable route switches to it.
 additionalArguments:
   - "--entryPoints.routerapi.address=127.0.0.1:9001/tcp"
+  - "--entryPoints.preview.address=127.0.0.1:9002/tcp"
   - "--entryPoints.websecure.transport.respondingTimeouts.readTimeout=60s"
   - "--entryPoints.websecure.transport.respondingTimeouts.writeTimeout=300s"
   - "--entryPoints.websecure.transport.respondingTimeouts.idleTimeout=600s"
@@ -155,6 +166,13 @@ additionalArguments:
   - "--entryPoints.web.transport.respondingTimeouts.writeTimeout=10s"
   - "--serversTransport.forwardingTimeouts.dialTimeout=5s"
   - "--serversTransport.forwardingTimeouts.responseHeaderTimeout=300s"
+
+# The TLS options a preview twin names (spec.tls.options, preview in the router's namespace):
+# the operator's prober presents no client certificate, so preview asks for none, whatever the
+# default option of the environment asks (prod-host's takes Cloudflare's alone).
+tlsOptions:
+  preview:
+    minVersion: VersionTLS12
 
 # --- Metrics ---
 metrics:

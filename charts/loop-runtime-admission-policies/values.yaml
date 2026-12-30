@@ -145,6 +145,16 @@ cellDelivery:
   ingressEntryPoints:
     - web
     - websecure
+  # The router's private entry point, where the cell derives a twin of a stable route for a
+  # candidate instance, matched on instanceHeader with the instance's ID (#1967). The same names
+  # as cellapi.PreviewEntryPoint and cellapi.InstanceHeader; a test holds them equal.
+  previewEntryPoint: preview
+  instanceHeader: X-Loopscale-Instance
+  # Where the cell operator's prober asks a candidate through a port forward to a router pod,
+  # and the TLSOption a twin names: the router chart's preview entry point
+  # (infra/helm/traefik/values.yaml, 127.0.0.1:9002) and its TLSOption, held equal by a test.
+  routerPreviewPort: 9002
+  routerPreviewTLSOption: preview
   # The ServiceAccount every tenant pod of a delivery namespace runs as: the registry writer
   # creates it in each delivery namespace, and nothing else as a ServiceAccount there
   # (loop-runtime-registry-writer-serviceaccounts). The API's execution profile names the
