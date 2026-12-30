@@ -241,9 +241,16 @@ func componentsOf(release *loopruntimev1.EnvironmentRelease, snap celldelivery.S
 		c := Component{Name: componentName(r, byName), Role: RoleOf(r), Release: release, Root: r, Owner: owners[r.Name],
 			Objects: applied[r.Name], Health: rel}
 		if svc := c.Object("Service"); svc != nil {
+			// The routes lead to the Service of the serving instance (celldelivery.Rewrite): the
+			// confirmed one until the promotion, so a candidate's routes, its own or kept from the
+			// revision before, name that instance's Service and not the candidate's (#1964).
+			served := svc.GetName()
+			if base, ok := serviceBase(snap, r.Name); ok {
+				served = celldelivery.InstanceName(base, p.Serving[r.Name])
+			}
 			for _, root := range routesOf[r.Name] {
 				for _, o := range applied[root] {
-					if o.GetKind() == "IngressRoute" && routesTo(o, svc.GetName()) {
+					if o.GetKind() == "IngressRoute" && routesTo(o, served) {
 						c.Routes = append(c.Routes, o)
 					}
 				}
@@ -333,6 +340,18 @@ func componentName(r celldelivery.SnapshotRoot, byName map[string]celldelivery.S
 		return r.RefersTo[0]
 	}
 	return r.Name
+}
+
+// serviceBase is the snapshot's name of the Service of workload root, before the cell names
+// it per instance.
+func serviceBase(snap celldelivery.Snapshot, root string) (string, bool) {
+	for _, o := range snap.Objects {
+		if o.Root == root && o.Manifest["kind"] == "Service" && o.Manifest["apiVersion"] == "v1" {
+			name, _, _ := unstructured.NestedString(o.Manifest, "metadata", "name")
+			return name, name != ""
+		}
+	}
+	return "", false
 }
 
 // routesTo: a route of the IngressRoute sends requests to the Service named.

@@ -12,6 +12,9 @@ import (
 // The negative controls: each mutant breaks one guard of the production code and names the
 // tests that must fail with it, and what they must say (see package mutationtest).
 var mutants = []mutationtest.Mutant{
+	{Name: "a candidate's routes are read as leading to its own instance", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\t\t\t\tserved = celldelivery.InstanceName(base, p.Serving[r.Name])", To: "\t\t\t\tserved = celldelivery.InstanceName(base, p.Roots[r.Name])"}},
+		CaughtBy: []string{"TestASecondRevisionOfAServerHasARoute"}, Cause: "want a server whose expectation holds the digest of its route"},
 	{Name: "the note of a wait grows past what an Event takes", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "+room > eventNoteLimit {", To: "+room > 1<<20 {"}},
 		CaughtBy: []string{"TestTheNoteOfAWaitFitsAnEvent"},
@@ -103,7 +106,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestAWorkerIsReadyOnlyOnceItsReplicasAre"},
 		Cause:    "a component on its way is read again after 30s"},
 	{Name: "every object of the routes is taken for a route to the component", Edits: []mutationtest.Edit{
-		{File: "componenthealth.go", From: `if o.GetKind() == "IngressRoute" && routesTo(o, svc.GetName()) {`, To: `if o != nil {`}},
+		{File: "componenthealth.go", From: `if o.GetKind() == "IngressRoute" && routesTo(o, served) {`, To: `if o != nil && served != "" {`}},
 		CaughtBy: []string{"TestTheProverIsAskedAboutTheServersOwnObjects"},
 		Cause:    "want Deployment"},
 	{Name: "a route of more than hosts is asked by its hosts", Edits: []mutationtest.Edit{
