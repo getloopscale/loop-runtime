@@ -85,7 +85,7 @@ list_checks=${FORMAL_LIST_CHECKS:-false}
 # a job of their own.
 group_of() {
   case "$1" in
-    ChildWrites|AckAttempt|RouteHysteresis|FirstRoute|PendingConfiguration|CandidateOutcome) echo delivery ;;
+    ChildWrites|AckAttempt|RouteHysteresis|FirstRoute|PreviewRoute|PendingConfiguration|CandidateOutcome) echo delivery ;;
     # The slowest checks of the delivery models each lead a group of their own, so no job
     # carries two of them (measured times in formal.yml).
     DeliveryProtocol)
@@ -456,6 +456,18 @@ check first-route-without-route-first FirstRoute property:FirstDeployActivates 5
 # (#1952).
 check first-route-without-retire-refused FirstRoute property:RefusedRevisionIsRetired 5
 check first-route-without-route-first-out FirstRoute invariant:NoRouteToAGoneInstance 5
+# A candidate server whose instance is not the serving one is proven through its preview twin
+# on the routers' private entry point, and activated only from that proof (#1967).
+check preview-route PreviewRoute pass 5
+check preview-route-abandon PreviewRoute pass 5
+check preview-route-admission-only PreviewRoute pass 5
+check preview-route-without-twin PreviewRoute property:SecondDeployActivates 5
+check preview-route-without-header PreviewRoute property:SecondDeployActivates 5
+check preview-route-without-proof-all PreviewRoute invariant:ActivatedServedThroughItsTwin 5
+check preview-route-without-binding PreviewRoute invariant:ActivatedServedThroughItsTwin 5
+check preview-route-without-final PreviewRoute invariant:NoAbandonedActivation 5
+check preview-route-without-admission PreviewRoute invariant:PreviewIsPrivate 5
+check preview-route-without-converged PreviewRoute invariant:NoTrafficCut 5
 
 # Postgres restore, old API processes and cell rebuild (phase 8 of #1062). The
 # witnesses must be violated: each shows the safe model reaches its case. The
