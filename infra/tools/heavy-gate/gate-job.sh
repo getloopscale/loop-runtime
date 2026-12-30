@@ -192,6 +192,11 @@ infra_other() {
 # suite's log.
 infra_package() {
   local pkg=$1 shard dst pids=() shards=()
+  # Built once first, so that the shards start on a warm build cache: from a cold one each shard
+  # compiled the dependencies at once, and three compiles of aws-sdk-go-v2/service/ec2 passed the
+  # 9g of a runner slot (infra-live #408). A build that fails here fails in every shard as well.
+  (cd "$root/infra/tests" && go test -count=1 -run '^$' "./$pkg/") < /dev/null ||
+    echo "gate-job.sh: building ./$pkg/ once before its shards failed; each shard reports it"
   while read -r shard; do
     dst=$gate_tmp/tree-$pkg-$shard
     # Owned by the job's user, as CI's checkout is owned by the runner's: git trusts it without
