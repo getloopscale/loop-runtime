@@ -144,9 +144,10 @@ prepare_argocd_secret() {
 await_forwarded_port() {
   local log_file="$1" pid="$2" seconds="$3" port="" deadline=$(( SECONDS + $3 ))
   while :; do
-    if [[ -f "$log_file" ]]; then
-      port="$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$log_file" | head -1)"
-    fi
+    # A log that is missing is not there yet: read as empty, so the wait goes on until the
+    # port-forward exits or the deadline. A look at it before the read would leave a window
+    # in which it goes missing between the two.
+    port="$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$log_file" 2>/dev/null | head -1)"
     if [[ -n "$port" ]]; then
       printf '%s' "$port"
       return 0
