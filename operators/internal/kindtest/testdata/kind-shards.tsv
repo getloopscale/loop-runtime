@@ -34,6 +34,8 @@
 4	TestMutationsAreCaught/the barrier selects namespaces by the environment label	3.76
 4	TestMutationsAreCaught/the exclusive issuer policy matches the Secret by prefix	5.90
 4	TestMutationsAreCaught/the operator retires an instance a router still leads to	40.00
+1	TestMutationsAreCaught/every pass restates the record and applies nothing	40.00
+1	TestMutationsAreCaught/a restatement asks for no next pass	40.00
 4	TestOnlyTheOperatorReadsTheSidecarStats	29.43
 4	TestRateLimitCountsEachRouteAlone	23.67
 4	TestRetirementWaitsForEveryRouterInstall	11.98
