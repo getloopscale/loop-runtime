@@ -54,6 +54,8 @@ platformImages:
     loopconsole-dashboard: "develop-7f11972@sha256:3b0a93e89b2b51d2f69141629920aeb86ec861a5c569276eb59d87c30bb7aa42"
     # develop fff0776 of loop-trace: the decisions API and the per-workspace judge keys.
     looptrace: "develop-fff0776@sha256:a84e2f28fc1afa513e29f4a688ef1c49a8834c98fb33bf649d86983587dc8af8"
+    # develop 5c14bdd: the seed infra/prod-host/data-plane-keys.yaml runs (data-plane-admin-keys).
+    loopruntime-ops: "develop-5c14bdd@sha256:06d2b471d58a50e75ff71d5d0cc8d553b6f6b9e78fc7f1195ee0f21b3d8269e7"
 
 # The Stripe price of each plan the console sells (#1972). Price ids are not secret: Checkout
 # hands them to the browser. Until launch they are the test mode prices of the Stripe sandbox
@@ -73,8 +75,11 @@ platformPostgres:
   instances: 1
   storage: 20Gi
   walStorage: 5Gi
-  cpu: 500m
-  memory: 1Gi
+  # Sized for the control plane and every Agent Service the console exposes. On staging, the
+  # instance holding the same databases peaked at 287 MiB and 114m over 7 days (measured
+  # 2026-12-30), on a quiet staging: 2Gi and one core leave room for real traffic.
+  cpu: "1"
+  memory: 2Gi
   # WAL and base backups go to S3 in the production account, under the one prefix the
   # session may write. That session (Roles Anywhere, one hour, renewed every 20 minutes by
   # infra/prod-host/backup-credentials.sh) may delete nothing, so the plugin keeps no

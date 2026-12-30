@@ -528,6 +528,8 @@
 2	TestProdHostAcceptsOnlyCloudflare	1.00
 2	TestProdHostBacksUpWithTheRenewedSession	1.00
 2	TestProdHostScalesNothingOnMetrics	1.00
+2	TestProdHostSeedMayTouchTheSecretsOfItsServicesAlone	0.01
+2	TestProdHostSeedRunsThePinnedImage	0.01
 2	TestPromtailPlatformPodsCarryTheirAppName	0.10
 2	TestPromtailScrapesTheAuditLogOnlyFromSecretsSystem	0.07
 2	TestProxyGetsItsUpstreamsAndKey	0.03

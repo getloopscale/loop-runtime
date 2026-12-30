@@ -1,0 +1,135 @@
+# The Job `prod-host.sh data-plane-keys` runs after a sync: `loop-runtime-ops seed
+# data-plane-admin-keys`, which gives loop-console the address and platform-admin key of
+# every data-plane service prod-host runs. loopprompt and loopguardrails accept their
+# bootstrap token once, so the key has to be minted by the service and kept; the seed keeps
+# a stored key that still authenticates, mints only where none does, and rolls loop-console
+# once when a key changed. It reaches each service through a port-forward of the API.
+#
+# Its rights are the seed's calls and no more. The Secrets it may read and replace are
+# named one by one: each service's own Secret in loop-runtime-data-plane (its bootstrap
+# token), and <service>-platform-admin in loop-runtime-system. Kubernetes cannot name the
+# object of a create, so the seed may create a Secret in loop-runtime-system, never read
+# one it did not name. Deployments in loop-runtime-data-plane are read by any name: the seed
+# asks for every service it knows, and an absent one is how it learns the service does not
+# run here.
+#
+# The names are those of the services in dataPlane.services of
+# infra/helmfile/environments/prod-host.yaml, no more and no fewer
+# (TestProdHostSeedMayTouchTheSecretsOfItsServicesAlone). The image
+# is environments/prod-host.yaml's loopruntime-ops pin (TestProdHostSeedRunsThePinnedImage).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: loop-runtime-data-plane-keys
+  namespace: loop-runtime-system
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: loop-runtime-data-plane-keys
+  namespace: loop-runtime-data-plane
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods/portforward"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
+    resourceNames: ["looptrace"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: loop-runtime-data-plane-keys
+  namespace: loop-runtime-data-plane
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: loop-runtime-data-plane-keys
+subjects:
+  - kind: ServiceAccount
+    name: loop-runtime-data-plane-keys
+    namespace: loop-runtime-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: loop-runtime-data-plane-keys
+  namespace: loop-runtime-system
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "update"]
+    resourceNames: ["looptrace-platform-admin"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "patch"]
+    resourceNames: ["loop-console"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: loop-runtime-data-plane-keys
+  namespace: loop-runtime-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: loop-runtime-data-plane-keys
+subjects:
+  - kind: ServiceAccount
+    name: loop-runtime-data-plane-keys
+    namespace: loop-runtime-system
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: loop-runtime-data-plane-keys
+  namespace: loop-runtime-system
+spec:
+  # One attempt: a refused bootstrap is a fact to read, and a retry would only repeat it.
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  template:
+    spec:
+      serviceAccountName: loop-runtime-data-plane-keys
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: seed
+          image: ghcr.io/getloopscale/loopruntime-ops:develop-5c14bdd@sha256:06d2b471d58a50e75ff71d5d0cc8d553b6f6b9e78fc7f1195ee0f21b3d8269e7
+          args: ["seed", "data-plane-admin-keys"]
+          # The root filesystem is read only; the client's caches go to the scratch volume.
+          env:
+            - name: HOME
+              value: /tmp
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
