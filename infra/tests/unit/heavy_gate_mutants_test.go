@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package unit
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// gateMutantsTree is a gate tree with an operators module whose package guard has mutants: they
+// edit guard.go and a chart template, which the package's tests name by a relative path.
+func gateMutantsTree(t *testing.T, changed ...string) *gateTree {
+	t.Helper()
+	g := newGateTree(t, gateUnitPasses)
+	g.write("operators/go.mod", "module github.com/getloopscale/loop-runtime/operators\n\ngo 1.26\n")
+	g.write("operators/internal/guard/guard.go", "package guard\n\nfunc Allowed() bool { return false }\n")
+	g.write("operators/internal/guard/mutation_test.go", "package guard\n\nimport \"testing\"\n\nconst policy = \"../../../charts/policies/templates/guard.yaml\"\n\nfunc TestMutationsAreCaught(t *testing.T) { _ = policy }\n")
+	g.write("operators/internal/other/other.go", "package other\n")
+	g.write("charts/policies/templates/guard.yaml", "rule: deny\n")
+	g.write("charts/policies/templates/unread.yaml", "rule: none\n")
+	g.write("node_modules/.gate-changed-files", strings.Join(changed, "\n")+"\n")
+	return g.commit()
+}
+
+// A head that changes what a package's mutants read, its own Go source or a file a mutant edits,
+// is GATE-BLIND until the gate runs those mutants (#1976): the gate never says GREEN over a
+// check it did not make. A change the mutants do not read, and the base, which changes
+// nothing, are not.
+func TestTheGateIsBlindOnTheMutantsOfAChangedPackage(t *testing.T) {
+	for name, tc := range map[string]struct {
+		changed []string
+		blind   bool
+	}{
+		"the package's source":       {[]string{"operators/internal/guard/guard.go"}, true},
+		"a template a mutant edits":  {[]string{"charts/policies/templates/guard.yaml"}, true},
+		"another package":            {[]string{"operators/internal/other/other.go"}, false},
+		"a template no mutant reads": {[]string{"charts/policies/templates/unread.yaml"}, false},
+		"nothing, as on the base":    {nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := gateMutantsTree(t, tc.changed...)
+			out, code := g.job("mutants")
+			blind, err := os.ReadFile(filepath.Join(g.dir, "mutants.blind"))
+			if err != nil {
+				t.Fatalf("gate-job.sh mutants wrote no mutants.blind (exit %d):\n%s", code, out)
+			}
+			got := strings.Contains(string(blind), "operators/internal/guard")
+			if got != tc.blind || (code == 4) != tc.blind {
+				t.Errorf("gate-job.sh mutants exited %d, blind on operators/internal/guard: %v, want %v:\n%s", code, got, tc.blind, out)
+			}
+		})
+	}
+}
+
+// A job without the list of the files the head changes cannot tell which mutants to run.
+func TestTheGateIsBlindWithoutTheFilesTheHeadChanges(t *testing.T) {
+	g := gateMutantsTree(t)
+	if err := os.Remove(filepath.Join(g.dir, "node_modules", ".gate-changed-files")); err != nil {
+		t.Fatal(err)
+	}
+	out, code := g.job("mutants")
+	assertBlind(t, out, code, "the job has no list of the files the head changes")
+}
+
+// heavy-gate.sh gives the head's job the files it changes against the base, and the base's job
+// none.
+func TestTheGateListsTheFilesTheHeadChanges(t *testing.T) {
+	g := newGateTree(t, gateUnitPasses).commit()
+	base, err := exec.Command("git", "-C", g.dir, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.write("operators/internal/guard/guard.go", "package guard\n")
+	g.commit2(t)
+	script := filepath.Join(repoRoot(), "infra", "tools", "heavy-gate", "heavy-gate.sh")
+	for _, tc := range []struct{ base, sha, want string }{
+		{strings.TrimSpace(string(base)), "HEAD", "operators/internal/guard/guard.go\n"},
+		{strings.TrimSpace(string(base)), strings.TrimSpace(string(base)), ""},
+	} {
+		out, err := exec.Command("bash", script, "changed", "x", g.dir, tc.base, tc.sha).CombinedOutput()
+		if err != nil || string(out) != tc.want {
+			t.Errorf("heavy-gate.sh changed %s..%s = %q (%v), want %q", tc.base, tc.sha, out, err, tc.want)
+		}
+	}
+}
+
+func (g *gateTree) commit2(t *testing.T) {
+	t.Helper()
+	for _, args := range [][]string{{"add", "-A"}, {"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "head"}} {
+		if out, err := exec.Command("git", append([]string{"-C", g.dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+}

@@ -8,6 +8,7 @@
 #   heavy-gate.sh result <name>                                VERDICT GREEN exits 0, RED 1
 #   heavy-gate.sh clean <name>
 #   heavy-gate.sh parts <name> <repo> <sha> [parts]           the jobs start gives that side
+#   heavy-gate.sh changed <name> <repo> <base> <sha>           the files a side changes
 #
 # start syncs both trees (git archive) to the ops host, and gate-dispatch.sh gives each part of
 # each side a heavy-run job of its own, <name>-<side>-<part>, with HEAVY_RUN_GIT=1: heavy-run makes
@@ -31,7 +32,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 host=${HEAVY_GATE_HOST:-loopscale-ops}
 image=${HEAVY_GATE_IMAGE:-go}
-usage() { sed -n '7,10p' "$0" >&2; exit 2; }
+usage() { sed -n '7,11p' "$0" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 cmd=$1 name=$2
 [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "heavy-gate.sh: name '$name' is not lower case letters, digits and dashes" >&2; exit 2; }
@@ -57,6 +58,12 @@ parts() {
   done
 }
 
+# changed <repo> <base> <sha>: the files sha changes against base, which the mutants suite reads
+# (gate-job.sh, #1976). The base against itself changes none.
+changed() {
+  git -C "$1" diff --name-only "$2" "$3" --
+}
+
 # side <side> <sha> <repo> <cache-dir> <read-cache> <env> <part>...
 side() {
   local side=$1 sha=$2 repo=$3 cache=$4 read_cache=$5 extra=$6 dir
@@ -68,6 +75,8 @@ side() {
   # failures, and the verdict reads the head-only ones.
   mkdir -p "$dir/infra/tools/heavy-gate"
   cp "$here/gate-job.sh" "$dir/infra/tools/heavy-gate/gate-job.sh"
+  mkdir -p "$dir/node_modules"
+  changed "$repo" "$base" "$sha" > "$dir/node_modules/.gate-changed-files"
   rsync -a --delete "$dir/" "$host:$root/$name-$side-src/"
   rm -rf "$dir"
   ssh "$host" bash -s -- "$name" "$side" "$image" "$cache" "$read_cache" "$extra" "$base" "$@" < "$here/gate-dispatch.sh"
@@ -80,6 +89,9 @@ sides() {
 }
 
 case $cmd in
+changed)
+  [ $# -ge 5 ] || usage
+  changed "$3" "$4" "$5" ;;
 parts)
   [ $# -ge 4 ] || usage
   parts "$3" "$(git -C "$3" rev-parse --verify "$4^{commit}")" "${5:-infra pkg api operators ops}" ;;

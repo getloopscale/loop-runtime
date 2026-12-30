@@ -743,7 +743,7 @@ func TestTheGateGivesOpsTheWholeHistoryOfTheBase(t *testing.T) {
 		}
 	}
 	_, manifest, out, code = dispatchPart(t, t.TempDir(), t.TempDir(), "operators")
-	if code != 0 || !strings.Contains(manifest, "GATE_SUITES=build operators") || strings.Contains(manifest, "HEAVY_RUN_GIT_DEPTH=0") {
+	if code != 0 || !strings.Contains(manifest, "GATE_SUITES=build operators mutants") || strings.Contains(manifest, "HEAVY_RUN_GIT_DEPTH=0") {
 		t.Errorf("the operators part was not dispatched as build and operators on develop's tip (exit %d):\n%s\n%s", code, manifest, out)
 	}
 }

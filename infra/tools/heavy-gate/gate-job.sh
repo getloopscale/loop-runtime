@@ -24,6 +24,8 @@
 #   operators     go vet -tags kind,eks and go test of the operators module, with envtest
 #                 (KUBEBUILDER_ASSETS of the job image), without the mutants, as ci.yml's
 #                 operators job tests its packages
+#   mutants       the packages of operators whose mutants (TestMutationsAreCaught) read a file the
+#                 head changes: GATE-BLIND for each, since the gate does not run them yet (#1976)
 #   ops, secrets  ci.yml's ops and secrets shards: cmd/loop-runtime-ops but its secret scan,
 #                 and the secret scan of the commits after GATE_BASE (SECRET_SCAN_SINCE)
 #   api-db-0..4   ci.yml's tenant-isolation job against PostgreSQL and Gitea, for a job with a
@@ -116,6 +118,38 @@ operators() {
   go vet -tags kind,eks ./... || { echo "--- FAIL: go vet -tags kind,eks of operators"; r=1; }
   go test -count=1 -skip '^TestMutationsAreCaught$' ./... || r=1
   return $r
+}
+
+# mutants: the operators suite skips TestMutationsAreCaught, which ci.yml's operators shards run,
+# so the gate cannot say GREEN over a head that changes what a package's mutants read (#1976):
+# the Go source of the package and of what its tests import, or a file outside Go that its tests
+# name by a relative path, as a mutant's Edit names a chart template. heavy-gate.sh writes the
+# files the head changes against the base to node_modules/.gate-changed-files, and none on the
+# base.
+mutants() {
+  local list=$root/node_modules/.gate-changed-files pkg dir path f changed=() reads affected=0
+  [ -f "$list" ] || { echo "GATE-BLIND: no list of the files the head changes ($list)"; return 2; }
+  mapfile -t changed < <(grep -v '^$' "$list")
+  [ "${#changed[@]}" -gt 0 ] || return 0
+  cd operators || return 2
+  while read -r pkg; do
+    reads=$(
+      go list -deps -test -f '{{.Dir}}' "./$pkg" | while read -r dir; do
+        [[ $dir == "$root/"* ]] && echo "${dir#"$root"/}/"
+      done
+      grep -ohE '"[^"]+[.](yaml|yml|json|tpl|gotmpl|sh|txt)"' "$pkg"/*_test.go | tr -d '"' | while read -r path; do
+        f=$(realpath -m "$pkg/$path") && [[ $f == "$root/"* ]] && echo "${f#"$root"/}"
+      done
+    ) || { echo "GATE-BLIND: cannot list what the tests of operators/$pkg read"; return 2; }
+    for f in "${changed[@]}"; do
+      if grep -qxF -- "$f" <<< "$reads" || grep -qxF -- "$(dirname "$f")/" <<< "$reads"; then
+        echo "GATE-BLIND: the head changes $f, which the mutants of operators/$pkg read, and the gate does not run them (#1976)"
+        affected=$((affected + 1))
+        break
+      fi
+    done
+  done < <(grep -rlE --include=mutation_test.go '^func TestMutationsAreCaught' . | xargs -r -n 1 dirname | sed 's|^\./||' | sort)
+  echo "mutants: $affected packages whose mutants read a file the head changes"
 }
 
 # ci.yml's ops shard: every package of cmd/loop-runtime-ops but the secret scan, which the
@@ -285,6 +319,7 @@ for s in ${GATE_SUITES:-infra pkg api}; do
     build) (build) > "$root/$s.log" 2>&1 ;;
     operators) (operators) > "$root/$s.log" 2>&1 ;;
     ops) (ops) > "$root/$s.log" 2>&1 ;;
+    mutants) (mutants) > "$root/$s.log" 2>&1 ;;
     # As the pull request the gate stands for: the scan reads a base on that event alone.
     secrets) (cd cmd/loop-runtime-ops && GITHUB_EVENT_NAME=pull_request SECRET_SCAN_SINCE=${GATE_BASE:?the secrets suite needs GATE_BASE} go test -count=1 ./internal/quality/trufflehogscan/) > "$root/$s.log" 2>&1 ;;
     pkg) (cd pkg && go test -count=1 ./...) > "$root/$s.log" 2>&1 ;;

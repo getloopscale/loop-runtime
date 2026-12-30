@@ -61,7 +61,7 @@ for part in "$@"; do
   floor=HEAVY_RUN_MIN_CPUS=
   case $part in operators | api-db-*) floor=HEAVY_RUN_MIN_CPUS=5 ;; esac
   case $part in
-    operators) suites="build operators" ;;
+    operators) suites="build operators mutants" ;;
     ops) suites="ops secrets" git_env="HEAVY_RUN_GIT=1 HEAVY_RUN_GIT_DEPTH=0 HEAVY_RUN_GIT_BASE=$base" ;;
     *) suites=$part ;;
   esac
