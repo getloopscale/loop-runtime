@@ -145,8 +145,10 @@ func TestALateEffectHangsFromTheSupersededRevisionUntilItIsCompensated(t *testin
 			ctx, env := context.Background(), releaseapply.Environment(f.release)
 			key := types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
 			stale := read(t, key)
-			if _, err := f.applier.Apply(ctx, stale); err != nil {
-				t.Fatalf("the pass on the read of revision 1: %v", err)
+			// The pass's status write follows the read, which revision 2 superseded: it is
+			// refused, and the pass asks for the next one, which reads the release again, at once.
+			if res, err := f.applier.Apply(ctx, stale); err != nil || res.RequeueAfter != releaseapply.NextStep {
+				t.Fatalf("the pass on the read of revision 1: %+v, %v; want it to end and ask for the next pass at once", res, err)
 			}
 			if !delivered.Load() {
 				t.Fatal("revision 2 was never delivered: the pass never reached the write the delivery waits for")

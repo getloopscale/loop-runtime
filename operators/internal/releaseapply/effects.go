@@ -442,15 +442,25 @@ func (a *Applier) applyObjects(ctx context.Context, w *barrier.Writer, release *
 // have prepared a candidate,
 // which only the record names yet, and no watch event would bring the release back. The
 // record's revisions go on the status, conditional on the pass's read, and the next pass
-// starts at once. A release that moved since refuses the write, as certify's does, and the
-// pass that reads it again restates the record first, in Settle.
+// starts at once. A release that moved since refuses the write: like an object write that
+// conflicts, the pass ends and the next one reads it again at once, and restates the record
+// first, in Settle.
+//
+// No attempt is open here. Apply ends its pass with pendingRetry before any write while the
+// record holds an open attempt (the openAttempts check after Roots.Open), and every write of
+// the pass after it ends its own attempt or fails the pass before restateAfter. So, unlike
+// Settle's restatement, this write never meets barrier.ErrAttemptPending. A hand back that
+// does not finish is an error the controller retries with backoff, as certify's write is.
 func (a *Applier) restateAfter(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (reconcile.Result, error) {
 	st := *release.Status.DeepCopy()
 	changed, err := a.restate(ctx, release, &st)
 	if err != nil || !changed {
 		return reconcile.Result{}, err
 	}
-	if err := a.RecordStatus(ctx, release, st); err != nil {
+	switch err := a.RecordStatus(ctx, release, st); {
+	case errors.Is(err, barrier.ErrApplyConflict):
+		return reconcile.Result{RequeueAfter: nextStep}, nil
+	case err != nil:
 		return reconcile.Result{}, err
 	}
 	return reconcile.Result{RequeueAfter: nextStep}, nil
@@ -564,8 +574,16 @@ func (a *Applier) Settle(ctx context.Context, release *loopruntimev1.Environment
 	if !ok {
 		return reconcile.Result{}, false, nil
 	}
-	if owners := foreignRevisionOwners(release); len(owners) > 0 {
-		return a.refuseForeignRevisions(ctx, release, owners)
+	owners, foreign := foreignRevisionOwners(release)
+	switch {
+	case len(owners) > 0 && release.DeletionTimestamp != nil:
+		// A release being deleted is not held for them: its Deleting status goes out, and
+		// nothing restates the record over another manager's fields.
+		return reconcile.Result{}, false, nil
+	case len(owners) > 0:
+		return a.refuseForeignRevisions(ctx, release, owners, foreign)
+	case meta.FindStatusCondition(release.Status.Conditions, TypeRevisionFieldsOwned) != nil:
+		return a.publishRevisions(ctx, release, rec)
 	}
 	if restatesRecord(release, rec) != nil {
 		return a.publishRevisions(ctx, release, rec)
@@ -610,17 +628,23 @@ func (a *Applier) Settle(ctx context.Context, release *loopruntimev1.Environment
 // passes until that manager's fields are gone.
 var ErrRevisionFieldsOwned = errors.New("another field manager owns a revision the status restates from the roots record")
 
-// ReasonRevisionFieldsOwned is the reason of the Ready condition of such a release; its
-// message names the managers.
-const ReasonRevisionFieldsOwned = "RevisionFieldsOwned"
+// TypeRevisionFieldsOwned is the condition a release carries while another field manager
+// owns one of its restated revisions; its message names the managers and the fields. The
+// pass that finds them gone removes it, in the write that restates the record.
+const TypeRevisionFieldsOwned = "RevisionFieldsOwned"
 
-// foreignRevisionOwners are the managers of the release's status, other than the operator's
-// status manager and its attempts, that own confirmedRevision or candidateRevision.
-func foreignRevisionOwners(release *loopruntimev1.EnvironmentRelease) []string {
+// ReasonForeignFieldManager is the reason of TypeRevisionFieldsOwned.
+const ReasonForeignFieldManager = "ForeignFieldManager"
+
+// foreignRevisionOwners returns the managers of the release's status, other than the
+// operator's status manager, that own confirmedRevision or candidateRevision, and which of
+// the two they own. The reconciler hands back the entries of the operator's attempts before
+// Settle runs (RecoverStatus), so none is left to read here.
+func foreignRevisionOwners(release *loopruntimev1.EnvironmentRelease) ([]string, map[string]bool) {
 	var owners []string
+	foreign := map[string]bool{}
 	for _, e := range release.ManagedFields {
-		if e.Subresource != "status" || e.FieldsV1 == nil || e.Manager == FieldManagerStatus ||
-			barrier.HeldByAttempts(&metav1.ObjectMeta{ManagedFields: []metav1.ManagedFieldsEntry{e}}, "status") {
+		if e.Subresource != "status" || e.FieldsV1 == nil || e.Manager == FieldManagerStatus {
 			continue
 		}
 		var fields struct {
@@ -630,26 +654,60 @@ func foreignRevisionOwners(release *loopruntimev1.EnvironmentRelease) []string {
 			// An entry the API server wrote is valid JSON; one that is not owns nothing readable.
 			continue
 		}
-		_, confirmed := fields.Status["f:confirmedRevision"]
-		_, candidate := fields.Status["f:candidateRevision"]
-		if confirmed || candidate {
+		owned := false
+		for _, field := range projectionFields {
+			if _, ok := fields.Status["f:"+field]; ok {
+				foreign[field], owned = true, true
+			}
+		}
+		if owned {
 			owners = append(owners, e.Manager)
 		}
 	}
-	return owners
+	return owners, foreign
 }
 
-// refuseForeignRevisions says on the release's Ready condition which managers own its
-// restated revisions, and fails the pass with ErrRevisionFieldsOwned. The condition's write
-// leaves the two fields to those managers (it sends neither), so it cannot conflict with
-// them, and it is skipped once the condition already says so: a pass that repeats writes
-// nothing.
-func (a *Applier) refuseForeignRevisions(ctx context.Context, release *loopruntimev1.EnvironmentRelease, owners []string) (reconcile.Result, bool, error) {
-	msg := fmt.Sprintf("status.confirmedRevision and status.candidateRevision restate the roots record and only %s writes them; "+
-		"%s owns one of them: remove that manager's write", FieldManagerStatus, strings.Join(owners, ", "))
+// ownsRevision reports whether the operator's status manager owns field of the release's
+// status.
+func ownsRevision(release *loopruntimev1.EnvironmentRelease, field string) bool {
+	for _, e := range release.ManagedFields {
+		if e.Subresource != "status" || e.FieldsV1 == nil || e.Manager != FieldManagerStatus {
+			continue
+		}
+		var fields struct {
+			Status map[string]json.RawMessage `json:"f:status"`
+		}
+		if json.Unmarshal(e.FieldsV1.Raw, &fields) == nil {
+			if _, ok := fields.Status["f:"+field]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// refuseForeignRevisions sets TypeRevisionFieldsOwned on the release, naming the managers
+// and the fields they own, and fails the pass with ErrRevisionFieldsOwned. The condition's
+// write sends neither of those fields, so it cannot conflict with their managers, and keeps
+// the revision the operator still owns alone as it is. It is skipped once the condition
+// already says so: a pass that repeats writes nothing.
+func (a *Applier) refuseForeignRevisions(ctx context.Context, release *loopruntimev1.EnvironmentRelease, owners []string, foreign map[string]bool) (reconcile.Result, bool, error) {
+	var fields []string
+	for _, field := range projectionFields {
+		if foreign[field] {
+			fields = append(fields, "status."+field)
+		}
+	}
+	msg := fmt.Sprintf("%s owned by %s: only %s writes them, as the roots record holds them; remove that manager's write",
+		strings.Join(fields, " and "), strings.Join(owners, ", "), FieldManagerStatus)
 	st := *release.Status.DeepCopy()
-	st.ConfirmedRevision, st.CandidateRevision = 0, 0
-	if setCondition(&st, release.Generation, loopruntimev1.TypeReady, metav1.ConditionFalse, ReasonRevisionFieldsOwned, msg) {
+	if foreign["confirmedRevision"] {
+		st.ConfirmedRevision = 0
+	}
+	if foreign["candidateRevision"] {
+		st.CandidateRevision = 0
+	}
+	if setCondition(&st, release.Generation, TypeRevisionFieldsOwned, metav1.ConditionTrue, ReasonForeignFieldManager, msg) {
 		if err := a.RecordStatus(ctx, release, st); err != nil {
 			return reconcile.Result{}, true, fmt.Errorf("record that %s own the restated revisions of release %s/%s: %w",
 				strings.Join(owners, ", "), release.Namespace, release.Name, err)
@@ -674,6 +732,20 @@ func restatesRecord(release *loopruntimev1.EnvironmentRelease, rec roots.Record)
 func (a *Applier) publishRevisions(ctx context.Context, release *loopruntimev1.EnvironmentRelease, rec roots.Record) (reconcile.Result, bool, error) {
 	st := *release.Status.DeepCopy()
 	st.ConfirmedRevision, st.CandidateRevision = rec.Confirmed, rec.Candidate
+	// No other manager owns the two fields now (Settle checked): the same write ends the
+	// condition that said one did.
+	meta.RemoveStatusCondition(&st.Conditions, TypeRevisionFieldsOwned)
+	// An apply removes only a field its manager owns. A revision the record no longer holds,
+	// left on the status with no manager (that manager's entry was removed), would outlast
+	// every write that omits it: this write takes it as it is, and the next one, which owns
+	// it, removes it.
+	sent := map[string]*int64{"confirmedRevision": &st.ConfirmedRevision, "candidateRevision": &st.CandidateRevision}
+	held := map[string]int64{"confirmedRevision": release.Status.ConfirmedRevision, "candidateRevision": release.Status.CandidateRevision}
+	for _, field := range projectionFields {
+		if *sent[field] == 0 && held[field] != 0 && !ownsRevision(release, field) {
+			*sent[field] = held[field]
+		}
+	}
 	err := a.RecordStatus(ctx, release, st)
 	switch {
 	case errors.Is(err, barrier.ErrAttemptPending), errors.Is(err, barrier.ErrHandBackIncomplete):

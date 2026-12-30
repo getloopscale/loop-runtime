@@ -874,11 +874,39 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "\tcase errors.Is(err, barrier.ErrAttemptPending), errors.Is(err, barrier.ErrHandBackIncomplete):\n\t\t// An attempt of a pass before", To: "\tcase false:\n\t\t// An attempt of a pass before"}},
 		CaughtBy: []string{"TestRestatingTheRecordWaitsForAnOpenAttemptWithoutAnError"}, Cause: "want a wait"},
 	{Name: "a revision another manager owns is restated over and over", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\tif owners := foreignRevisionOwners(release); len(owners) > 0 {", To: "\tif owners := foreignRevisionOwners(release); false && len(owners) > 0 {"}},
+		{File: "effects.go", From: "\tcase len(owners) > 0:\n\t\treturn a.refuseForeignRevisions", To: "\tcase false:\n\t\treturn a.refuseForeignRevisions"}},
 		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "for the controller's backoff"},
 	{Name: "the managers of the revisions are not read", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\t\tif confirmed || candidate {\n\t\t\towners = append(owners, e.Manager)", To: "\t\tif false && (confirmed || candidate) {\n\t\t\towners = append(owners, e.Manager)"}},
+		{File: "effects.go", From: "\t\tif owned {\n\t\t\towners = append(owners, e.Manager)", To: "\t\tif false && owned {\n\t\t\towners = append(owners, e.Manager)"}},
 		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "for the controller's backoff"},
+	{Name: "only the candidate's managers are read", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\tfor _, field := range projectionFields {\n\t\t\tif _, ok := fields.Status[\"f:\"+field]; ok {", To: "\t\tfor _, field := range projectionFields[1:] {\n\t\t\tif _, ok := fields.Status[\"f:\"+field]; ok {"}},
+		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "confirmedRevision"},
+	{Name: "the refusal drops the revision the operator still owns", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif foreign[\"confirmedRevision\"] {\n\t\tst.ConfirmedRevision = 0\n\t}\n\tif foreign[\"candidateRevision\"] {\n\t\tst.CandidateRevision = 0\n\t}\n", To: "\tst.ConfirmedRevision, st.CandidateRevision = 0, 0\n"}},
+		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "after the refusal"},
+	{Name: "the condition outlives the other manager", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tmeta.RemoveStatusCondition(&st.Conditions, TypeRevisionFieldsOwned)\n", To: "\n"}},
+		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "50 passes in a row on one event"},
+	{Name: "a revision left with no manager is never removed", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\tif *sent[field] == 0 && held[field] != 0 && !ownsRevision(release, field) {", To: "\t\tif false {"}},
+		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "50 passes in a row"},
+	{Name: "a superseded read with nothing to certify fails the pass", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tcase errors.Is(err, barrier.ErrApplyConflict):\n\t\treturn reconcile.Result{RequeueAfter: nextStep}, nil\n\tcase err != nil:\n\t\treturn reconcile.Result{}, err\n\t}\n\treturn reconcile.Result{RequeueAfter: nextStep}, nil\n}", To: "\tcase err != nil:\n\t\treturn reconcile.Result{}, err\n\t}\n\treturn reconcile.Result{RequeueAfter: nextStep}, nil\n}"}},
+		CaughtBy: []string{"TestALateEffectHangsFromTheSupersededRevisionUntilItIsCompensated"}, Cause: "the pass on the read of revision 1"},
+	{Name: "a superseded read with nothing to certify ends the pass as settled", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tcase errors.Is(err, barrier.ErrApplyConflict):\n\t\treturn reconcile.Result{RequeueAfter: nextStep}, nil\n\tcase err != nil:", To: "\tcase errors.Is(err, barrier.ErrApplyConflict):\n\t\treturn reconcile.Result{}, nil\n\tcase err != nil:"}},
+		CaughtBy: []string{"TestALateEffectHangsFromTheSupersededRevisionUntilItIsCompensated"}, Cause: "ask for the next pass at once"},
+	{Name: "the refusal sends the fields another manager owns", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif foreign[\"confirmedRevision\"] {", To: "\tif false && foreign[\"confirmedRevision\"] {"},
+		{File: "effects.go", From: "\tif foreign[\"candidateRevision\"] {", To: "\tif false && foreign[\"candidateRevision\"] {"}},
+		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "after the refusal, want it left to someone-else alone"},
+	{Name: "a status at the record's revisions keeps the condition", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tcase meta.FindStatusCondition(release.Status.Conditions, TypeRevisionFieldsOwned) != nil:", To: "\tcase false:"}},
+		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "once that manager's fields are gone, want it ended"},
+	{Name: "a release being deleted is held for another manager's revision", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tcase len(owners) > 0 && release.DeletionTimestamp != nil:\n", To: "\tcase false:\n"}},
+		CaughtBy: []string{"TestAReleaseBeingDeletedGoesOnPastAnotherManagersRevision"}, Cause: "reconcile"},
 	{Name: "the refusal asks for the next pass at once", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\treturn reconcile.Result{}, true, fmt.Errorf(\"release %s/%s: %w: %s\"", To: "\treturn reconcile.Result{RequeueAfter: nextStep}, true, fmt.Errorf(\"release %s/%s: %w: %s\""}},
 		CaughtBy: []string{"TestARevisionFieldAnotherManagerOwnsFailsThePassAndNamesIt"}, Cause: "want the backoff of its error alone"},
