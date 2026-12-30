@@ -119,7 +119,8 @@ func addReleaseOperator(mgr ctrl.Manager, cfg config, restCfg *rest.Config, log 
 	}
 	return mgr.Add(&releaseLeader{mgr: mgr, client: c, dynamic: dyn, namespace: cfg.platformNamespace,
 		exempt: barrier.ExemptNamespaces(cfg.platformNamespace, cfg.startupNS...), log: log, started: started, routes: prober, operator: operator,
-		dependents: &barrier.Verifier{Client: c, Discovery: disco, Dynamic: dyn}})
+		dependents:  &barrier.Verifier{Client: c, Discovery: disco, Dynamic: dyn},
+		previewPort: cfg.routerPreviewPort, previewTLSOption: cfg.routerPreviewTLSOption, routerNamespace: cfg.routerNamespace})
 }
 
 // releaseLeader runs on the replica that holds the Lease. It raises the leader generation
@@ -145,6 +146,9 @@ type releaseLeader struct {
 	routes releaseapply.RouterProver
 	// dependents lists the dependents of a root being retired.
 	dependents roots.Dependents
+	// previewPort, previewTLSOption and routerNamespace are the routers' preview entry point,
+	// the TLSOption a candidate's twin names and their namespace (#1967).
+	previewPort, previewTLSOption, routerNamespace string
 }
 
 var _ manager.LeaderElectionRunnable = (*releaseLeader)(nil)
@@ -162,7 +166,8 @@ func (l *releaseLeader) Start(ctx context.Context) error {
 		Client: l.client, Dynamic: l.dynamic, Reader: l.mgr.GetAPIReader(),
 		Writes: writes, Roots: &roots.Store{Writes: writes}, Generation: generation, Routes: l.routes, Operator: l.operator,
 		RouteConvergence: l.routes.Routers, Dependents: l.dependents,
-		Events: l.mgr.GetEventRecorder(releaseOperatorEvents),
+		Events:      l.mgr.GetEventRecorder(releaseOperatorEvents),
+		PreviewPort: l.previewPort, PreviewTLSOption: l.previewTLSOption, RouterNamespace: l.routerNamespace,
 	}
 	r, err := releaseapply.New(releaseapply.Reconciler{
 		Client: l.client, Reader: l.mgr.GetAPIReader(), Effects: applier, Events: applier.Events,

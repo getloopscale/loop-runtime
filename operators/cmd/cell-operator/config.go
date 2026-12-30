@@ -60,10 +60,14 @@ type config struct {
 
 	// The release operator's route probe (B27): the cell's router pods and how many answers
 	// in a row from an instance prove its route.
-	routerNamespace   string
-	routerSelector    string
-	routerPort        string
-	routeProbeAnswers int
+	routerNamespace string
+	routerSelector  string
+	routerPort      string
+	// routerPreviewPort and routerPreviewTLSOption: the routers' preview entry point and the
+	// TLSOption its twins name (#1967). An empty port derives no twin.
+	routerPreviewPort      string
+	routerPreviewTLSOption string
+	routeProbeAnswers      int
 
 	// The barrier server's settings.
 	operator        string
@@ -137,6 +141,8 @@ func loadConfig(args []string) (config, error) {
 	fs.StringVar(&cfg.routerNamespace, "router-namespace", "traefik", "Release operator: namespace of the cell's router pods, which the route probe asks.")
 	fs.StringVar(&cfg.routerSelector, "router-selector", "app.kubernetes.io/name=traefik", "Release operator: label selector of the cell's router pods.")
 	fs.StringVar(&cfg.routerPort, "router-port", "8443", "Release operator: the routers' websecure container port, which the route probe asks through a port forward.")
+	fs.StringVar(&cfg.routerPreviewPort, "router-preview-port", "", "Release operator: the routers' container port of their preview entry point, where the route probe asks a candidate server's twin; empty derives no twin, for routers that have no such entry point.")
+	fs.StringVar(&cfg.routerPreviewTLSOption, "router-preview-tls-option", "preview", "Release operator: the TLSOption, in --router-namespace, that a candidate's twin names: one with no client authentication, since the probe sends no client certificate.")
 	fs.IntVar(&cfg.routeProbeAnswers, "route-probe-answers", 3, "Release operator: answers in a row, per router pod and host, from a server's instance that prove its route.")
 	cfg.systemCreators = slices.Clone(barrier.SystemCreators)
 	fs.StringVar(&cfg.operator, "operator", "", "Barrier server and release operator: the username of the cell operator, whose writes the barrier fences and whom the hold of each namespace of an environment binds.")
@@ -209,6 +215,11 @@ func (c config) validateReleaseOperator() error {
 		if value == "" {
 			return fmt.Errorf("%w: %s is required", errInvalidSetting, name)
 		}
+	}
+	// A twin names the TLSOption, and PreviewTwins refuses one without it: the operator would
+	// stall every candidate on an invalid snapshot rather than fail here.
+	if c.routerPreviewPort != "" && c.routerPreviewTLSOption == "" {
+		return fmt.Errorf("%w: --router-preview-port %s needs --router-preview-tls-option", errInvalidSetting, c.routerPreviewPort)
 	}
 	if c.routeProbeAnswers < 1 {
 		return fmt.Errorf("%w: --route-probe-answers %d is not above 0", errInvalidSetting, c.routeProbeAnswers)
