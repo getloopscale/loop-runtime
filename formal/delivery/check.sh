@@ -121,7 +121,7 @@ group_of() {
     AlternationReach) echo apply-design ;;
     RestoreRecovery|RestorePerEnvironment|RestoreCellFence|OperatorUpgrade) echo evolution ;;
     # The rest of ApplyDesign, apart from the progress checks and mutants that
-    # apply-design-mutants-progress takes, goes in three groups balanced by the time each check took on
+    # apply-design-progress and apply-design-mutants take, goes in three groups balanced by the time each check took on
     # pull request run 52427859257, led by its three slowest: handoff-safety (200s), with the
     # other checks of the handoff, 317s in all; scale-alternate-safety (114s), with the other
     # scale and alternation checks, the longest witness and barrier-safety, 329s;
@@ -129,7 +129,13 @@ group_of() {
     # 22 minute step (#1246). The second of those took 566s of TLC on run 52529082515 and is three
     # groups now, by the times of that run: scale-alternate-safety alone (195s); the traffic
     # alternation, the objects and barrier-safety (193s); the longest witness and the convergence
-    # (178s).
+    # (178s). The checks of the objects a candidate defers while an owner holds them (#1739)
+    # took 409s of the 703s their group with the progress checks and mutants ran on pull request run 52753490577
+    # before its 12 minute step stopped it, and are two groups led by the two slowest:
+    # held-deadline (183s) with the status that reports the hold, 240s; held-converge (141s)
+    # with its mutant, 169s. The progress checks and the mutants that are left are a group
+    # each: with the checks of #1715 and #1719 the progress checks took 464s and the mutants
+    # 369s on 2 CPUs of the test runner host (commit 563f1098a).
     ApplyDesign)
       case "$2" in
         apply-design-scale-safety) echo apply-design-scale ;;
@@ -138,7 +144,10 @@ group_of() {
         apply-design-scale-alternate-safety) echo apply-design-alternate ;;
         apply-design-scale-alternate-traffic-safety|apply-design-scale-objects-safety|apply-design-barrier-safety) echo apply-design-alternate-traffic ;;
         apply-design-progress-converge|apply-design-witness-10) echo apply-design-converge ;;
-        apply-design-progress-*|apply-design-mutant-*) echo apply-design-mutants-progress ;;
+        apply-design-progress-held-deadline|apply-design-progress-held-reported|apply-design-progress-held-unreported) echo apply-design-held-deadline ;;
+        apply-design-progress-held-converge|apply-design-progress-held-converge-never-released) echo apply-design-held-converge ;;
+        apply-design-progress-*) echo apply-design-progress ;;
+        apply-design-mutant-*) echo apply-design-mutants ;;
         *) echo apply-design ;;
       esac ;;
     *) echo "" ;;

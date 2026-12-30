@@ -110,11 +110,17 @@ func TestTheSlowestDeliveryChecksRunInDifferentGroups(t *testing.T) {
 // handoff-safety 200s, scale-alternate-safety 114s and recovery-safety 59s, of 1009s for the
 // whole of the one apply-design group. The merge group runs slower (325s, 189s and 95s), and
 // on run 52432889340 that group ran past its 22 minute step (#1246): each of the three leads a
-// group of its own.
+// group of its own. The checks of the objects a candidate defers while an owner holds them
+// (#1739) took 183s (held-deadline) and 141s (held-converge) on pull request run 52753490577,
+// where with the other progress checks and the mutants they ran that group past its 12 minute
+// step. Each leads a group of its own, and so do the slowest of the other progress checks
+// (converge-without-content-protection, 130s on 2 CPUs of the test runner host) and a mutant.
 func TestTheSlowestApplyDesignChecksRunInDifferentGroups(t *testing.T) {
 	groupOf := deliveryChecks(t)
 	byGroup := map[string][]string{}
-	for _, config := range []string{"apply-design-handoff-safety", "apply-design-scale-alternate-safety", "apply-design-recovery-safety"} {
+	for _, config := range []string{"apply-design-handoff-safety", "apply-design-scale-alternate-safety", "apply-design-recovery-safety",
+		"apply-design-progress-held-deadline", "apply-design-progress-held-converge",
+		"apply-design-progress-converge-without-content-protection", "apply-design-mutant-certifydeferred"} {
 		group, ok := groupOf[config]
 		if !ok {
 			t.Fatalf("check %s is not in the quick profile", config)

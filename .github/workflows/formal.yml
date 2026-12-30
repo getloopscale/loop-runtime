@@ -106,8 +106,17 @@ jobs:
             job-minutes: 27
           # The progress checks and the mutants of ApplyDesign, apart from its safety
           # checks: together they ran past the group's 22 minutes once the core ended
-          # operations on its own (run 51964291192: 21m39s for 99 of 101 checks).
-          - group: apply-design-mutants-progress
+          # operations on its own (run 51964291192: 21m39s for 99 of 101 checks), and past
+          # 12 minutes on pull request run 52753490577 with the held checks of #1739. The
+          # held checks have groups of their own now, and the progress checks and the
+          # mutants are a group each: 464s and 369s on 2 CPUs of the test runner host
+          # (commit 563f1098a). Each keeps the 12 minutes of the group they were until a
+          # GitHub runner measures them.
+          - group: apply-design-progress
+            script: formal/delivery/check.sh
+            minutes: 12
+            job-minutes: 15
+          - group: apply-design-mutants
             script: formal/delivery/check.sh
             minutes: 12
             job-minutes: 15
@@ -190,6 +199,19 @@ jobs:
             script: formal/delivery/check.sh
             minutes: 7
             job-minutes: 10
+          # The held checks of ApplyDesign (#1739) took 409s of TLC inside the group of
+          # its progress checks and mutants on pull request run 52753490577 and ran it past
+          # its 12 minute step; they are two groups now (group_of in check.sh): held-deadline 240s
+          # and held-converge 169s on that run. The limits are those times times 1.6 plus
+          # four minutes, as above.
+          - group: apply-design-held-deadline
+            script: formal/delivery/check.sh
+            minutes: 11
+            job-minutes: 14
+          - group: apply-design-held-converge
+            script: formal/delivery/check.sh
+            minutes: 9
+            job-minutes: 12
           # The alternation checks took 566s of TLC as one group on run 52529082515 and
           # are three groups now (group_of in check.sh), each at most 195s of TLC there;
           # the limits are those times times 1.6 plus four minutes, as above.
