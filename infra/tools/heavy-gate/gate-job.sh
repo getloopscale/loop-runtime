@@ -133,6 +133,13 @@ mutants() {
   [ "${#changed[@]}" -gt 0 ] || return 0
   cd operators || return 2
   while read -r pkg; do
+    # Mutants behind the kind build tag run on a kind cluster in operator-apply-kind, which the
+    # gate does not run: it names the package as deferred to that workflow, and the verdict
+    # lists it, so the proof is known to come from the PR's CI.
+    if grep -qx '//go:build kind' "$pkg/mutation_test.go"; then
+      echo "DEFERRED-TO-CI operator-apply-kind operators/$pkg"
+      continue
+    fi
     reads=$(
       go list -deps -test -f '{{.Dir}}' "./$pkg" | while read -r dir; do
         [[ $dir == "$root/"* ]] && echo "${dir#"$root"/}/"
@@ -332,6 +339,8 @@ for s in ${GATE_SUITES:-infra pkg api}; do
   # A suite returns 2 when it could not start (a directory, a tool or a list it needs is missing).
   [ "$code" != 2 ] || echo "GATE-BLIND: $s could not run (it returned 2; see $s.log)" >> "$root/$s.log"
   grep -E '^(--- FAIL|FAIL\s)' "$root/$s.log" | sed 's/ (.*//; s/\t[0-9.]*s$//' | sort -u > "$root/$s.fails"
+  # A check the gate leaves to CI, which the verdict lists beside its verdict.
+  { grep '^DEFERRED-TO-CI ' "$root/$s.log" || [ $? = 1 ]; } > "$root/$s.deferred"
   if grep -E "$blind_lines" "$root/$s.log" > "$root/$s.blind"; then
     echo "GATE-BLIND: $s has $(wc -l < "$root/$s.blind") lines of tests that cannot read the repository, find a tool, reach Docker or finish in time (see $s.blind), the first: $(head -n 1 "$root/$s.blind")"
     rc=4

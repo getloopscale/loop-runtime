@@ -57,5 +57,8 @@ for pair in infra:infra-docker api:api-db; do
   [ -s "$docker/$d.blind" ] && red "the Docker job's $d has GATE-BLIND lines ($docker/$d.blind)"
   [ -s "$docker/$d.fails" ] && { cat "$docker/$d.fails"; red "the Docker job's $d fails"; }
 done
+# What the gate did not run and left to the PR's CI: never part of a GREEN, only named beside it.
+deferred=$(cat "$head"/*.deferred 2>/dev/null)
+[ -z "$deferred" ] || printf 'deferred to CI:\n%s\n' "$deferred"
 echo "VERDICT $verdict"
 [ $verdict = GREEN ]

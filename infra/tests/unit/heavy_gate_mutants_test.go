@@ -23,6 +23,10 @@ func gateMutantsTree(t *testing.T, changed ...string) *gateTree {
 	// A package whose mutants edit Go source alone: its tests name no other file.
 	g.write("operators/internal/plain/plain.go", "package plain\n")
 	g.write("operators/internal/plain/mutation_test.go", "package plain\n\nimport \"testing\"\n\nfunc TestMutationsAreCaught(t *testing.T) {}\n")
+	// A package whose mutants run on a kind cluster, in operator-apply-kind, which the gate does
+	// not run and does not stand for.
+	g.write("operators/internal/kindcell/kindcell.go", "package kindcell\n")
+	g.write("operators/internal/kindcell/mutation_test.go", "//go:build kind\n\npackage kindcell\n\nimport \"testing\"\n\nfunc TestMutationsAreCaught(t *testing.T) {}\n")
 	g.write("charts/policies/templates/guard.yaml", "rule: deny\n")
 	g.write("charts/policies/templates/unread.yaml", "rule: none\n")
 	g.write("node_modules/.gate-changed-files", strings.Join(changed, "\n")+"\n")
@@ -42,6 +46,7 @@ func TestTheGateIsBlindOnTheMutantsOfAChangedPackage(t *testing.T) {
 		"a template a mutant edits":                              {[]string{"charts/policies/templates/guard.yaml"}, "operators/internal/guard"},
 		"the source of a package whose tests name no other file": {[]string{"operators/internal/plain/plain.go"}, "operators/internal/plain"},
 		"another package":                                        {[]string{"operators/internal/other/other.go"}, ""},
+		"a package whose mutants run on kind":                    {[]string{"operators/internal/kindcell/kindcell.go"}, ""},
 		"a template no mutant reads":                             {[]string{"charts/policies/templates/unread.yaml"}, ""},
 		"nothing, as on the base":                                {nil, ""},
 	} {
@@ -53,7 +58,7 @@ func TestTheGateIsBlindOnTheMutantsOfAChangedPackage(t *testing.T) {
 				t.Fatalf("gate-job.sh mutants wrote no mutants.blind (exit %d):\n%s", code, out)
 			}
 			var on []string
-			for _, pkg := range []string{"operators/internal/guard", "operators/internal/plain"} {
+			for _, pkg := range []string{"operators/internal/guard", "operators/internal/plain", "operators/internal/kindcell"} {
 				if strings.Contains(string(blind), "mutants of "+pkg+" read") {
 					on = append(on, pkg)
 				}
@@ -107,5 +112,28 @@ func (g *gateTree) commit2(t *testing.T) {
 		if out, err := exec.Command("git", append([]string{"-C", g.dir}, args...)...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
+	}
+}
+
+// The gate does not run the mutants behind the kind build tag, operator-apply-kind does: the
+// mutants suite names each such package it leaves to that workflow, and the verdict lists them,
+// so a GREEN says which proof still comes from CI.
+func TestTheGateDefersTheKindMutantsToCIAndSaysSo(t *testing.T) {
+	g := gateMutantsTree(t, "operators/internal/kindcell/kindcell.go")
+	out, code := g.job("mutants")
+	deferred, err := os.ReadFile(filepath.Join(g.dir, "mutants.deferred"))
+	want := "DEFERRED-TO-CI operator-apply-kind operators/internal/kindcell\n"
+	if err != nil || string(deferred) != want || code != 0 {
+		t.Fatalf("gate-job.sh mutants exited %d and deferred %q (%v), want 0 and %q:\n%s", code, deferred, err, want, out)
+	}
+	base := t.TempDir()
+	for _, f := range []string{"gate.done", "mutants.fails", "mutants.blind"} {
+		if err := os.WriteFile(filepath.Join(base, f), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	vout, vcode := verdict(t, g.dir, base)
+	if vcode != 0 || !strings.Contains(vout, "deferred to CI:\n"+want) || !strings.Contains(vout, "VERDICT GREEN") {
+		t.Errorf("gate-verdict.sh exited %d, want 0 with VERDICT GREEN listing %q:\n%s", vcode, want, vout)
 	}
 }

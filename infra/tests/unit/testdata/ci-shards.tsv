@@ -1070,6 +1070,7 @@
 0	TestTheGateIsBlindOnTheMutantsOfAChangedPackage	0.30
 0	TestTheGateIsBlindWithoutTheFilesTheHeadChanges	0.05
 0	TestTheGateListsTheFilesTheHeadChanges	0.10
+0	TestTheGateDefersTheKindMutantsToCIAndSaysSo	0.25
 0	TestTheGateGivesOpsTheWholeHistoryOfTheBase	0.20
 0	TestTheGateGivesTheOperatorsAndDatabasePartsAFloorOfFiveCPUs	0.50
 0	TestTheGateStopsWhenASuiteCannotStart	0.20
