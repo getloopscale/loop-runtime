@@ -166,9 +166,14 @@ func (o *sequenceOperator) decide(ctx context.Context, release *loopruntimev1.En
 
 // retire runs a pass of the reconciler once the revision is confirmed or given up, which
 // retires the roots no revision uses (releaseapply.Applier), and reports settled once none is
-// left: no root unprotected and live, none on its way out. The environment settles on a pass,
-// even with nothing left to retire, so what the pass does past the retirement is in the trace.
+// left and a pass changed nothing on the release: a pass that settles an outcome or writes a
+// status ends before the retirement, and the environment settles only on one that ran it to
+// its end, so what the retirement does past its last root is in the trace too.
 func (o *sequenceOperator) retire(ctx context.Context) (bool, error) {
+	before := &loopruntimev1.EnvironmentRelease{}
+	if err := o.reader.Get(ctx, client.ObjectKey{Namespace: o.ns, Name: releaseName}, before); err != nil {
+		return false, err
+	}
 	res, err := o.rec.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: o.ns, Name: releaseName}})
 	if err != nil {
 		return false, err
@@ -177,13 +182,14 @@ func (o *sequenceOperator) retire(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if retired(r) {
+	after := &loopruntimev1.EnvironmentRelease{}
+	if err := o.reader.Get(ctx, client.ObjectKey{Namespace: o.ns, Name: releaseName}, after); err != nil {
+		return false, err
+	}
+	if retired(r) && after.ResourceVersion == before.ResourceVersion {
 		return true, nil
 	}
-	if res.RequeueAfter > 0 {
-		return false, fmt.Errorf("%w (after %s)", errRequeued, res.RequeueAfter)
-	}
-	return false, fmt.Errorf("%w: the pass retired what it could and asks for no next one, with roots left", errRequeued)
+	return false, fmt.Errorf("%w (after %s): roots left, or the pass wrote the release", errRequeued, res.RequeueAfter)
 }
 
 // retired is whether the record holds no root that no revision uses and none being retired.
