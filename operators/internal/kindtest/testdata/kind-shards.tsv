@@ -1,55 +1,55 @@
 # part	name	seconds: the part of each kind test and mutant, longest first to the part
 # with the least so far. Written by go test ./internal/releaseprop/ -run
 # TestKindShardsSplitTheTestsOnce -update-kind-shards <the -v logs of every cell shard of one run>.
-0	TestCanaryRecoversFromMissingWeightedService	133.84
-1	TestExternalSecretsCannotWriteAfterTheBarrierCloses	2.06
-1	TestMutationsAreCaught/a root is retired while a router replica still routes to it	13.82
-1	TestMutationsAreCaught/a root is retired with a dependent write pending	6.80
-1	TestMutationsAreCaught/the barrier does not fence External Secrets	5.68
-1	TestMutationsAreCaught/the deletions webhook selects namespaces by their labels	9.54
-1	TestMutationsAreCaught/the stats policy admits every pod of the operator's namespace	56.20
-1	TestRootCreatedDuringThePauseNeverStarts	2.56
-2	TestARequestBalancedToADeadPodIsServedByTheLiveOne	13.91
-2	TestARouteSwapUnderTrafficLeavesNoRouterWithoutTheHost	40.00
-2	TestAServersRouteIsProvenByTheCellsRouters	5.86
-2	TestAnalysisRunNeverOutlivesDeletion	11.22
-2	TestKEDAReconcilesScaledObjectNamesUpToSixtyThreeCharacters	0.60
-2	TestMutationsAreCaught/a root is retired with a websocket to it open	21.25
-2	TestMutationsAreCaught/the stats port passes every path to the admin	34.41
-2	TestOnlyTheSystemCreatorsWriteInANewNamespace	0.23
-2	TestRenewalDuringRetirementNeverOutlivesItsRoot	4.31
-2	TestSidecarCarriesTheProtocols	4.20
-3	TestAHeldRouterIsGoneWhenItsTestEnds	7.07
-3	TestAWorkersReleaseBecomesReadyInTheCell	2.92
-3	TestEveryRouterServesTheNewRoutesRootOnceItsRevisionIsConfirmed	40.00
-3	TestMutationsAreCaught/the barrier admits a dependent of a root that is not live	7.70
-3	TestMutationsAreCaught/the barrier fences the platform namespace	5.20
-3	TestMutationsAreCaught/the barrier is registered for the core group only	19.67
-3	TestMutationsAreCaught/the guard admits every change of replicas	21.90
-3	TestMutationsAreCaught/the stats policy admits every port	30.27
-3	TestRequestRenewalSurvivesCertManagersStatusWrite	0.01
-3	TestRootWithACPUTriggerIsCreated	1.25
-4	TestArgoControllerRunsAnalysisRuns	1.01
-4	TestMutationsAreCaught/a root created during the pause starts with its ScaledObject running	5.84
-4	TestMutationsAreCaught/the barrier selects namespaces by the environment label	3.76
-4	TestMutationsAreCaught/the exclusive issuer policy matches the Secret by prefix	5.90
-4	TestMutationsAreCaught/the operator retires an instance a router still leads to	40.00
-4	TestOnlyTheOperatorReadsTheSidecarStats	29.43
-4	TestRateLimitCountsEachRouteAlone	23.67
-4	TestRetirementWaitsForEveryRouterInstall	11.98
-4	TestRetirementWaitsForRequestsInFlight	14.49
-5	TestAServersReleaseIsReadyInTheCellOnlyOnceItsRouteIsProven	3.44
-5	TestEachCertificateWritesItsOwnSecret	1.04
+0	TestCanaryRecoversFromMissingWeightedService	123.92
+1	TestARouteSwapUnderTrafficLeavesNoRouterWithoutTheHost	12.42
+1	TestArgoControllerRunsAnalysisRuns	1.01
+1	TestInterceptorRouteWakesTheAppAndForwardsTheRequest	17.29
+1	TestMutationsAreCaught/a root is retired with a websocket to it open	21.54
+1	TestMutationsAreCaught/the exclusive issuer policy matches the Secret by prefix	5.00
+1	TestObjectStoredInAGoneNamespaceCanBeDeleted	5.71
+1	TestOnlyTheSystemCreatorsWriteInANewNamespace	0.58
+1	TestTheReplacedInstanceStaysWhileARouterLeadsToIt	49.25
+2	TestARequestBalancedToADeadPodIsServedByTheLiveOne	23.08
+2	TestAServersReleaseIsReadyInTheCellOnlyOnceItsRouteIsProven	3.58
+2	TestAServersRouteIsProvenByTheCellsRouters	6.19
+2	TestMutationsAreCaught/CreateRoot creates the ScaledObject before its Deployment	8.19
+2	TestMutationsAreCaught/a restatement asks for no next pass	17.82
+2	TestMutationsAreCaught/the deletions webhook selects namespaces by their labels	36.97
+2	TestMutationsAreCaught/the guard admits every change of replicas	14.18
+2	TestThePreviewEntryPointServesAHostWithoutTheClientCertificateWebsecureRequires	2.57
+3	TestKEDAReconcilesScaledObjectNamesUpToSixtyThreeCharacters	0.63
+3	TestMutationsAreCaught/a root is retired while a router replica still routes to it	14.67
+3	TestMutationsAreCaught/every pass restates the record and applies nothing	19.09
+3	TestMutationsAreCaught/the barrier admits a dependent of a root that is not live	9.55
+3	TestMutationsAreCaught/the stats port passes every path to the admin	33.95
+3	TestRateLimitCountsEachRouteAlone	23.74
+3	TestRenewalDuringRetirementNeverOutlivesItsRoot	4.51
+3	TestRootWithACPUTriggerIsCreated	1.18
+3	TestSidecarCarriesTheProtocols	5.25
+4	TestExternalSecretsCannotWriteAfterTheBarrierCloses	2.05
+4	TestLateDependentOfARootIsRemoved	24.89
+4	TestMutationsAreCaught/the barrier does not fence External Secrets	5.21
+4	TestMutationsAreCaught/the stats policy admits every pod of the operator's namespace	11.24
+4	TestMutationsAreCaught/the stats policy admits every port	31.15
+4	TestRequestRenewalSurvivesCertManagersStatusWrite	0.01
+4	TestRetirementWaitsForEveryRouterInstall	20.85
+4	TestRetirementWaitsForRequestsInFlight	14.47
+4	TestRootCreatedDuringThePauseNeverStarts	2.59
+5	TestAHeldRouterIsGoneWhenItsTestEnds	15.11
+5	TestASecondRevisionOfAServerIsProvenThroughItsPreviewTwinBeforeTheRouteMoves	8.74
+5	TestAnalysisRunNeverOutlivesDeletion	19.59
+5	TestEachCertificateWritesItsOwnSecret	2.05
 5	TestEveryOperatorWriteReachesTheBarrier	0.03
-5	TestInterceptorRouteWakesTheAppAndForwardsTheRequest	7.33
-5	TestLateAutoscalerWriteCannotLeaveThePause	17.73
-5	TestLateDependentOfARootIsRemoved	25.46
-5	TestMutationsAreCaught/CreateRoot creates the ScaledObject before its Deployment	7.75
-5	TestMutationsAreCaught/the barrier admits a route to a retiring root	27.51
-5	TestObjectStoredInAGoneNamespaceCanBeDeleted	5.72
-5	TestTheReplacedInstanceStaysWhileARouterLeadsToIt	40.00
-1	TestARouteOnAnEntryPointTheRoutersLackIsDisabledByEveryRouter	3.20
-1	TestThePreviewEntryPointServesAHostWithoutTheClientCertificateWebsecureRequires	2.47
-6	TestASecondRevisionOfAServerIsProvenThroughItsPreviewTwinBeforeTheRouteMoves	12.12
-1	TestMutationsAreCaught/every pass restates the record and applies nothing	17.00
-6	TestMutationsAreCaught/a restatement asks for no next pass	97.47
+5	TestLateAutoscalerWriteCannotLeaveThePause	27.80
+5	TestMutationsAreCaught/a root is retired with a dependent write pending	4.03
+5	TestMutationsAreCaught/the barrier selects namespaces by the environment label	5.87
+5	TestOnlyTheOperatorReadsTheSidecarStats	29.24
+6	TestARouteOnAnEntryPointTheRoutersLackIsDisabledByEveryRouter	2.27
+6	TestAWorkersReleaseBecomesReadyInTheCell	2.81
+6	TestEveryRouterServesTheNewRoutesRootOnceItsRevisionIsConfirmed	15.94
+6	TestMutationsAreCaught/a root created during the pause starts with its ScaledObject running	7.48
+6	TestMutationsAreCaught/the barrier admits a route to a retiring root	28.15
+6	TestMutationsAreCaught/the barrier fences the platform namespace	7.44
+6	TestMutationsAreCaught/the barrier is registered for the core group only	19.73
+6	TestMutationsAreCaught/the operator retires an instance a router still leads to	28.66
