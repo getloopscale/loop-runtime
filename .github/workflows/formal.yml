@@ -351,7 +351,7 @@ jobs:
           # As long as a run's failed jobs can be re-run.
           retention-days: 30
           if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4 (SHA-pin)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.verify.outputs.recordable == 'true'
         with:
           name: formal-inputs-${{ matrix.group }}-${{ steps.inputs.outputs.key }}
@@ -366,7 +366,7 @@ jobs:
           ANSWER: ${{ runner.temp }}/formal-shadow/answer
           GROUP: ${{ matrix.group }}
         run: mkdir -p "$(dirname "$ANSWER")" && echo "$GROUP" >"$ANSWER"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4 (SHA-pin)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: formal-shadow-${{ matrix.group }}-${{ steps.inputs.outputs.prior || 'none' }}-${{ job.status }}
