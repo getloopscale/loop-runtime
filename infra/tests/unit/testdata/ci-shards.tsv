@@ -100,6 +100,7 @@
 0	TestPinsPRChangesNothingWhenNoPinIsBehind	0.02
 0	TestPinsPRUpdatesTheOpenPullRequestInsteadOfOpeningAnother	0.03
 0	TestPlatformIssuedKeysWriteNothingWhenTheSecretAlreadyHoldsThem	0.02
+0	TestPostCoreFailsClearlyWhenThePortForwardAnnouncesNoPort	8.10
 0	TestPostCorePassesWhenTheAPITokenSurvivesARefreshOfArgoCDSecret	1.11
 0	TestPreCoreCreatesTheEmptyArgoCDTokenSecretBeforeTheAPI	0.05
 0	TestPreCoreReleasesArgoCDSecretFromAnOwnerReference	0.08
@@ -902,6 +903,7 @@
 2	TestPinsPRClosesTheOpenPullRequestWhenNoPinIsBehind	0.02
 2	TestPlatformIssuedKeysReplaceThePlaceholders	0.03
 2	TestPostCoreGivesEachOperatorCellARegistryWriter	0.11
+2	TestPostCoreWaitsForAPortForwardWhoseLogAppearsLate	4.10
 2	TestPreprodCapacity_KeepsTheDeployPathsLogsOfTheRun	0.20
 2	TestPreprodCapacity_RefusesAnythingButACommit	0.01
 2	TestPreprodCapacity_RunsTheSuiteAgainstPreprodWithWhatItNeeds	0.12

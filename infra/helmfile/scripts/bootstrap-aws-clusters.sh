@@ -137,6 +137,32 @@ prepare_argocd_secret() {
     app.kubernetes.io/name=argocd-secret app.kubernetes.io/part-of=argocd >/dev/null
 }
 
+# await_forwarded_port <log> <pid> <seconds>: the local port a kubectl port-forward running as
+# <pid> announces in <log>, printed once it does. It fails, saying why, when the port-forward
+# exits first or announces no port within <seconds>. A log that is not there yet is read as
+# empty.
+await_forwarded_port() {
+  local log_file="$1" pid="$2" seconds="$3" port="" deadline=$(( SECONDS + $3 ))
+  while :; do
+    if [[ -f "$log_file" ]]; then
+      port="$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$log_file" | head -1)"
+    fi
+    if [[ -n "$port" ]]; then
+      printf '%s' "$port"
+      return 0
+    fi
+    if ! kill -0 "$pid" 2>/dev/null; then
+      log "the port-forward to argocd-server exited before it announced a local port"
+      return 1
+    fi
+    if (( SECONDS >= deadline )); then
+      log "the port-forward to argocd-server announced no local port within ${seconds}s"
+      return 1
+    fi
+    sleep 1
+  done
+}
+
 # A refresh of argocd-secret's ExternalSecret must leave the keys Argo CD wrote, the account
 # tokens among them. One is forced, then loop-runtime-api's token is tried on argocd-server.
 verify_argocd_token_survives_refresh() {
@@ -154,14 +180,17 @@ verify_argocd_token_survives_refresh() {
   [[ -n "$token" ]] || { log "$NS/loop-runtime-api-tokens holds no argocd-token"; exit 1; }
   # The token goes in a header file, never on a command line.
   printf 'Authorization: Bearer %s\n' "$token" >"$WORK/argocd-auth"
-  core -n argocd port-forward svc/argocd-server :80 >"$WORK/port-forward.log" 2>&1 &
+  # The log is created here, before the port-forward starts: the backgrounded command opens
+  # its redirection only once it runs, and a read of a log that is not there yet failed the
+  # whole script with sed's status 2 and no message (#1970).
+  : >"$WORK/port-forward.log"
+  core -n argocd port-forward svc/argocd-server :80 >>"$WORK/port-forward.log" 2>&1 &
   pf=$!
-  for (( attempt = 1; attempt <= 30; attempt++ )); do
-    port="$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$WORK/port-forward.log" | head -1)"
-    [[ -n "$port" ]] && break
-    sleep 1
-  done
-  [[ -n "$port" ]] || { kill "$pf" 2>/dev/null; log "cannot reach argocd-server: $(cat "$WORK/port-forward.log")"; exit 1; }
+  port="$(await_forwarded_port "$WORK/port-forward.log" "$pf" "${PORT_FORWARD_WAIT_SECONDS:-30}")" || {
+    kill "$pf" 2>/dev/null
+    log "cannot reach argocd-server: $(cat "$WORK/port-forward.log" 2>/dev/null)"
+    exit 1
+  }
   code="$(curl -sS -o /dev/null -w '%{http_code}' -H @"$WORK/argocd-auth" \
     "http://127.0.0.1:$port/api/v1/applications?fields=items.metadata.name" || true)"
   kill "$pf" 2>/dev/null || true

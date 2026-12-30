@@ -21,6 +21,9 @@ import (
 //
 //	secret=absent|present|owned  argocd-secret is missing, present, or held by an owner reference
 //	token=<http code>            what argocd-server answers loop-runtime-api's token with
+//	forward=late|silent          the port-forward's log appears only after a while (the order
+//	                             in which the backgrounded port-forward may open it), or the
+//	                             port-forward never announces a port
 //
 // It returns the kubectl calls, the curl calls and the error of the run.
 func argocdSecretRun(t *testing.T, phase string, state map[string]string) (kubectl, curl []string, out string, runErr error) {
@@ -61,7 +64,15 @@ case "$*" in
   *"get externalsecret argocd-secret -o jsonpath={.status.refreshTime}"*)
     echo "2026-12-20T16:0$(wc -l <`+refreshes+` 2>/dev/null || echo 0):00Z" ;;
   *"get secret loop-runtime-api-tokens -o jsonpath={.data.argocd-token}"*) printf tok | base64 ;;
-  *"port-forward"*) echo "Forwarding from 127.0.0.1:41234 -> 8080"; sleep 30 ;;
+  *"port-forward"*)
+    case "`+state["forward"]+`" in
+      late)
+        # The log is not there for the script's first reads, then appears with the port.
+        out="$(readlink /proc/$$/fd/1)"; rm -f "$out"; sleep 3
+        echo "Forwarding from 127.0.0.1:41234 -> 8080" >"$out"; sleep 30 ;;
+      silent) sleep 30 ;;
+      *) echo "Forwarding from 127.0.0.1:41234 -> 8080"; sleep 30 ;;
+    esac ;;
   *) cat >/dev/null 2>&1 || true; echo apiVersion: v1 ;;
 esac
 `)
@@ -70,7 +81,7 @@ esac
 
 	cmd := exec.Command("bash", filepath.Join(scripts, "bootstrap-aws-clusters.sh"), phase)
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "CELL_CONTEXTS=cell-0 cell-1",
-		"ARGOCD_SECRET_FROM_STORE=true", "ESO_REFRESH_PAUSE_SECONDS=0", "ESO_REFRESH_ATTEMPTS=3")
+		"ARGOCD_SECRET_FROM_STORE=true", "ESO_REFRESH_PAUSE_SECONDS=0", "ESO_REFRESH_ATTEMPTS=3", "PORT_FORWARD_WAIT_SECONDS=8")
 	cmd.Stdin = strings.NewReader("")
 	b, runErr := cmd.CombinedOutput()
 	read := func(p string) []string {
@@ -156,5 +167,35 @@ func TestPostCorePassesWhenTheAPITokenSurvivesARefreshOfArgoCDSecret(t *testing.
 		if strings.Contains(c, "tok") {
 			t.Errorf("the token is on curl's command line: %q", c)
 		}
+	}
+}
+
+// The port-forward runs in the background, so its log may not exist yet when the script first
+// reads it. The script waits for the port, as it waits for a log that is there but empty.
+func TestPostCoreWaitsForAPortForwardWhoseLogAppearsLate(t *testing.T) {
+	_, curl, out, err := argocdSecretRun(t, "post-core", map[string]string{"secret": "present", "token": "200", "forward": "late"})
+	if err != nil {
+		t.Fatalf("post-core with a port-forward log that appears late: %v\n%s", err, out)
+	}
+	if !calledWith(curl, "http://127.0.0.1:41234/api/v1/applications") {
+		t.Errorf("post-core did not reach argocd-server on the forwarded port; curl calls: %v", curl)
+	}
+	if strings.Contains(out, "port-forward.log: No such file") {
+		t.Errorf("post-core read the port-forward's log before it was there:\n%s", out)
+	}
+}
+
+// A port-forward that never announces a port fails post-core once the wait is over, and the
+// failure says which wait ran out.
+func TestPostCoreFailsClearlyWhenThePortForwardAnnouncesNoPort(t *testing.T) {
+	_, curl, out, err := argocdSecretRun(t, "post-core", map[string]string{"secret": "present", "token": "200", "forward": "silent"})
+	if err == nil {
+		t.Fatalf("post-core passed with a port-forward that announced no port:\n%s", out)
+	}
+	if len(curl) != 0 {
+		t.Errorf("post-core called argocd-server with no port: %v", curl)
+	}
+	if !strings.Contains(out, "announced no local port within 8s") {
+		t.Errorf("the failure does not say the port-forward announced no port in time:\n%s", out)
 	}
 }
