@@ -1,0 +1,1 @@
+prod-host: the ARNs the backup session is bought with are versioned in `infra/prod-host/backup-credentials.env`, and `backup-credentials.sh install-timer` copies them to `/etc/loopscale-prod`, so nothing on the host is written by hand. (#1910)

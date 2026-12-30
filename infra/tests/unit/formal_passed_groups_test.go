@@ -191,7 +191,7 @@ func TestFormalRecordsAndRequiresTheCommitTheRunCheckedOut(t *testing.T) {
 	passed := filepath.Join(t.TempDir(), "formal-passed")
 	for _, g := range formalMatrix(t) {
 		out, err := runFormalStep(t, record, map[string]string{"JOB_GROUPS": g.Group, "SCRIPT": g.Script,
-			"PASSED": passed, "GITHUB_SHA": mergeCommit})
+			"REUSED": "false", "PASSED": passed, "GITHUB_SHA": mergeCommit})
 		if err != nil {
 			t.Fatalf("record %s: %v:\n%s", g.Group, err, out)
 		}
@@ -241,7 +241,7 @@ func TestAFormalJobChecksAndRecordsEachOfItsGroups(t *testing.T) {
 
 	passed := filepath.Join(dir, "passed")
 	if out, err := runFormalStep(t, record, map[string]string{"JOB_GROUPS": "first second third ", "SCRIPT": script,
-		"PASSED": passed}); err != nil {
+		"REUSED": "false", "PASSED": passed}); err != nil {
 		t.Fatalf("record: %v:\n%s", err, out)
 	}
 	for _, group := range []string{"first", "second", "third"} {

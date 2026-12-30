@@ -6,7 +6,10 @@ package dogfood
 import (
 	"bytes"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // Two notes make two sources (the API reuses images by source) that differ only in the file
@@ -149,5 +152,15 @@ func TestBuildKitCacheImportsNeedTheImportDone(t *testing.T) {
 	}
 	if got := BuildKitCacheImports(lines); !slices.Equal(got, []string{"registry.test/p/tn-a/proj-0a1b2c3d/done:buildcache"}) {
 		t.Errorf("cache imports = %q, want only the one that is DONE", got)
+	}
+}
+
+// The journey's project gets a production environment, whose namespace must fit 63
+// characters with the tenant ids the platform issues, tn- and 16 hex characters (#1947).
+func TestCacheReuseProjectFitsTheProductionNamespace(t *testing.T) {
+	project := CacheReuseProjectName([]byte{0xff, 0xff, 0xff, 0xff})
+	tenant := "tn-" + strings.Repeat("f", 16)
+	if _, err := naming.Namespace(tenant, project, "production"); err != nil {
+		t.Fatalf("project %s of tenant %s: %v", project, tenant, err)
 	}
 }

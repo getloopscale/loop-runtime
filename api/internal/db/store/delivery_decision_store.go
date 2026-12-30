@@ -81,6 +81,7 @@ func init() {
 		ports.DeliveryDecisionActivated, ports.DeliveryDecisionCancelled, ports.DeliveryDecisionExpired,
 		ports.DeliveryDecisionSuperseded, ports.DeliveryDecisionNotReady, ports.DeliveryDecisionNegative,
 		ports.DeliveryDecisionObservationUnavailable, ports.DeliveryDecisionStale,
+		ports.DeliveryDecisionFailed, ports.DeliveryDecisionWithinDeadline, ports.DeliveryDecisionReady,
 	} {
 		decisionOutcomes[string(o)] = o
 	}
@@ -177,6 +178,72 @@ func (o *PostgresDeliveryOutbox) EnvironmentsToDecide(ctx context.Context, after
 	out := make([]string, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, pgtypeUUIDToString(r))
+	}
+	return out, nil
+}
+
+// FailOnProgressDeadline fails the environment's operation in flight when its progress
+// deadline ran out, on the worker pool, in a statement the database commits: the
+// function counts the time under the environment's locks, so a status the cell sent
+// after the caller read the deadline is part of the judgement. It runs as
+// InDeliveryWorkerTransaction says.
+func (o *PostgresDeliveryOutbox) FailOnProgressDeadline(ctx context.Context, environmentUID, operationID string) (ports.DeliveryDecision, error) {
+	envUID, err := parseDeliveryUUID("environment", environmentUID)
+	if err != nil {
+		return ports.DeliveryDecision{}, err
+	}
+	opID, err := parseDeliveryUUID("operation", operationID)
+	if err != nil {
+		return ports.DeliveryDecision{}, err
+	}
+	what := fmt.Sprintf("progress deadline of operation %s of environment %s", operationID, environmentUID)
+	pool, err := o.ownPool("fail on the progress deadline")
+	if err != nil {
+		return ports.DeliveryDecision{}, err
+	}
+	if o.Announcer == nil {
+		return ports.DeliveryDecision{}, fmt.Errorf("delivery outbox: %s: no announcer for a failure", what)
+	}
+	// The failure is a terminal transition, which runs under READ COMMITTED only (000113,
+	// LD035), and is repeated on a refusal the database says is transient. It is announced
+	// in the same transaction, as an activation is: the failure and its deploy.failed commit
+	// together, or neither does.
+	row, err := InDeliveryWorkerTransaction(ctx, pool, func(tx pgx.Tx) (generated.FailDeliveryOnProgressDeadlineRow, error) {
+		row, err := generated.New().FailDeliveryOnProgressDeadline(ctx, tx, generated.FailDeliveryOnProgressDeadlineParams{
+			EnvironmentUid: envUID, OperationID: opID, BudgetSeconds: o.Deadlines.progress().Seconds(),
+		})
+		if err != nil || row.Outcome != string(ports.DeliveryDecisionFailed) {
+			return row, err
+		}
+		return row, o.announceFailure(ctx, tx, envUID, row.OperationID, row.Reason)
+	})
+	if err != nil {
+		return ports.DeliveryDecision{}, deliveryError(what, err)
+	}
+	return decisionOf(what, row.Outcome, pgtypeUUIDToString(row.OperationID), row.Revision, row.Reason)
+}
+
+// ClaimEndedRollbacks marks, across tenants, at most limit rollbacks through the outbox whose
+// record closed and that no claim took yet as counted, and returns them (migration 000123).
+func (o *PostgresDeliveryOutbox) ClaimEndedRollbacks(ctx context.Context, limit int) ([]ports.EndedDeliveryRollback, error) {
+	if limit < 1 || limit > 1000 {
+		return nil, fmt.Errorf("delivery outbox: claim ended rollbacks: a limit of %d is not 1 to 1000: %w", limit, ports.ErrDeliveryInvalidRequest)
+	}
+	pool, err := o.ownPool("claim ended rollbacks")
+	if err != nil {
+		return nil, err
+	}
+	rows, err := InDeliveryWorkerTransaction(ctx, pool, func(tx pgx.Tx) ([]generated.ClaimEndedDeliveryRollbacksRow, error) {
+		return generated.New().ClaimEndedDeliveryRollbacks(ctx, tx, int32(limit))
+	})
+	if err != nil {
+		return nil, deliveryError("claim ended rollbacks", err)
+	}
+	out := make([]ports.EndedDeliveryRollback, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, ports.EndedDeliveryRollback{
+			TenantID: r.TenantID, Environment: r.Environment, Succeeded: r.Status == db.RollbackSucceeded,
+		})
 	}
 	return out, nil
 }

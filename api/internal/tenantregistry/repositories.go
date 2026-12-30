@@ -6,7 +6,6 @@ package tenantregistry
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -75,12 +74,21 @@ func (r *Repositories) Ensure(ctx context.Context, tenant string, projectRef nam
 	return name, nil
 }
 
+// create returns "existed" when the repository is already this tenant's and this project's, or
+// creates it and returns "created". The tenant-registry role tags only a repository that has no
+// tenant tag yet, so creating one that exists is refused with AccessDenied rather than answered
+// with RepositoryAlreadyExists: the owner tags are read first, and the repository is created only
+// when they cannot be read, which is how the role answers for a repository that does not exist.
 func (r *Repositories) create(ctx context.Context, api RepositoryAPI, tenant string, projectRef naming.ProjectRef, name string) (string, error) {
+	arn := fmt.Sprintf("arn:aws:ecr:%s:%s:repository/%s", r.Region, r.Account, name)
+	if owner, err := ownerTags(ctx, api, arn); err == nil {
+		return kept(name, owner, tenant, projectRef)
+	}
 	encryption := &ecrtypes.EncryptionConfiguration{EncryptionType: ecrtypes.EncryptionTypeAes256}
 	if r.KMSKeyARN != "" {
 		encryption = &ecrtypes.EncryptionConfiguration{EncryptionType: ecrtypes.EncryptionTypeKms, KmsKey: aws.String(r.KMSKeyARN)}
 	}
-	_, err := api.CreateRepository(ctx, &ecr.CreateRepositoryInput{
+	_, createErr := api.CreateRepository(ctx, &ecr.CreateRepositoryInput{
 		RepositoryName:     aws.String(name),
 		ImageTagMutability: ecrtypes.ImageTagMutabilityImmutableWithExclusion,
 		// The build cache is pushed under one tag every build of the app moves; every
@@ -95,22 +103,34 @@ func (r *Repositories) create(ctx context.Context, api RepositoryAPI, tenant str
 			{Key: aws.String(ProjectTagKey), Value: aws.String(string(projectRef))},
 		},
 	})
-	var exists *ecrtypes.RepositoryAlreadyExistsException
-	switch {
-	case err == nil:
+	if createErr == nil {
 		return "created", nil
-	case !errors.As(err, &exists):
-		return "", fmt.Errorf("tenantregistry: create %s: %w", name, err)
 	}
-	arn := fmt.Sprintf("arn:aws:ecr:%s:%s:repository/%s", r.Region, r.Account, name)
+	// Another build of the app may have created the repository since the read. Its owner tags
+	// decide; when they still cannot be read, the create's own refusal is the error.
+	owner, err := ownerTags(ctx, api, arn)
+	if err != nil {
+		return "", fmt.Errorf("tenantregistry: create %s: %w", name, createErr)
+	}
+	return kept(name, owner, tenant, projectRef)
+}
+
+// ownerTags reads the tags of the repository arn through the tenant's session.
+func ownerTags(ctx context.Context, api RepositoryAPI, arn string) (map[string]string, error) {
 	out, err := api.ListTagsForResource(ctx, &ecr.ListTagsForResourceInput{ResourceArn: aws.String(arn)})
 	if err != nil {
-		return "", fmt.Errorf("tenantregistry: %s exists and its owner tags cannot be read: %w", name, err)
+		return nil, err
 	}
 	owner := map[string]string{}
 	for _, tag := range out.Tags {
 		owner[aws.ToString(tag.Key)] = aws.ToString(tag.Value)
 	}
+	return owner, nil
+}
+
+// kept returns "existed" for a repository whose owner tags name tenant and projectRef, and refuses
+// one of another tenant or project: the build never pushes into it.
+func kept(name string, owner map[string]string, tenant string, projectRef naming.ProjectRef) (string, error) {
 	if owner[TenantTagKey] != tenant || owner[ProjectTagKey] != string(projectRef) {
 		return "", fmt.Errorf("tenantregistry: %s exists with owner tags tenant %q, project %q, not tenant %s, project %s: the build will not push into it",
 			name, owner[TenantTagKey], owner[ProjectTagKey], tenant, projectRef)

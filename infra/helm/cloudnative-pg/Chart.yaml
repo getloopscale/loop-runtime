@@ -4,7 +4,8 @@ name: cloudnative-pg
 description: >-
   The CloudNativePG operator, vendored from the manifest its release publishes and pinned
   by sha256 in infra/tests/charts/cloudnative_pg_operator_test.go. The file is the release
-  asset without its Namespace document, which Helm creates for the release. A release
+  asset without its Namespace document, which Helm creates for the release, in files/;
+  templates/cnpg.yaml renders it with helm.sh/resource-policy keep on each CRD. A release
   candidate has no upstream Helm chart; once a final release has one, this chart gives way
   to it.
 type: application

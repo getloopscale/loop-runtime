@@ -11,5 +11,6 @@ copied:
   files/traefik.io_*.yaml (10 files)
     from traefik/crds/ of the chart at v43.3.0
 
-modifications: none. The files are byte for byte the chart's, and
-infra/tests/charts/app_body_limit_test.go pins their sha256.
+modifications: none to the files, which are byte for byte the chart's, and
+infra/tests/charts/app_body_limit_test.go pins their sha256. templates/crds.yaml renders
+them with helm.sh/resource-policy keep added to each CRD (templates/_keep.tpl).

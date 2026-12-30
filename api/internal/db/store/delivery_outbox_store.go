@@ -47,6 +47,10 @@ type PostgresDeliveryOutbox struct {
 	// environment target, the deploy's events and its effects (#1664). Activate refuses to
 	// decide without one: an activation it did not announce would leave the CLI waiting.
 	Announcer DeliveryActivationAnnouncer
+	// RendersStartingOperations is set only where a ports.DeliveryRenderer is wired into the
+	// decision worker: without one, RequestOperation refuses what the worker would have to
+	// render (ErrDeliveryRenderNotWired), so no operation starts that nothing can render.
+	RendersStartingOperations bool
 }
 
 var (
@@ -86,6 +90,7 @@ var deliveryFunctionErrors = map[string]error{
 	"LD032": ports.ErrDeliveryNotAcknowledged,
 	"LD033": ports.ErrDeliveryOperationEndsByTerminal,
 	"LD034": ports.ErrDeliveryCertificationRequestUnknown,
+	"LD039": ports.ErrDeliveryConfigurationChanged,
 }
 
 // deliveryError wraps err with what failed, and with the outbox's own error when a
@@ -161,12 +166,38 @@ func (o *PostgresDeliveryOutbox) ReleaseHasDeliveryOperation(ctx context.Context
 		return false, fmt.Errorf("delivery outbox: release %q of tenant %q: %w", releaseID, tenantID, ports.ErrDeliveryInvalidRequest)
 	}
 	named, err := generated.New().ReleaseHasDeliveryOperation(ctx, db.Generated(o.DB), generated.ReleaseHasDeliveryOperationParams{
-		TenantID: tenantID, ReleaseID: releaseID,
+		TenantID: tenantID, ReleaseID: &releaseID,
 	})
 	if err != nil {
 		return false, deliveryError("read the operation of release "+releaseID, err)
 	}
 	return named, nil
+}
+
+// LastActiveRelease is the release a rollback "to the previous release" of the environment
+// brings back: the release of its succeeded operation of the highest revision that is
+// SUPERSEDED (query LastActiveDeliveryRelease). False when no such release exists.
+func (o *PostgresDeliveryOutbox) LastActiveRelease(ctx context.Context, q db.DBTX, tenantID, environmentUID string) (string, bool, error) {
+	if q == nil {
+		return "", false, errors.New("delivery outbox: read the last active release: a connection is required")
+	}
+	env, err := parseDeliveryUUID("environment", environmentUID)
+	if err != nil {
+		return "", false, err
+	}
+	if tenantID == "" {
+		return "", false, fmt.Errorf("delivery outbox: the last active release of %s: no tenant: %w", environmentUID, ports.ErrDeliveryInvalidRequest)
+	}
+	id, err := generated.New().LastActiveDeliveryRelease(ctx, db.Generated(q), generated.LastActiveDeliveryReleaseParams{
+		TenantID: tenantID, EnvironmentUid: env,
+	})
+	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, db.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, deliveryError("read the last active release of "+environmentUID, err)
+	}
+	return id, true, nil
 }
 
 // RecordRevision records the next revision of the environment and the command that

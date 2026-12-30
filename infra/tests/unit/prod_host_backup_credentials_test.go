@@ -213,3 +213,32 @@ func TestBackupInstallHelperRefusesABinaryThatIsNotThePinnedRelease(t *testing.T
 		t.Errorf("the tampered binary was installed: %v", err)
 	}
 }
+
+// install-timer puts the versioned ARNs in place, so nothing on the host is written by hand.
+func TestBackupInstallTimerInstallsTheVersionedConfig(t *testing.T) {
+	h := newBackupHost(t)
+	cmd := exec.Command("bash", filepath.Join("infra", "prod-host", "backup-credentials.sh"), "install-timer")
+	cmd.Dir = repoRoot()
+	sum := sha256.Sum256([]byte(h.stub.file("helper")))
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(h.stub.dir, "bin")+":"+os.Getenv("PATH"), "STUB="+h.stub.dir,
+		"HOST_ROOT="+h.root, "TEST_SIGNING_HELPER_SHA256="+hex.EncodeToString(sum[:]))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("install-timer: %v\n%s", err, out)
+	}
+	want, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "prod-host", "backup-credentials.env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(h.path("etc/loopscale-prod/backup-credentials.env"))
+	if err != nil || string(got) != string(want) {
+		t.Fatalf("installed config differs from infra/prod-host/backup-credentials.env: %v", err)
+	}
+	for _, key := range []string{"TRUST_ANCHOR_ARN=arn:aws:rolesanywhere:", "PROFILE_ARN=arn:aws:rolesanywhere:", "ROLE_ARN=arn:aws:iam::", "SECRET_NAMESPACE=loop-runtime-data-plane", "SECRET_NAME=platform-postgres-backup-credentials"} {
+		if !strings.Contains(string(got), "\n"+key) {
+			t.Errorf("the config sets no %s", key)
+		}
+	}
+	if !strings.Contains(h.stub.calls(), "systemctl enable --now --quiet loopscale-prod-backup-credentials.timer") {
+		t.Errorf("the timer was not enabled:\n%s", h.stub.calls())
+	}
+}

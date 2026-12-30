@@ -29,6 +29,7 @@ expected=$( { awk '{ print $0 " formal/delivery/check.sh" }' <<<"$delivery_group
 
 found=""
 wrong=""
+reused=""
 for proof in "$passed"/*; do
   [ -f "$proof" ] || continue
   group=$(basename "$proof")
@@ -36,7 +37,13 @@ for proof in "$passed"/*; do
   read -r script profile sha rest <<<"$line"
   [ "$profile" = quick ] || wrong+="  $group: profile ${profile:-(none)}, not quick"$'\n'
   [ "$sha" = "$commit" ] || wrong+="  $group: commit ${sha:-(none)}, not $commit"$'\n'
-  [ -z "$rest" ] || wrong+="  $group: text after the commit: $rest"$'\n'
+  # A job that reused the result of an earlier run with the same inputs names that run
+  # (.github/scripts/formal_group_inputs.py).
+  if [[ $rest =~ ^reused\ [0-9]+$ ]]; then
+    reused+="  $group: ${rest}"$'\n'
+  elif [ -n "$rest" ]; then
+    wrong+="  $group: text after the commit: $rest"$'\n'
+  fi
   found+="$group ${script}"$'\n'
 done
 found=$(printf '%s' "$found" | sort)
@@ -55,3 +62,4 @@ if [ -n "$wrong" ]; then
 fi
 [ "$failed" = false ] || exit 1
 echo "every group passed on $commit: $(cut -d' ' -f1 <<<"$expected" | tr '\n' ' ')"
+[ -z "$reused" ] || { echo "reused from an earlier run with the same inputs:"; printf '%s' "$reused"; }

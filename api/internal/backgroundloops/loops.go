@@ -146,7 +146,11 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 		loops = append(loops, Loop{"domain-work-listener",
 			domainwork.NewWorkListener(d.WorkerPool.Pool, provisioner.Wake, logger).Start})
 		// The decision that ends each delivery operation (#1094): the outbox decides only on
-		// the worker pool itself, in transactions of its own.
+		// the worker pool itself, in transactions of its own. No renderer is wired yet, so a
+		// starting operation fails with MANIFEST_RENDER_FAILED. Until a renderer is wired here
+		// and the request role's outbox sets RendersStartingOperations, the request role refuses
+		// every change of configuration and every deploy with no snapshot; a deploy whose
+		// snapshot carries a stale configuration version still starts, and fails.
 		// An activation points the environment target at its release and writes deploy.live
 		// and deploy.completed in the decision's transaction, and queues its metrics and
 		// callback for the effects consumer (#1664).
@@ -159,6 +163,11 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 		}).Start})
 		loops = append(loops, Loop{"delivery-activation-effects",
 			(&release.DeliveryActivationEffects{Queue: effects, Logger: logger}).Start})
+		// A rollback through the outbox ends in the database, where no Go code counts it
+		// (#1727): the counter counts each one once its record closed.
+		loops = append(loops, Loop{"delivery-rollback-counter", (&deliverydecision.RollbackCounter{
+			Store: &store.PostgresDeliveryOutbox{DB: d.WorkerPool}, Logger: logger,
+		}).Start})
 	}
 	if d.SourceObjects != nil {
 		collector := &sourcearchive.Collector{

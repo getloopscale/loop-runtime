@@ -72,6 +72,60 @@ func Shard(value string) (index, count int, err error) {
 // InShard reports whether the mutant at index m of the table runs in shard index of count.
 func InShard(m, index, count int) bool { return m%count == index }
 
+// OnlyEnv names the environment variable that holds the path of a file of mutant names, one
+// per line: the run keeps exactly those mutants. A CI job whose shards are balanced by the
+// measured time of each mutant writes it from its list of shards (operator-apply-kind.yml).
+// It excludes ShardEnv.
+const OnlyEnv = "MUTATIONTEST_ONLY"
+
+// Selected returns the indexes of the mutants of the table a run keeps, given the values of
+// ShardEnv and OnlyEnv. A name in the file of OnlyEnv that no mutant of the table has is an
+// error, so a renamed mutant cannot drop out of every shard unnoticed.
+func Selected(mutants []Mutant, shard, only string) ([]int, error) {
+	if only != "" && shard != "" {
+		return nil, fmt.Errorf("%s and %s are both set; a run takes one of them", OnlyEnv, ShardEnv)
+	}
+	if only == "" {
+		index, count, err := Shard(shard)
+		if err != nil {
+			return nil, err
+		}
+		var kept []int
+		for i := range mutants {
+			if InShard(i, index, count) {
+				kept = append(kept, i)
+			}
+		}
+		return kept, nil
+	}
+	raw, err := os.ReadFile(only) //nolint:gosec // G304: the file the CI job names
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", OnlyEnv, err)
+	}
+	want := map[string]bool{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if line != "" {
+			want[line] = true
+		}
+	}
+	var kept []int
+	for i, m := range mutants {
+		if want[m.Name] {
+			kept = append(kept, i)
+			delete(want, m.Name)
+		}
+	}
+	if len(want) > 0 {
+		names := make([]string, 0, len(want))
+		for name := range want {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		return nil, fmt.Errorf("%s names mutants the table does not have: %q", OnlyEnv, names)
+	}
+	return kept, nil
+}
+
 // Mutant is one broken guard.
 type Mutant struct {
 	Name  string
@@ -136,14 +190,19 @@ func RunWith(t *testing.T, cfg Config, mutants []Mutant) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if shards > 1 {
+	kept, err := Selected(mutants, os.Getenv(ShardEnv), os.Getenv(OnlyEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch {
+	case os.Getenv(OnlyEnv) != "":
+		t.Logf("%d mutants named by %s", len(kept), OnlyEnv)
+	case shards > 1:
 		t.Logf("shard %d of %d: the mutants at the indexes that leave %d when divided by %d", shard, shards, shard, shards)
 	}
 	sem := make(chan struct{}, parallel)
-	for i, m := range mutants {
-		if !InShard(i, shard, shards) {
-			continue
-		}
+	for _, i := range kept {
+		m := mutants[i]
 		var env []string
 		if cfg.Env != nil {
 			env = cfg.Env(i)

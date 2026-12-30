@@ -207,41 +207,8 @@ install_argo_rollouts() {
   phase "argo-rollouts installed"
 }
 
-# KEDA, the autoscaler of every workload of a cell, with the platform's values: the scale tests
-# run its real ScaledObject controller and the HPA it derives.
-install_keda() {
-  v=$(chart_version kedacore/keda)
-  fetch keda.tgz "https://kedacore.github.io/charts/keda-$v.tgz" "$(locked_sha keda "$v")"
-  helm install keda "$work/keda.tgz" --namespace keda --create-namespace \
-    --values "$repo/infra/helm/keda/values.yaml" --set image.pullPolicy=IfNotPresent \
-    --set image.keda.tag="$(pinned ghcr.io/kedacore/keda)" \
-    --set image.metricsApiServer.tag="$(pinned ghcr.io/kedacore/keda-metrics-apiserver)" \
-    --set image.webhooks.tag="$(pinned ghcr.io/kedacore/keda-admission-webhooks)" \
-    --wait --timeout 5m
-  phase "keda installed"
-
-  # The KEDA HTTP add-on, which serves the apps that scale to zero: its CRDs from the release the
-  # cell helmfile installs them with (infra/helm/keda-http-addon-crds), then the chart with the
-  # platform's values, so the interceptor tests forward real requests through it. The chart takes
-  # one tag for its three images, so they are pulled by the tag the values set, which must be the
-  # one images.lock pins; the imageID check below holds each to its pinned digest.
-  helm install keda-http-addon-crds "$repo/infra/helm/keda-http-addon-crds" --namespace keda --wait --timeout 2m
-  phase "keda-http-addon-crds installed"
-  v=$(chart_version kedacore/keda-add-ons-http)
-  fetch keda-add-ons-http.tgz "https://kedacore.github.io/charts/keda-add-ons-http-$v.tgz" "$(locked_sha keda-add-ons-http "$v")"
-  addon_tag=$(yq -e '.images.tag' "$repo/infra/helm/keda-http-addon/values.yaml")
-  for component in interceptor operator scaler; do
-    pin=$(pinned "ghcr.io/kedacore/http-add-on-$component")
-    [ "${pin%%@*}" = "$addon_tag" ] || { echo "images.lock pins http-add-on-$component at ${pin%%@*}, the add-on values at $addon_tag" >&2; exit 1; }
-  done
-  helm install keda-http-addon "$work/keda-add-ons-http.tgz" --namespace keda \
-    --values "$repo/infra/helm/keda-http-addon/values.yaml" \
-    --set images.tag="$addon_tag" \
-    --set interceptor.pullPolicy=IfNotPresent --set operator.pullPolicy=IfNotPresent --set scaler.pullPolicy=IfNotPresent \
-    --wait --timeout 5m
-  phase "keda-http-addon installed"
-  bash "$repo/infra/staging/keda-http-addon-crd-check.sh" "$(kubectl config current-context)"
-}
+# shellcheck source=infra/tests/kind/operator-apply/keda.sh
+. "$here/keda.sh"
 
 background cert-manager install_cert_manager
 background external-secrets install_external_secrets
@@ -250,6 +217,7 @@ background argo-rollouts install_argo_rollouts
 background keda install_keda
 wait_background
 phase "controllers installed"
+bash "$repo/infra/staging/keda-http-addon-crd-check.sh" "$(kubectl config current-context)"
 prepull
 
 # The cell delivery RBAC, rendered by helm from the chart the cell helmfile installs: the

@@ -1,6 +1,8 @@
 -- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
+-- replaces function delivery_settle_operation from delivery_restore_fence
+
 -- The operations of the delivery path and their terminal transitions (§3.1 of the operator
 -- plan, phase 6 of #1062).
 --

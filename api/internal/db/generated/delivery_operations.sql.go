@@ -79,8 +79,26 @@ func (q *Queries) BeginDeliveryOperation(ctx context.Context, db DBTX, arg Begin
 	return i, err
 }
 
+const deliveryConfigurationVersion = `-- name: DeliveryConfigurationVersion :one
+SELECT delivery_configuration_version($1::text, $2::uuid)::bigint AS configuration_version
+`
+
+type DeliveryConfigurationVersionParams struct {
+	TenantID       string      `json:"tenant_id"`
+	EnvironmentUid pgtype.UUID `json:"environment_uid"`
+}
+
+// The environment's configuration version (migration delivery_configuration_operations), under the tenant's scope: what
+// a request with a snapshot rendered now carries. Raises LD001 or LD006.
+func (q *Queries) DeliveryConfigurationVersion(ctx context.Context, db DBTX, arg DeliveryConfigurationVersionParams) (int64, error) {
+	row := db.QueryRow(ctx, deliveryConfigurationVersion, arg.TenantID, arg.EnvironmentUid)
+	var configuration_version int64
+	err := row.Scan(&configuration_version)
+	return configuration_version, err
+}
+
 const deliveryOperationsOfEnvironment = `-- name: DeliveryOperationsOfEnvironment :many
-SELECT environment_uid, operation_id, tenant_id, operation_kind, revision, release_id, source_environment_uid, correlation_id, state, reason_code, reason, terminal_event_key, terminal_event_id, created_at, finished_at, request_digest, pending_snapshot, superseded_by FROM delivery_operations
+SELECT environment_uid, operation_id, tenant_id, operation_kind, revision, release_id, source_environment_uid, correlation_id, state, reason_code, reason, terminal_event_key, terminal_event_id, created_at, finished_at, request_digest, pending_snapshot, superseded_by, configuration, configuration_seq, snapshot_configuration_version, rendered_configuration, folded_into_operation_id, starting_at FROM delivery_operations
 WHERE tenant_id = $1 AND environment_uid = $2
 ORDER BY revision
 `
@@ -118,6 +136,12 @@ func (q *Queries) DeliveryOperationsOfEnvironment(ctx context.Context, db DBTX, 
 			&i.RequestDigest,
 			&i.PendingSnapshot,
 			&i.SupersededBy,
+			&i.Configuration,
+			&i.ConfigurationSeq,
+			&i.SnapshotConfigurationVersion,
+			&i.RenderedConfiguration,
+			&i.FoldedIntoOperationID,
+			&i.StartingAt,
 		); err != nil {
 			return nil, err
 		}
@@ -129,6 +153,31 @@ func (q *Queries) DeliveryOperationsOfEnvironment(ctx context.Context, db DBTX, 
 	return items, nil
 }
 
+const lastActiveDeliveryRelease = `-- name: LastActiveDeliveryRelease :one
+SELECT r.id AS release_id FROM delivery_operations o
+JOIN releases r ON r.tenant_id = o.tenant_id AND r.id = o.release_id
+WHERE o.tenant_id = $1 AND o.environment_uid = $2
+  AND o.state = 'succeeded' AND r.status = 'SUPERSEDED'
+ORDER BY o.revision DESC
+LIMIT 1
+`
+
+type LastActiveDeliveryReleaseParams struct {
+	TenantID       string      `json:"tenant_id"`
+	EnvironmentUid pgtype.UUID `json:"environment_uid"`
+}
+
+// The release a rollback "to the previous release" of an environment registered for delivery
+// brings back: the release of the environment's succeeded operation of the highest revision
+// whose release is SUPERSEDED, which is the release that was ACTIVE last before the one that
+// is now. A failed or cancelled operation's release never ran, and is never the answer.
+func (q *Queries) LastActiveDeliveryRelease(ctx context.Context, db DBTX, arg LastActiveDeliveryReleaseParams) (string, error) {
+	row := db.QueryRow(ctx, lastActiveDeliveryRelease, arg.TenantID, arg.EnvironmentUid)
+	var release_id string
+	err := row.Scan(&release_id)
+	return release_id, err
+}
+
 const releaseHasDeliveryOperation = `-- name: ReleaseHasDeliveryOperation :one
 SELECT EXISTS (
     SELECT 1 FROM delivery_operations WHERE tenant_id = $1 AND release_id = $2
@@ -136,8 +185,8 @@ SELECT EXISTS (
 `
 
 type ReleaseHasDeliveryOperationParams struct {
-	TenantID  string `json:"tenant_id"`
-	ReleaseID string `json:"release_id"`
+	TenantID  string  `json:"tenant_id"`
+	ReleaseID *string `json:"release_id"`
 }
 
 // Whether a delivery operation names the release: the release of a deploy asked for through
@@ -151,11 +200,12 @@ func (q *Queries) ReleaseHasDeliveryOperation(ctx context.Context, db DBTX, arg 
 
 const requestDeliveryOperation = `-- name: RequestDeliveryOperation :one
 SELECT r.outcome::text AS outcome, r.state::text AS state, COALESCE(r.revision, 0)::bigint AS revision,
-    r.superseded_operation_id::uuid AS superseded_operation_id
+    r.superseded_operation_ids::uuid[] AS superseded_operation_ids
 FROM delivery_request_operation($1::text, $2::uuid, $3::uuid,
     $4::text, $5::text, $6::bytea, $7::text,
-    $8::uuid, $9::text)
-    AS r(outcome, state, revision, superseded_operation_id)
+    $8::uuid, $9::text, $10::jsonb,
+    $11::bigint)
+    AS r(outcome, state, revision, superseded_operation_ids)
 `
 
 type RequestDeliveryOperationParams struct {
@@ -165,21 +215,23 @@ type RequestDeliveryOperationParams struct {
 	OperationKind        string      `json:"operation_kind"`
 	RequestDigest        string      `json:"request_digest"`
 	Snapshot             []byte      `json:"snapshot"`
-	ReleaseID            string      `json:"release_id"`
+	ReleaseID            *string     `json:"release_id"`
 	SourceEnvironmentUid pgtype.UUID `json:"source_environment_uid"`
 	CorrelationID        string      `json:"correlation_id"`
+	Configuration        []byte      `json:"configuration"`
+	ConfigurationVersion *int64      `json:"configuration_version"`
 }
 
 type RequestDeliveryOperationRow struct {
-	Outcome               string      `json:"outcome"`
-	State                 string      `json:"state"`
-	Revision              int64       `json:"revision"`
-	SupersededOperationID pgtype.UUID `json:"superseded_operation_id"`
+	Outcome                string        `json:"outcome"`
+	State                  string        `json:"state"`
+	Revision               int64         `json:"revision"`
+	SupersededOperationIds []pgtype.UUID `json:"superseded_operation_ids"`
 }
 
-// Asks for the operation (migration 000113): started, pending or replayed. Revision is 0 for
-// an operation that has recorded none yet (revisions start at 1). Raises LD001, LD002,
-// LD005, LD006, LD007 or LD020.
+// Asks for the operation (migrations delivery_pending_operations and delivery_configuration_operations): started (in flight, or starting for the
+// decision worker to render), pending or replayed. Revision is 0 for an operation that has
+// recorded none yet (revisions start at 1). Raises LD001, LD002, LD005, LD006, LD007 or LD020.
 func (q *Queries) RequestDeliveryOperation(ctx context.Context, db DBTX, arg RequestDeliveryOperationParams) (RequestDeliveryOperationRow, error) {
 	row := db.QueryRow(ctx, requestDeliveryOperation,
 		arg.TenantID,
@@ -191,13 +243,15 @@ func (q *Queries) RequestDeliveryOperation(ctx context.Context, db DBTX, arg Req
 		arg.ReleaseID,
 		arg.SourceEnvironmentUid,
 		arg.CorrelationID,
+		arg.Configuration,
+		arg.ConfigurationVersion,
 	)
 	var i RequestDeliveryOperationRow
 	err := row.Scan(
 		&i.Outcome,
 		&i.State,
 		&i.Revision,
-		&i.SupersededOperationID,
+		&i.SupersededOperationIds,
 	)
 	return i, err
 }

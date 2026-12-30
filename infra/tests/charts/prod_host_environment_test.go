@@ -328,16 +328,44 @@ func TestProdHostScalesNothingOnMetrics(t *testing.T) {
 func TestProdHostPinsItsImagesByDigest(t *testing.T) {
 	file := environmentFile(t, prodHost)
 	tags, _ := dig(file, "platformImages", "tags").(map[string]any)
-	// TODO(#1912): loopruntime-api is pinned once the first develop build that runs without a
-	// delivery plane is published; until then the install does not start (step 3).
-	pending := map[string]bool{"loopruntime-api": true}
 	for name, tag := range tags {
-		if s, _ := tag.(string); !strings.Contains(s, "@sha256:") && !pending[name] {
+		if s, _ := tag.(string); !strings.Contains(s, "@sha256:") {
 			t.Errorf("platformImages.tags.%s = %q, want a tag with its @sha256 digest", name, s)
 		}
 	}
 	if image, _ := dig(file, "platformPostgres", "image").(string); !strings.Contains(image, "@sha256:") {
 		t.Errorf("platformPostgres.image = %q, want its @sha256 digest", image)
+	}
+}
+
+// The console's images are private, so prod-host pulls them from its own ECR (#1910): the
+// publish workflow copies them there by digest and infra/prod-host/registry-credentials.sh
+// keeps the ecr-pull Secret fresh. Every other image stays on the public registry.
+func TestProdHostPullsTheConsoleImagesFromItsECR(t *testing.T) {
+	const ecr = "303316376572.dkr.ecr.us-east-1.amazonaws.com/loop-runtime-prod-host"
+	for _, release := range []string{"loop-console", "loop-console-dashboard"} {
+		values := helmfileValues(t, "core.helmfile.yaml.gotmpl", prodHost, release, environmentOutputs(prodHost)...)
+		if got, _ := dig(values, "global", "registry").(string); got != ecr {
+			t.Errorf("%s: global.registry = %q, want %q", release, got, ecr)
+		}
+		secrets := []string{}
+		for _, path := range [][]any{{"global", "imagePullSecrets"}, {"imagePullSecrets"}} {
+			list, _ := dig(values, path...).([]any)
+			for _, item := range list {
+				if m, ok := item.(map[string]any); ok {
+					if name, ok := m["name"].(string); ok {
+						secrets = append(secrets, name)
+					}
+				}
+			}
+		}
+		if !slices.Contains(secrets, "ecr-pull") {
+			t.Errorf("%s: pull Secrets %v, want ecr-pull", release, secrets)
+		}
+	}
+	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", prodHost, "loop-runtime-api", environmentOutputs(prodHost)...)
+	if got, _ := dig(values, "global", "registry").(string); strings.Contains(got, "ecr") {
+		t.Errorf("loop-runtime-api: global.registry = %q, want the public registry", got)
 	}
 }
 

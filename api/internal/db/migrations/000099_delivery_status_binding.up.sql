@@ -1,6 +1,10 @@
 -- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
+-- replaces function delivery_commands_guard from delivery_outbox
+-- replaces function delivery_acknowledge_command from delivery_worker_single_call
+-- replaces function delivery_report_status from delivery_worker_single_call
+
 -- The API as the only authority of the status binding (#1094, phase 5 of #1062;
 -- formal/delivery/StatusBinding.tla).
 --

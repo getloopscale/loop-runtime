@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/getloopscale/loop-runtime/api/internal/events"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
@@ -106,7 +107,7 @@ func TestDeliveryRequestStartsOrWaitsForTheOperationInFlight(t *testing.T) {
 		t.Fatalf("the first request = %+v, want started in flight at revision 1", got)
 	}
 	got = f.requestOp(t, operationRequest(env, ports.DeliveryOperationRollback, second, "v0"))
-	if got.Outcome != ports.DeliveryRequestPending || got.State != ports.DeliveryOperationPending || got.Revision != 0 || got.SupersededOperationID != "" {
+	if got.Outcome != ports.DeliveryRequestPending || got.State != ports.DeliveryOperationPending || got.Revision != 0 || len(got.SupersededOperationIDs) != 0 {
 		t.Fatalf("the second request = %+v, want pending with no revision", got)
 	}
 	if row := f.operation(t, env, second); row.State != "pending" || row.Revision != nil || !row.HasSnapshot {
@@ -142,7 +143,7 @@ func TestDeliveryRequestSupersedesTheOperationThatWaited(t *testing.T) {
 	f.requestOp(t, operationRequest(env, ports.DeliveryOperationRollback, waiting, "v0"))
 
 	got := f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, newest, "v2"))
-	if got.Outcome != ports.DeliveryRequestPending || got.SupersededOperationID != waiting {
+	if got.Outcome != ports.DeliveryRequestPending || !supersededOnly(got, waiting) {
 		t.Fatalf("the newest request = %+v, want pending, superseding %s", got, waiting)
 	}
 	row := f.operation(t, env, waiting)
@@ -162,7 +163,7 @@ func TestDeliveryRequestSupersedesTheOperationThatWaited(t *testing.T) {
 		t.Fatalf("in flight %q, want %s untouched", got, running)
 	}
 	// The answer lost and the request sent again: the replay names the one it superseded.
-	if again := f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, newest, "v2")); again.Outcome != ports.DeliveryRequestReplayed || again.SupersededOperationID != waiting {
+	if again := f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, newest, "v2")); again.Outcome != ports.DeliveryRequestReplayed || !supersededOnly(again, waiting) {
 		t.Fatalf("the repetition of the newest request = %+v, want replayed, superseding %s", again, waiting)
 	}
 
@@ -426,7 +427,7 @@ func TestDeliveryRequestAndTheTerminalTransitionInBothOrders(t *testing.T) {
 			t.Fatal(err)
 		}
 		<-done
-		if reqErr != nil || got.Outcome != ports.DeliveryRequestPending || got.SupersededOperationID != older {
+		if reqErr != nil || got.Outcome != ports.DeliveryRequestPending || !supersededOnly(got, older) {
 			t.Fatalf("the newer request = %+v, %v; want pending, superseding %s", got, reqErr, older)
 		}
 	})
@@ -451,7 +452,7 @@ func TestDeliveryRequestAndTheTerminalTransitionInBothOrders(t *testing.T) {
 			t.Fatal(err)
 		}
 		<-done
-		if reqErr != nil || got.Outcome != ports.DeliveryRequestPending || got.SupersededOperationID != second {
+		if reqErr != nil || got.Outcome != ports.DeliveryRequestPending || !supersededOnly(got, second) {
 			t.Fatalf("the request that waited = %+v, %v; want pending, superseding %s", got, reqErr, second)
 		}
 		if row := f.operation(t, env, second); row.State != "superseded" {
@@ -645,7 +646,7 @@ func TestDeliveryRequestRefusesTheZeroOperationID(t *testing.T) {
 	env := f.environment(t, doutTenant, "pending-zero-id", "cell-0")
 	f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, uuid.NewString(), "v1"))
 	in := operationRequest(env, ports.DeliveryOperationDeploy, uuid.Nil.String(), "v2")
-	_, err := f.request.Exec(asTenant(doutTenant), `SELECT * FROM delivery_request_operation($1, $2::uuid, $3::uuid, 'deploy', $4, $5, $6, NULL, '')`,
+	_, err := f.request.Exec(asTenant(doutTenant), `SELECT * FROM delivery_request_operation($1, $2::uuid, $3::uuid, 'deploy', $4, $5, $6, NULL, '', '{}'::jsonb, 0)`,
 		doutTenant, env.UID, in.OperationID, in.RequestDigest, in.Snapshot, in.ReleaseID)
 	if pgCode(err) != "LD006" {
 		t.Fatalf("a request under the zero ID: %v, want LD006", err)
@@ -828,14 +829,56 @@ func TestThePendingOperationsMigrationWaitsHoldingNothing(t *testing.T) {
 		{"000113_delivery_pending_operations.down.sql", ""},
 	} {
 		for _, held := range []string{"delivery_operations", "delivery_revisions"} {
-			t.Run(step.file+"/"+held, func(t *testing.T) { migrationWaitsHoldingNothing(t, step.file, step.want, held) })
+			t.Run(step.file+"/"+held, func(t *testing.T) {
+				migrationWaitsHoldingNothing(t, step.file, step.want, held)
+			})
 		}
+	}
+}
+
+// migrationsDownTo rolls the schema back to migration n, each rollback committed, and puts
+// the migrations above n back when the test ends.
+func migrationsDownTo(t *testing.T, owner *pgxpool.Pool, n int) {
+	t.Helper()
+	ctx := context.Background()
+	apply := func(file string) error {
+		tx, err := owner.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, migrationStatements(t, file)); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	var rolledBack []string
+	t.Cleanup(func() {
+		for i := len(rolledBack) - 1; i >= 0; i-- {
+			up := strings.TrimSuffix(rolledBack[i], ".down.sql") + ".up.sql"
+			if err := apply(up); err != nil {
+				t.Errorf("%s again: %v", up, err)
+				return
+			}
+		}
+	})
+	for _, down := range migrationsDownAbove(t, n) {
+		if err := apply(down); err != nil {
+			t.Fatalf("%s: %v", down, err)
+		}
+		rolledBack = append(rolledBack, down)
 	}
 }
 
 func migrationWaitsHoldingNothing(t *testing.T, file, want, held string) {
 	f := newDeliveryOutboxFixture(t)
 	ctx := context.Background()
+	if want == "" {
+		// The rollback runs on the schema 000113 made: a later migration may replace a
+		// function it drops (delivery_configuration_operations drops the request it defines). The schema comes back
+		// before the fixture's cleanup, which deletes from tables the later ones made.
+		migrationsDownTo(t, f.owner(t), 113)
+	}
 	holder, err := f.owner(t).Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -882,4 +925,9 @@ func migrationWaitsHoldingNothing(t *testing.T, file, want, held string) {
 	if want == "" && err != nil || want != "" && !isDeliverySQLState(err, want) {
 		t.Fatalf("%s after the holder: %v, want %q", file, err, want)
 	}
+}
+
+// supersededOnly reports whether the answer superseded op alone.
+func supersededOnly(got ports.DeliveryRequestAnswer, op string) bool {
+	return len(got.SupersededOperationIDs) == 1 && got.SupersededOperationIDs[0] == op
 }

@@ -48,8 +48,14 @@ BEGIN
 END
 $$;
 
-SELECT format('ALTER ROLE loop_runtime_api LOGIN NOCREATEDB NOCREATEROLE PASSWORD %L', :'api_password') \gexec
-SELECT format('ALTER ROLE loop_runtime_worker LOGIN NOCREATEDB NOCREATEROLE PASSWORD %L', :'worker_password') \gexec
+SELECT format('ALTER ROLE loop_runtime_api LOGIN NOCREATEROLE PASSWORD %L', :'api_password') \gexec
+SELECT format('ALTER ROLE loop_runtime_worker LOGIN NOCREATEROLE PASSWORD %L', :'worker_password') \gexec
 
-SELECT format('ALTER ROLE loop_console LOGIN NOCREATEDB NOCREATEROLE PASSWORD %L', :'cloud_password') \gexec
+SELECT format('ALTER ROLE loop_console LOGIN NOCREATEROLE PASSWORD %L', :'cloud_password') \gexec
+
+-- Postgres lets only a role with CREATEDB name the attribute in ALTER ROLE, even to turn it
+-- off, and prod-host's CloudNativePG owner has CREATEROLE alone. So NOCREATEDB is said only
+-- to a role that holds CREATEDB, where the owner must hold it too and fails loudly otherwise.
+SELECT format('ALTER ROLE %I NOCREATEDB', rolname) FROM pg_roles
+WHERE rolname IN ('loop_runtime_api', 'loop_runtime_worker', 'loop_console') AND rolcreatedb \gexec
 SELECT format('GRANT CONNECT ON DATABASE %I TO loop_runtime_api, loop_runtime_worker, loop_console', current_database()) \gexec

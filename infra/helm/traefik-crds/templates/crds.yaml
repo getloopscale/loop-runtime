@@ -1,5 +1,5 @@
-{{- /* Every file of files/ as it came from the traefik chart, one document each. */}}
+{{- /* Every file of files/ as it came from the traefik chart, one document each, with keep (_keep.tpl). */}}
 {{- range $path, $_ := .Files.Glob "files/*.yaml" }}
 ---
-{{ $.Files.Get $path }}
+{{ include "crds.keep" ($.Files.Get $path) }}
 {{- end }}

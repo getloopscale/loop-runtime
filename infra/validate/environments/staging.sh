@@ -21,18 +21,19 @@ ONLY_JOURNEY=""
 # e7ac663 the load reached 66 on 8 cores a minute after seven groups started, and on b3a890a
 # the API and Kratos answered 502 and 504 until the journeys failed. Four at a time were
 # still too many: on 8ae53b5 the load reached 95, available memory fell to 1.1 GB and 13
-# specs failed on 502 answers. Two at a time held, but left the host half idle between
-# deploys, and a round of every group took an hour. So no count caps the groups: the next one
-# starts 30 seconds after the one before it, once the share of the last 10 seconds in which some
-# task stalled is at most 60% for CPU and 5% for memory (infra/staging/journey-groups.sh). On
-# 94fb990, two groups at a time held CPU at 38 to 48%; 8ae53b5 failed at 42% for memory.
-JOURNEY_GROUPS_MAX_PARALLEL=""
+# specs failed on 502 answers. Two at a time held. Without a count, on 915a7b197 all 13 groups
+# and the screen pass ran at once, the load stayed at 36 to 42, the aws-emulator that serves the
+# ELB and the API's nonce store fell behind, and 9 specs and 4 screens failed on 502 and 503
+# answers (#1948). So two run at a time at most, and the second also waits 30 seconds after the
+# first started and until the share of the last 10 seconds in which some task stalled is at most
+# 60% for CPU and 5% for memory (infra/staging/journey-groups.sh).
+JOURNEY_GROUPS_MAX_PARALLEL=2
 JOURNEY_GROUPS_PRESSURE_DIR=/proc/pressure
 JOURNEY_GROUPS_MAX_CPU_PRESSURE=60
 JOURNEY_GROUPS_MAX_MEMORY_PRESSURE=5
 JOURNEY_GROUPS_START_GAP=30
-# The round's budget still counts two groups at a time (journey-plan.sh budget), so a round the
-# host's pressure keeps to two keeps its deadline.
+# The round's budget counts two groups at a time (journey-plan.sh budget), as many as run at
+# once.
 JOURNEY_PLAN_PLACES=2
 # How long each group takes here, by measured rounds: the groups run longest first by it, and the
 # round's budget, the time limit of loop-runtime-staging-validate.service, comes from it

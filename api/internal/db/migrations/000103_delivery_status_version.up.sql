@@ -1,6 +1,10 @@
 -- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
+-- replaces function delivery_commands_guard from delivery_status_binding
+-- replaces function delivery_acknowledge_command from delivery_status_binding
+-- replaces function delivery_report_status from delivery_status_binding
+
 -- Statuses ordered by a version the outbox keeps (#1094, phase 5 of #1062;
 -- formal/delivery/StatusVersion.tla).
 --

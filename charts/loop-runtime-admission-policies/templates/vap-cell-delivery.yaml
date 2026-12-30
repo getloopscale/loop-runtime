@@ -60,8 +60,11 @@ spec:
         (request.operation == 'UPDATE' &&
           (object.spec.identity != oldObject.spec.identity || object.spec.epoch != oldObject.spec.epoch ||
            object.spec.revision != oldObject.spec.revision || object.spec.snapshot != oldObject.spec.snapshot))
+    # On a DELETE `object` is null: the count guards itself instead of relying on the
+    # metadataChanged rule that reads it to be false there (#1924).
     - name: metadataBytes
       expression: >-
+        request.operation == 'DELETE' ? 0 :
         (has(object.metadata.labels) ? object.metadata.labels.map(k, size(bytes(k)) + size(bytes(object.metadata.labels[k]))).sum() : 0) +
         (has(object.metadata.annotations) ? object.metadata.annotations.map(k, size(bytes(k)) + size(bytes(object.metadata.annotations[k]))).sum() : 0)
     - name: metadataChanged

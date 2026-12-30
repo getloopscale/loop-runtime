@@ -75,6 +75,9 @@ var requestPoolOnlyFunctions = map[string]string{
 		"attempt is the owner's request, and nothing retries a run on its own",
 	"workflow_run_resolve": "called only by PostgresWorkflowRuns.Resolve on the request pool: " +
 		"only the owner ends a run held as Unknown",
+	"delivery_configuration_version": "called only by PostgresDeliveryOutbox.ConfigurationVersion " +
+		"in the request's transaction, under the tenant's scope, which the function requires " +
+		"(delivery_configuration_operations): the caller that renders a deploy before it asks reads it, never a background loop",
 }
 
 // A statement the engine runs, and where it was found.

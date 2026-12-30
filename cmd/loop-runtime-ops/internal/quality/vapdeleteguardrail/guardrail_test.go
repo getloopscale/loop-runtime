@@ -227,3 +227,127 @@ func TestGuardrail_FullCheckAgainstRepo(t *testing.T) {
 		t.Fatalf("gate failing against repo state: %+v", rep.Findings)
 	}
 }
+
+// --- EC-7 is decided per policy, by the operations it matches (#1924) ----------------
+
+// createUpdatePolicy reads object freely: it never sees a DELETE.
+const createUpdatePolicy = `
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: writes-only
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["serviceaccounts"]
+  matchConditions:
+    - name: labelled
+      expression: "has(object.metadata.labels)"
+  validations:
+    - expression: "object.metadata.name == 'app'"
+`
+
+func TestGuardrail_IgnoresObjectInAPolicyThatMatchesNoDelete(t *testing.T) {
+	rep := Report{}
+	rep.checkNoObjectRefUnderDelete(goodRender + createUpdatePolicy)
+	if !rep.OK() {
+		t.Fatalf("a CREATE/UPDATE-only policy never evaluates a DELETE, got %+v", rep.Findings)
+	}
+}
+
+// deletePolicy matches DELETE and reads object behind request.operation, directly and
+// through a variable, in single- and multi-line expressions.
+const deletePolicy = `
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: release-like
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["runtime.getloopscale.com"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["environmentreleases"]
+  variables:
+    - name: release
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: changed
+      expression: >-
+        request.operation == 'UPDATE' &&
+        object.spec != oldObject.spec
+    - name: size
+      expression: >-
+        request.operation == 'DELETE' ? 0 :
+        size(object.metadata.labels)
+  validations:
+    - expression: "!variables.changed || object.spec.epoch > 0"
+    - expression: "!variables.changed || variables.size <= 10"
+`
+
+func TestGuardrail_AcceptsObjectGuardedByTheOperation(t *testing.T) {
+	rep := Report{}
+	rep.checkNoObjectRefUnderDelete(goodRender + deletePolicy)
+	if !rep.OK() {
+		t.Fatalf("reads of object behind request.operation are safe on a DELETE, got %+v", rep.Findings)
+	}
+}
+
+// TestGuardrail_FailsOnAnUnguardedVariableOverMultipleLines is the metadataBytes case of the
+// release policy: a multi-line variable that reads object, guarded only by the rule that
+// reads it. The line scan this replaced did not see it.
+func TestGuardrail_FailsOnAnUnguardedVariableOverMultipleLines(t *testing.T) {
+	unguarded := strings.Replace(deletePolicy, "request.operation == 'DELETE' ? 0 :\n        size(", "size(", 1)
+	if unguarded == deletePolicy {
+		t.Fatal("the fixture edit did not apply")
+	}
+	rep := Report{}
+	rep.checkNoObjectRefUnderDelete(goodRender + unguarded)
+	if rep.OK() {
+		t.Fatal("a multi-line variable that reads object with no guard must fail on a DELETE policy")
+	}
+	if !strings.Contains(rep.Findings[0].Message, "release-like") || !strings.Contains(rep.Findings[0].Message, "variables[size]") {
+		t.Fatalf("the finding must name the policy and the variable, got %q", rep.Findings[0].Message)
+	}
+}
+
+// TestGuardrail_AMessageInheritsItsValidationsGuard: a messageExpression runs only when its
+// validation fails, so a guarded validation guards its message too.
+func TestGuardrail_AMessageInheritsItsValidationsGuard(t *testing.T) {
+	withMessage := strings.Replace(deletePolicy,
+		"    - expression: \"!variables.changed || object.spec.epoch > 0\"\n",
+		"    - expression: \"!variables.changed || object.spec.epoch > 0\"\n      messageExpression: \"'epoch ' + string(object.spec.epoch)\"\n", 1)
+	if withMessage == deletePolicy {
+		t.Fatal("the fixture edit did not apply")
+	}
+	rep := Report{}
+	rep.checkNoObjectRefUnderDelete(goodRender + withMessage)
+	if !rep.OK() {
+		t.Fatalf("the message of a guarded validation is guarded, got %+v", rep.Findings)
+	}
+}
+
+// TestGuardrail_IgnoresAPolicyThatRefusesEveryDelete: the leader generation policy refuses
+// every DELETE by its first validation, so what its other validations read on a DELETE
+// changes nothing.
+func TestGuardrail_IgnoresAPolicyThatRefusesEveryDelete(t *testing.T) {
+	refusing := strings.Replace(createUpdatePolicy, `operations: ["CREATE", "UPDATE"]`, `operations: ["CREATE", "UPDATE", "DELETE"]`, 1)
+	refusing = strings.Replace(refusing, "  validations:\n", "  validations:\n    - expression: \"request.operation != 'DELETE'\"\n", 1)
+	rep := Report{}
+	rep.checkNoObjectRefUnderDelete(goodRender + refusing)
+	if !rep.OK() {
+		t.Fatalf("a policy that refuses every DELETE is decided before object is read, got %+v", rep.Findings)
+	}
+	// Without that validation the same policy reads object on every DELETE it admits.
+	admitting := strings.Replace(createUpdatePolicy, `operations: ["CREATE", "UPDATE"]`, `operations: ["CREATE", "UPDATE", "DELETE"]`, 1)
+	rep = Report{}
+	rep.checkNoObjectRefUnderDelete(goodRender + admitting)
+	if rep.OK() {
+		t.Fatal("the policy without its refusal of DELETE must fail")
+	}
+}

@@ -1,3 +1,5 @@
+-- replaces function audit_log_prevent_mutation from initial_schema
+
 -- 000014_audit_log_pruner_exemption.up.sql
 --
 -- T7.3 of deep-review-remediation-plan + ADR-0047 (audit_log retention).

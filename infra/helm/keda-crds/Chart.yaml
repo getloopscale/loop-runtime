@@ -1,0 +1,13 @@
+apiVersion: v2
+name: keda-crds
+description: >-
+  The keda.sh CRDs of KEDA, rendered from the kedacore/keda chart at the version the cell helmfile
+  installs, with infra/helm/keda/values.yaml. A release of their own so that the releases which
+  only need the CRDs (the KEDA HTTP add-on, whose chart creates a ScaledObject) can install next
+  to KEDA instead of after it. The keda release sets crds.install false, and each CRD says
+  helm.sh/resource-policy keep, so that keda upgrade does not delete the CRDs this release adopts.
+  infra/tests/kind/operator-apply/keda-crds-check.sh fails when these files differ from what the
+  locked chart renders.
+type: application
+version: 2.21.2
+appVersion: 2.21.2

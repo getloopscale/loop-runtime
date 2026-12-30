@@ -21,7 +21,7 @@ import (
 const deliveryScript = "formal/delivery/check.sh"
 
 // deliveryChecks lists every check of the quick profile with its group, as check.sh prints
-// them with FORMAL_LIST_CHECKS=true: one "<group> <config>" line per check.
+// them with FORMAL_LIST_CHECKS=true: one "<group> <config> <module>" line per check.
 func deliveryChecks(t *testing.T) map[string]string {
 	t.Helper()
 	cmd := exec.Command("bash", filepath.Join(repoRoot(), "formal", "delivery", "check.sh"), "quick")
@@ -34,8 +34,8 @@ func deliveryChecks(t *testing.T) map[string]string {
 	groupOf := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) != 2 {
-			t.Fatalf("listing line %q is not \"<group> <config>\"", line)
+		if len(fields) != 3 {
+			t.Fatalf("listing line %q is not \"<group> <config> <module>\"", line)
 		}
 		group, config := fields[0], fields[1]
 		if earlier, ok := groupOf[config]; ok {

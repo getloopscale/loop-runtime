@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/generated"
 )
@@ -30,6 +32,12 @@ func (s *RollbackStoreSqlc) Start(ctx context.Context, tx db.DBTX, r *db.Rollbac
 	if target == nil {
 		target = s.pool
 	}
+	var operationID pgtype.UUID
+	if r.OperationID != "" {
+		if err := operationID.Scan(r.OperationID); err != nil {
+			return fmt.Errorf("record rollback %s: operation ID %q: %w", r.ID, r.OperationID, err)
+		}
+	}
 	err := s.q.InsertRollback(ctx, db.Generated(target), generated.InsertRollbackParams{
 		ID:            r.ID,
 		TenantID:      r.TenantID,
@@ -41,6 +49,7 @@ func (s *RollbackStoreSqlc) Start(ctx context.Context, tx db.DBTX, r *db.Rollbac
 		ToBuildID:     r.ToBuildID,
 		CreatedBy:     r.CreatedBy,
 		CorrelationID: r.CorrelationID,
+		OperationID:   operationID,
 	})
 	if err != nil {
 		return fmt.Errorf("record rollback %s: %w", r.ID, err)

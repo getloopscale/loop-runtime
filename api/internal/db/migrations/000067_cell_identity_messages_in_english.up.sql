@@ -1,6 +1,8 @@
 -- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
+-- replaces function populate_cell_id_from_tenant from cell_identity_unification
+
 -- Rewrites in English the text migration 000061 left in the database (#380).
 --
 -- 000061 defined the cell trigger's error message and the notes of the two unified cells in

@@ -44,33 +44,37 @@ const insertRollback = `-- name: InsertRollback :exec
 INSERT INTO rollbacks (
   id, tenant_id, project_id, environment,
   from_release_id, from_build_id, to_release_id, to_build_id,
-  created_by, correlation_id, project_ref
+  created_by, correlation_id, project_ref, operation_id
 ) VALUES (
   $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-  (SELECT r.project_ref FROM releases r WHERE r.id = $5 AND r.tenant_id = $2)
+  (SELECT r.project_ref FROM releases r WHERE r.id = $5 AND r.tenant_id = $2),
+  $11
 )
 `
 
 type InsertRollbackParams struct {
-	ID            string `json:"id"`
-	TenantID      string `json:"tenant_id"`
-	ProjectID     string `json:"project_id"`
-	Environment   string `json:"environment"`
-	FromReleaseID string `json:"from_release_id"`
-	FromBuildID   string `json:"from_build_id"`
-	ToReleaseID   string `json:"to_release_id"`
-	ToBuildID     string `json:"to_build_id"`
-	CreatedBy     string `json:"created_by"`
-	CorrelationID string `json:"correlation_id"`
+	ID            string      `json:"id"`
+	TenantID      string      `json:"tenant_id"`
+	ProjectID     string      `json:"project_id"`
+	Environment   string      `json:"environment"`
+	FromReleaseID string      `json:"from_release_id"`
+	FromBuildID   string      `json:"from_build_id"`
+	ToReleaseID   string      `json:"to_release_id"`
+	ToBuildID     string      `json:"to_build_id"`
+	CreatedBy     string      `json:"created_by"`
+	CorrelationID string      `json:"correlation_id"`
+	OperationID   pgtype.UUID `json:"operation_id"`
 }
 
 // queries/rollbacks.sql: the record of each rollback (migration 000070).
 //
 // One row per rollback, inserted when it starts and closed once, when it ends.
 // Every query carries the tenant, in addition to row level security.
-// Runs on the transaction that moves the active release to ROLLING_BACK, so a
+// Runs on the transaction that starts the rollback (ROLLING_BACK, or its delivery operation), so a
 // rollback that started always has its record. project_ref is the project of
-// the release rolled back from (#909, migration 000086).
+// the release rolled back from (#909, migration 000086). operation_id names the delivery
+// operation of a rollback through the outbox, whose end closes the record (000123), and is
+// NULL for a rollback through GitOps.
 func (q *Queries) InsertRollback(ctx context.Context, db DBTX, arg InsertRollbackParams) error {
 	_, err := db.Exec(ctx, insertRollback,
 		arg.ID,
@@ -83,6 +87,7 @@ func (q *Queries) InsertRollback(ctx context.Context, db DBTX, arg InsertRollbac
 		arg.ToBuildID,
 		arg.CreatedBy,
 		arg.CorrelationID,
+		arg.OperationID,
 	)
 	return err
 }
@@ -108,7 +113,7 @@ func (q *Queries) LastRollbackTo(ctx context.Context, db DBTX, arg LastRollbackT
 }
 
 const listRollbacksByProject = `-- name: ListRollbacksByProject :many
-SELECT id, tenant_id, project_id, environment, from_release_id, from_build_id, to_release_id, to_build_id, status, failure_reason, created_by, correlation_id, created_at, finished_at, project_ref FROM rollbacks
+SELECT id, tenant_id, project_id, environment, from_release_id, from_build_id, to_release_id, to_build_id, status, failure_reason, created_by, correlation_id, created_at, finished_at, project_ref, operation_id, counted_at FROM rollbacks
 WHERE rollbacks.tenant_id = $1
   AND project_ref = (SELECT p.id FROM projects p
                       WHERE p.tenant_id = $1 AND p.name = $2)
@@ -149,6 +154,8 @@ func (q *Queries) ListRollbacksByProject(ctx context.Context, db DBTX, arg ListR
 			&i.CreatedAt,
 			&i.FinishedAt,
 			&i.ProjectRef,
+			&i.OperationID,
+			&i.CountedAt,
 		); err != nil {
 			return nil, err
 		}

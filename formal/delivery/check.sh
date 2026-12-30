@@ -37,7 +37,8 @@
 # FORMAL_GROUP runs only the checks of one group of models (group_of below), so
 # CI runs the groups as parallel jobs. FORMAL_LIST_GROUPS=true runs nothing and
 # prints the group of every check the profile has, one per line, for CI to
-# compare with its jobs; FORMAL_LIST_CHECKS=true prints "<group> <check>" instead.
+# compare with its jobs; FORMAL_LIST_CHECKS=true prints "<group> <check> <module>" instead
+# (.github/scripts/formal_group_inputs.py keys each group on them).
 # A model without a group fails the run, and so does a group that selects no check.
 #
 # FORMAL_WORKERS sets TLC's worker count (default: one per processor); a shared
@@ -178,7 +179,7 @@ check() {
     return
   fi
   if [ "$list_checks" = true ]; then
-    echo "$in $config"
+    echo "$in $config $module"
     return
   elif [ "$listing" = true ]; then
     echo "$in"
@@ -299,6 +300,9 @@ check activation-decision-without-components ActivationDecision invariant:Activa
 check activation-decision-without-in-flight ActivationDecision invariant:OneTerminal 5
 check activation-decision-without-atomic-terminal ActivationDecision invariant:OneTerminal 5
 check activation-decision-without-asking-again ActivationDecision property:Settles 5
+check activation-decision-without-observed-deadline ActivationDecision invariant:FailedOnObservedDeadline 5
+check activation-decision-without-fail-lock ActivationDecision invariant:OneTerminal 5
+check activation-decision-without-ready-guard ActivationDecision invariant:FailedOnlyWhileNotReady 5
 
 # The deadlines of operations under the cells' observation (#1094, part (d)). What each
 # configuration checks, and why safety is checked on one cell and on two, is in the

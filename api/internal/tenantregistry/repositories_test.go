@@ -18,15 +18,47 @@ import (
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
-// fakeECR is one tenant's view of the registry: the client a session of that tenant gets.
+// fakeECR is one tenant's view of the registry: the client a session of that tenant gets. It
+// decides each call as IAM decides it for a session of the tenant-registry role (infra-modules
+// security/tenant-registry-role), so a call sequence the role's policy refuses fails here too:
+//   - CreateRepository needs a path under the session's tenant and the owner tags naming that
+//     tenant, and the TagResource it implies is allowed only on a repository with no tenant tag
+//     yet. Creating a repository that already carries its tenant tag is refused with
+//     AccessDenied, never answered with RepositoryAlreadyExists.
+//   - ListTagsForResource and PutLifecyclePolicy need the repository's own tenant tag to name
+//     the session's tenant, so a repository that does not exist is refused alike.
 type fakeECR struct {
 	tenant    string
 	existing  map[string][]ecrtypes.Tag // repository name → its tags
 	created   []*ecr.CreateRepositoryInput
 	lifecycle map[string]string
 	createErr error
+	// readsAnyRepository lets ListTagsForResource read every repository that exists: a role
+	// policy broader than the tenant-registry role's, against which the API's own owner check
+	// is what keeps a build out of another tenant's repository.
+	readsAnyRepository bool
+	// createCalls counts every CreateRepository call, refused or not.
+	createCalls int
+	// beforeCreate runs at the start of each CreateRepository call: a concurrent build that
+	// creates the repository first.
+	beforeCreate func()
 	// cachePushedAt is when each repository's buildcache tag was pushed.
 	cachePushedAt map[string]time.Time
+}
+
+// errAccessDenied is the refusal IAM gives a session of the tenant-registry role.
+var errAccessDenied = errors.New("api error AccessDeniedException: no identity-based policy allows it")
+
+// ownPath reports whether name is under the session tenant's own repositories.
+func (f *fakeECR) ownPath(name string) bool {
+	return strings.HasPrefix(name, "loop-runtime-tenants/"+f.tenant+"/")
+}
+
+// ownRepository reports whether name exists and carries the session tenant's tag, the
+// condition aws:ResourceTag/loopscale:tenant of the role's policy.
+func (f *fakeECR) ownRepository(name string) bool {
+	tags, ok := f.existing[name]
+	return ok && f.ownPath(name) && tagValue(tags, TenantTagKey) == f.tenant
 }
 
 func (f *fakeECR) DescribeImages(_ context.Context, in *ecr.DescribeImagesInput, _ ...func(*ecr.Options)) (*ecr.DescribeImagesOutput, error) {
@@ -38,11 +70,27 @@ func (f *fakeECR) DescribeImages(_ context.Context, in *ecr.DescribeImagesInput,
 }
 
 func (f *fakeECR) CreateRepository(_ context.Context, in *ecr.CreateRepositoryInput, _ ...func(*ecr.Options)) (*ecr.CreateRepositoryOutput, error) {
+	f.createCalls++
+	if f.beforeCreate != nil {
+		f.beforeCreate()
+	}
 	if f.createErr != nil {
 		return nil, f.createErr
 	}
 	name := aws.ToString(in.RepositoryName)
-	if _, ok := f.existing[name]; ok {
+	keys := map[string]bool{}
+	for _, tag := range in.Tags {
+		keys[aws.ToString(tag.Key)] = true
+	}
+	if !f.ownPath(name) || tagValue(in.Tags, TenantTagKey) != f.tenant || !keys[ProjectTagKey] || len(keys) != 2 {
+		return nil, errAccessDenied
+	}
+	tags, ok := f.existing[name]
+	if ok && tagValue(tags, TenantTagKey) != "" {
+		// The implied ecr:TagResource: a repository that already carries a tenant tag is never tagged.
+		return nil, errAccessDenied
+	}
+	if ok {
 		return nil, &ecrtypes.RepositoryAlreadyExistsException{Message: aws.String("exists")}
 	}
 	f.created = append(f.created, in)
@@ -52,10 +100,16 @@ func (f *fakeECR) CreateRepository(_ context.Context, in *ecr.CreateRepositoryIn
 
 func (f *fakeECR) ListTagsForResource(_ context.Context, in *ecr.ListTagsForResourceInput, _ ...func(*ecr.Options)) (*ecr.ListTagsForResourceOutput, error) {
 	name := strings.SplitN(aws.ToString(in.ResourceArn), ":repository/", 2)[1]
+	if _, exists := f.existing[name]; !f.ownRepository(name) && !(f.readsAnyRepository && exists) {
+		return nil, errAccessDenied
+	}
 	return &ecr.ListTagsForResourceOutput{Tags: f.existing[name]}, nil
 }
 
 func (f *fakeECR) PutLifecyclePolicy(_ context.Context, in *ecr.PutLifecyclePolicyInput, _ ...func(*ecr.Options)) (*ecr.PutLifecyclePolicyOutput, error) {
+	if !f.ownRepository(aws.ToString(in.RepositoryName)) {
+		return nil, errAccessDenied
+	}
 	f.lifecycle[aws.ToString(in.RepositoryName)] = aws.ToString(in.LifecyclePolicyText)
 	return &ecr.PutLifecyclePolicyOutput{}, nil
 }
@@ -172,6 +226,9 @@ func TestEnsureKeepsTheRepositoryOfTheSameOwner(t *testing.T) {
 	if got := len(clients.byTenant["tn-a"].created); got != 1 {
 		t.Errorf("created %d repositories", got)
 	}
+	if got := clients.byTenant["tn-a"].createCalls; got != 1 {
+		t.Errorf("CreateRepository called %d times: an existing repository is read, never created again", got)
+	}
 	if _, ok := clients.byTenant["tn-a"].lifecycle["loop-runtime-tenants/tn-a/proj-0a1b2c3d/api"]; !ok {
 		t.Error("the lifecycle policy was not put on the existing repository")
 	}
@@ -190,6 +247,41 @@ func TestEnsureRefusesARepositoryOfAnotherOwner(t *testing.T) {
 		if _, err := r.Ensure(context.Background(), "tn-a", "proj-0a1b2c3d", "api"); err == nil {
 			t.Errorf("tags %+v: a repository of another owner was used", tags)
 		}
+	}
+	// Under a policy that lets the session read any repository, a repository at the path that
+	// names another tenant is still refused, by the owner check.
+	r, clients := newRepositories(t)
+	f := clients.client("tn-a").(*fakeECR)
+	f.readsAnyRepository = true
+	f.existing["loop-runtime-tenants/tn-a/proj-0a1b2c3d/api"] = []ecrtypes.Tag{
+		{Key: aws.String(TenantTagKey), Value: aws.String("tn-b")}, {Key: aws.String(ProjectTagKey), Value: aws.String("proj-0a1b2c3d")},
+	}
+	if _, err := r.Ensure(context.Background(), "tn-a", "proj-0a1b2c3d", "api"); err == nil || !strings.Contains(err.Error(), `tenant "tn-b"`) {
+		t.Errorf("a repository tagged with another tenant: err = %v, want the owner check's refusal", err)
+	}
+}
+
+// Two builds of a new app race: the other build creates the repository between this one's
+// read and its create, which the role refuses because the repository now carries its tenant
+// tag. The repository is the same owner's, so this build keeps it.
+func TestEnsureKeepsTheRepositoryAConcurrentBuildCreated(t *testing.T) {
+	r, clients := newRepositories(t)
+	f := clients.client("tn-a").(*fakeECR)
+	name := "loop-runtime-tenants/tn-a/proj-0a1b2c3d/api"
+	f.beforeCreate = func() {
+		if _, ok := f.existing[name]; !ok {
+			f.existing[name] = []ecrtypes.Tag{
+				{Key: aws.String(TenantTagKey), Value: aws.String("tn-a")},
+				{Key: aws.String(ProjectTagKey), Value: aws.String("proj-0a1b2c3d")},
+			}
+		}
+	}
+	got, err := r.Ensure(context.Background(), "tn-a", "proj-0a1b2c3d", "api")
+	if err != nil || got != name {
+		t.Fatalf("Ensure = %q, %v", got, err)
+	}
+	if _, ok := f.lifecycle[name]; !ok {
+		t.Error("the lifecycle policy was not put on the repository the other build created")
 	}
 }
 

@@ -13,7 +13,11 @@
 #
 # The cap goes into a journald drop-in on each node. journald restarts only on a node
 # whose drop-in changed, and the journal is then cut to the cap at once. A rebuild creates
-# the nodes again, so `task staging:platform` runs this with every deploy.
+# the nodes again. `task staging:platform` runs this through infra/staging/on-change.sh,
+# which skips it while the node containers and the cap are those it last applied to:
+# reaching thirteen nodes took 51 s of the deploy of 915a7b197 to change none.
+#
+# `node-journald.sh nodes` prints those containers, one ID and name a line, for on-change.sh.
 set -euo pipefail
 
 RUNTIME_MAX_USE="${NODE_JOURNALD_RUNTIME_MAX_USE:-64M}"
@@ -23,6 +27,11 @@ DROPIN_DIR=/etc/systemd/journald.conf.d
 DROPIN="$DROPIN_DIR/staging-memory.conf"
 
 log() { printf 'node-journald: %s\n' "$*" >&2; }
+
+if [[ "${1:-}" == nodes ]]; then
+  docker ps --filter "label=$NODE_LABEL" --format '{{.ID}} {{.Names}}' | sort
+  exit 0
+fi
 
 [[ "$RUNTIME_MAX_USE" =~ ^[1-9][0-9]*[KMG]$ ]] \
   || { log "error: NODE_JOURNALD_RUNTIME_MAX_USE is not a size such as 64M: $RUNTIME_MAX_USE"; exit 2; }

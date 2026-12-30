@@ -15,15 +15,16 @@ FROM delivery_begin_operation(@tenant_id::text, @environment_uid::uuid, @operati
          request_digest, snapshot_digest);
 
 -- name: RequestDeliveryOperation :one
--- Asks for the operation (migration 000113): started, pending or replayed. Revision is 0 for
--- an operation that has recorded none yet (revisions start at 1). Raises LD001, LD002,
--- LD005, LD006, LD007 or LD020.
+-- Asks for the operation (migrations delivery_pending_operations and delivery_configuration_operations): started (in flight, or starting for the
+-- decision worker to render), pending or replayed. Revision is 0 for an operation that has
+-- recorded none yet (revisions start at 1). Raises LD001, LD002, LD005, LD006, LD007 or LD020.
 SELECT r.outcome::text AS outcome, r.state::text AS state, COALESCE(r.revision, 0)::bigint AS revision,
-    r.superseded_operation_id::uuid AS superseded_operation_id
+    r.superseded_operation_ids::uuid[] AS superseded_operation_ids
 FROM delivery_request_operation(@tenant_id::text, @environment_uid::uuid, @operation_id::uuid,
-    @operation_kind::text, @request_digest::text, @snapshot::bytea, @release_id::text,
-    sqlc.narg(source_environment_uid)::uuid, @correlation_id::text)
-    AS r(outcome, state, revision, superseded_operation_id);
+    @operation_kind::text, @request_digest::text, sqlc.narg(snapshot)::bytea, sqlc.narg(release_id)::text,
+    sqlc.narg(source_environment_uid)::uuid, @correlation_id::text, sqlc.narg(configuration)::jsonb,
+    sqlc.narg(configuration_version)::bigint)
+    AS r(outcome, state, revision, superseded_operation_ids);
 
 -- name: DeliveryOperationsOfEnvironment :many
 SELECT * FROM delivery_operations
@@ -36,3 +37,20 @@ ORDER BY revision;
 SELECT EXISTS (
     SELECT 1 FROM delivery_operations WHERE tenant_id = @tenant_id AND release_id = @release_id
 )::boolean AS named;
+
+-- name: DeliveryConfigurationVersion :one
+-- The environment's configuration version (migration delivery_configuration_operations), under the tenant's scope: what
+-- a request with a snapshot rendered now carries. Raises LD001 or LD006.
+SELECT delivery_configuration_version(@tenant_id::text, @environment_uid::uuid)::bigint AS configuration_version;
+
+-- name: LastActiveDeliveryRelease :one
+-- The release a rollback "to the previous release" of an environment registered for delivery
+-- brings back: the release of the environment's succeeded operation of the highest revision
+-- whose release is SUPERSEDED, which is the release that was ACTIVE last before the one that
+-- is now. A failed or cancelled operation's release never ran, and is never the answer.
+SELECT r.id AS release_id FROM delivery_operations o
+JOIN releases r ON r.tenant_id = o.tenant_id AND r.id = o.release_id
+WHERE o.tenant_id = @tenant_id AND o.environment_uid = @environment_uid
+  AND o.state = 'succeeded' AND r.status = 'SUPERSEDED'
+ORDER BY o.revision DESC
+LIMIT 1;

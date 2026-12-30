@@ -68,6 +68,8 @@ func TestCIRunsTheOperatorKindTestsWhenAPullRequestChangesWhatTheyCover(t *testi
 	}
 	for _, path := range []string{"operators/**", "infra/tests/kind/operator-apply/**", "infra/tests/kind/spread/**", ".github/workflows/operator-apply-kind.yml",
 		"infra/helm/cert-manager/**", "infra/helm/traefik/**", "infra/helm/traefik-crds/**", "infra/helm/argo-rollouts/**",
+		"infra/helm/keda/**", "infra/helm/keda-crds/**", "infra/helm/keda-http-addon-crds/**", "infra/helm/keda-http-addon/**",
+		"infra/staging/keda-http-addon-crd-check.sh",
 		"infra/helmfile/cell.helmfile.yaml.gotmpl", "infra/helmfile/environments/preprod.charts.lock",
 		"taskfiles/staging.yml", "infra/tools/tools.lock", "infra/tools/install-tools.sh", ".github/actions/setup-go-cached/**"} {
 		found := false

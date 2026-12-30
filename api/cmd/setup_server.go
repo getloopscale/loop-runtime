@@ -48,11 +48,20 @@ import (
 	pkglogging "github.com/getloopscale/loop-runtime/pkg/logging"
 )
 
+// argoCDScope says whether a connected cell has spec.scope.argocd (placement.DynamicRouter).
+type argoCDScope interface{ AnyCellUsesArgoCD() bool }
+
 // setupHealthServices creates deep health checkers for critical dependencies. With a token
 // provider in workflows, its own check comes first: a provider that holds no token yet, on
 // the empty Secret pre-core wrote before the argocd-token seed, refuses deploys and degrades
 // the deep health, and the readiness probe stays out of it (#1016, #1402).
-func setupHealthServices(cfg config.Config, workflows *WorkflowDeps) []healthhttp.ServiceHealthChecker {
+//
+// Argo CD, its token and Gitea count only while argo says a connected cell has
+// spec.scope.argocd: an install whose cells all deliver without Argo CD does not read
+// degraded or refuse deploys for them (#1921). argo is asked on every check, so a cell that
+// changes scope counts from the router's next refresh, without a restart. A nil argo keeps
+// them counting.
+func setupHealthServices(cfg config.Config, workflows *WorkflowDeps, argo argoCDScope) []healthhttp.ServiceHealthChecker {
 	var healthServices []healthhttp.ServiceHealthChecker
 	if !cfg.HasDeliveryPlane() {
 		// No Argo CD and no Gitea run where there is no delivery plane (#1912).
@@ -70,6 +79,12 @@ func setupHealthServices(cfg config.Config, workflows *WorkflowDeps) []healthhtt
 	if cfg.GiteaURL != "" {
 		healthServices = append(healthServices, healthhttp.NewHTTPServiceChecker(
 			"gitea", cfg.GiteaURL+"/api/v1/repos/search?limit=1", cfg.GiteaToken, nil))
+	}
+	if argo == nil {
+		return healthServices
+	}
+	for i, svc := range healthServices {
+		healthServices[i] = healthhttp.RequiredWhile(argo.AnyCellUsesArgoCD, svc)
 	}
 	return healthServices
 }

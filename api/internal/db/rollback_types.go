@@ -29,7 +29,10 @@ type Rollback struct {
 	FailureReason string
 	CreatedBy     string
 	CorrelationID string
-	CreatedAt     time.Time
+	// OperationID is the delivery operation of a rollback through the outbox, whose end
+	// closes the record (migration 000123). Empty for a rollback through GitOps.
+	OperationID string
+	CreatedAt   time.Time
 	// FinishedAt is nil while the rollback is in progress.
 	FinishedAt *time.Time
 }

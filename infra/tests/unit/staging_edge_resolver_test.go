@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/infra/tests/internal/dockertest"
 	"github.com/getloopscale/loop-runtime/infra/tests/testimages"
 )
 
@@ -51,9 +52,7 @@ import (
 // place of Let's Encrypt, which a test cannot reach. Caddy still asks the ask site before it
 // issues one, which is what the test proves.
 func TestTheStagingEdgeServesACustomDomainWhileTheAPIIsDown(t *testing.T) {
-	if _, err := exec.LookPath("docker"); err != nil {
-		t.Fatalf("docker is required to run the staging edge: %v", err)
-	}
+	dockertest.Require(t)
 	if out, err := exec.Command("docker", "pull", "-q", testimages.Alpine).CombinedOutput(); err != nil {
 		t.Fatalf("docker pull %s: %v\n%s", testimages.Alpine, err, out)
 	}

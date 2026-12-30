@@ -34,12 +34,16 @@
 package vapdeleteguardrail
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/quality/verdict"
 )
@@ -271,20 +275,158 @@ func (r *Report) checkExemptions(rendered string) {
 	}
 }
 
-// checkNoObjectRefUnderDelete enforces EC-7. On a DELETE admission request `object` is not
-// populated the way it is on CREATE/UPDATE; an expression over `object` raises an
-// evaluation error, and with failurePolicy=Fail that error becomes a blanket block.
+// checkNoObjectRefUnderDelete enforces EC-7. On a DELETE admission request `object` is null;
+// an expression that reads a field of it raises an evaluation error, and with
+// failurePolicy=Fail that error becomes a blanket block.
+//
+// It is decided per rendered policy (#1924): only a policy that matches DELETE evaluates one,
+// and every expression of it counts, multi-line ones included. A read of `object.` is accepted
+// when the expression, or a variable it reads (transitively), branches on request.operation;
+// whether that branch is right is what the API server test of the policies proves
+// (operators/internal/deliveryadmission, TestPoliciesThatReadObjectAdmitADelete).
 func (r *Report) checkNoObjectRefUnderDelete(rendered string) {
-	for _, line := range strings.Split(rendered, "\n") {
-		if !strings.Contains(line, "expression:") {
+	policies, err := decodePolicies(rendered)
+	if err != nil {
+		r.fail("delete-uses-oldobject", "the rendered chart does not decode: %v", err)
+		return
+	}
+	for _, p := range policies {
+		// A policy that refuses every DELETE by a validation is decided before anything it
+		// reads of `object` matters: the request is refused either way.
+		if !p.matchesDelete() || p.refusesEveryDelete() {
 			continue
 		}
-		if regexp.MustCompile(`\bobject\.`).MatchString(line) &&
-			!strings.Contains(line, "oldObject") {
-			r.fail("delete-uses-oldobject",
-				"expression references `object.` on a DELETE rule; use `oldObject` — on DELETE the "+
-					"`object` is not populated and the CEL error becomes a blanket block under "+
-					"failurePolicy=Fail (EC-7): %s", strings.TrimSpace(line))
+		vars := map[string]string{}
+		for _, v := range p.Spec.Variables {
+			vars[v.Name] = v.Expression
+		}
+		for _, e := range p.expressions() {
+			if readsObject.MatchString(e.expr) && !guarded(e.expr, vars, map[string]bool{}) {
+				r.fail("delete-uses-oldobject",
+					"policy %s matches DELETE and %s reads `object.` without a request.operation "+
+						"guard; on DELETE `object` is null and the CEL error becomes a blanket block "+
+						"under failurePolicy=Fail (EC-7): %s", p.Metadata.Name, e.where, oneLine(e.expr))
+			}
+		}
+	}
+}
+
+// readsObject matches a field read of `object`, not of oldObject or namespaceObject.
+var readsObject = regexp.MustCompile(`(^|[^A-Za-z0-9_])object\.`)
+
+// readsVariable matches a read of a policy variable.
+var readsVariable = regexp.MustCompile(`variables\.([A-Za-z_][A-Za-z0-9_]*)`)
+
+// guarded reports whether expr, or a variable it reads, branches on request.operation.
+func guarded(expr string, vars map[string]string, seen map[string]bool) bool {
+	if strings.Contains(expr, "request.operation") {
+		return true
+	}
+	for _, m := range readsVariable.FindAllStringSubmatch(expr, -1) {
+		name := m[1]
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		if v, ok := vars[name]; ok && guarded(v, vars, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+func oneLine(expr string) string { return strings.Join(strings.Fields(expr), " ") }
+
+type namedExpression struct {
+	Name       string `yaml:"name"`
+	Expression string `yaml:"expression"`
+}
+
+type admissionPolicy struct {
+	Kind     string `yaml:"kind"`
+	Metadata struct {
+		Name string `yaml:"name"`
+	} `yaml:"metadata"`
+	Spec struct {
+		MatchConstraints struct {
+			ResourceRules []struct {
+				Operations []string `yaml:"operations"`
+			} `yaml:"resourceRules"`
+		} `yaml:"matchConstraints"`
+		MatchConditions []namedExpression `yaml:"matchConditions"`
+		Variables       []namedExpression `yaml:"variables"`
+		Validations     []struct {
+			Expression        string `yaml:"expression"`
+			MessageExpression string `yaml:"messageExpression"`
+		} `yaml:"validations"`
+		AuditAnnotations []struct {
+			Key             string `yaml:"key"`
+			ValueExpression string `yaml:"valueExpression"`
+		} `yaml:"auditAnnotations"`
+	} `yaml:"spec"`
+}
+
+func (p admissionPolicy) matchesDelete() bool {
+	for _, rule := range p.Spec.MatchConstraints.ResourceRules {
+		for _, op := range rule.Operations {
+			if op == "DELETE" || op == "*" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// refusesEveryDelete reports whether a validation refuses every DELETE outright.
+func (p admissionPolicy) refusesEveryDelete() bool {
+	for _, v := range p.Spec.Validations {
+		switch oneLine(v.Expression) {
+		case "request.operation != 'DELETE'", `request.operation != "DELETE"`:
+			return true
+		}
+	}
+	return false
+}
+
+type located struct{ where, expr string }
+
+func (p admissionPolicy) expressions() []located {
+	var out []located
+	for _, c := range p.Spec.MatchConditions {
+		out = append(out, located{"matchConditions[" + c.Name + "]", c.Expression})
+	}
+	for _, v := range p.Spec.Variables {
+		out = append(out, located{"variables[" + v.Name + "]", v.Expression})
+	}
+	for i, v := range p.Spec.Validations {
+		out = append(out, located{fmt.Sprintf("validations[%d]", i), v.Expression})
+		if v.MessageExpression != "" {
+			// A message runs only when its validation fails, so the validation's guard is
+			// its guard too.
+			out = append(out, located{fmt.Sprintf("validations[%d].messageExpression", i), v.Expression + "\n" + v.MessageExpression})
+		}
+	}
+	for _, a := range p.Spec.AuditAnnotations {
+		out = append(out, located{"auditAnnotations[" + a.Key + "]", a.ValueExpression})
+	}
+	return out
+}
+
+// decodePolicies returns the ValidatingAdmissionPolicies of a rendered YAML stream.
+func decodePolicies(rendered string) ([]admissionPolicy, error) {
+	dec := yaml.NewDecoder(strings.NewReader(rendered))
+	var out []admissionPolicy
+	for {
+		var p admissionPolicy
+		err := dec.Decode(&p)
+		if errors.Is(err, io.EOF) {
+			return out, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if p.Kind == "ValidatingAdmissionPolicy" {
+			out = append(out, p)
 		}
 	}
 }

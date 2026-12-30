@@ -812,7 +812,9 @@ func TestRateLimitProbeRateCoversEveryTraefikPod(t *testing.T) {
 }
 
 // A round under the needed rate doubles the workers up to the cap; a round that reached it
-// keeps them.
+// keeps them. The cap is 256: on 915a7b197 rounds of 512 and 1024 workers through the
+// aws-emulator's load balancer slowed every other journey and answered 502 (#1948). The step
+// proves the limiter; it does not load test the host.
 func TestNextBurstWorkersDoublesUntilTheRateIsReached(t *testing.T) {
 	for _, tc := range []struct {
 		workers      int
@@ -820,12 +822,15 @@ func TestNextBurstWorkersDoublesUntilTheRateIsReached(t *testing.T) {
 		want         int
 	}{
 		{128, 174, 400, 256},
-		{512, 300, 400, 1024},
-		{1024, 300, 400, 1024},
+		{256, 300, 400, 256},
 		{256, 450, 400, 256},
+		{128, 450, 400, 128},
 	} {
-		if got := NextBurstWorkers(tc.workers, tc.rate, tc.needed, 1024); got != tc.want {
+		if got := NextBurstWorkers(tc.workers, tc.rate, tc.needed); got != tc.want {
 			t.Errorf("NextBurstWorkers(%d, %v, %v) = %d, want %d", tc.workers, tc.rate, tc.needed, got, tc.want)
 		}
+	}
+	if RateLimitProbeMaxWorkers > 256 {
+		t.Errorf("RateLimitProbeMaxWorkers = %d: step 1c sends at most 256 requests at once", RateLimitProbeMaxWorkers)
 	}
 }

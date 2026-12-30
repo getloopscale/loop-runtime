@@ -25,8 +25,8 @@ import (
 // The worker that ends a delivery operation by its decision (formal/delivery/
 // ActivationDecision.tla: the activator's Request and Activate, with AskAgain). Each pass
 // asks for a certification of every environment with an operation in flight and decides on
-// it. Only the success path is the worker's for now: an operation the cell never certifies
-// stays in flight, with no terminal. Every call runs under READ COMMITTED and is repeated
+// it. An operation the cell does not certify stays in flight while its progress deadline
+// lasts; its failure is in delivery_decision_worker_failure_test.go. Every call runs under READ COMMITTED and is repeated
 // whole only on a serialization failure, a deadlock, or the check that a pending operation
 // waits behind the one in flight (#1615); any other error is the pass's error for that
 // environment, at once.
@@ -149,8 +149,8 @@ func TestTheDecisionWorkerActivatesNothingOnAnExpiredCertification(t *testing.T)
 	f.succeededOnce(t, env, op, rev)
 }
 
-// The worker has the success path only: a component not Ready, or a cell that stopped
-// reporting, leaves the operation in flight, with no terminal and no deploy.failed.
+// Inside the progress budget, a component not Ready, or a cell that stopped reporting,
+// leaves the operation in flight, with no terminal and no deploy.failed.
 func TestTheDecisionWorkerLeavesAnUncertifiedOperationInFlight(t *testing.T) {
 	f := newDecisionFixture(t)
 	w := decisionWorker(f)

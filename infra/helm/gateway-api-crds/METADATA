@@ -8,8 +8,9 @@ notice: none (the source repository ships no NOTICE file)
 copyright: Copyright The Kubernetes Authors
 
 copied:
-  templates/standard-install.yaml
+  files/standard-install.yaml
     from the release asset standard-install.yaml of v1.6.0
 
-modifications: none. The file is the release asset byte for byte, and
-infra/tests/charts/mcp_gateway_test.go pins its sha256.
+modifications: none to the file, which is the release asset byte for byte, and
+infra/tests/charts/mcp_gateway_test.go pins its sha256. templates/standard-install.yaml
+renders it with helm.sh/resource-policy keep added to each CRD (templates/_keep.tpl).

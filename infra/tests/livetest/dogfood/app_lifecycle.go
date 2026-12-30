@@ -1348,13 +1348,19 @@ func RateLimitProbeRate(pods int) float64 {
 	return float64(2 * pods * rateLimitAverage)
 }
 
+// RateLimitProbeMaxWorkers caps the requests a rate-limit probe keeps in flight. The probe
+// proves the limiter, not the host's capacity: on 915a7b197 rounds of 512 and 1024 workers
+// through the aws-emulator's load balancer slowed every other journey and answered 502
+// (#1948), while 256 workers reached 289 a second and met the limit on 99025161e.
+const RateLimitProbeMaxWorkers = 256
+
 // NextBurstWorkers is the concurrency of the next round of a rate-limit probe. A round that
-// stayed under the rate the limit needs doubles the workers, up to maxWorkers: on a loaded
-// host each request takes longer, and more requests in flight keep the rate at which they
-// reach Traefik, which counts arrivals, not answers.
-func NextBurstWorkers(workers int, rate, needed float64, maxWorkers int) int {
+// stayed under the rate the limit needs doubles the workers, up to RateLimitProbeMaxWorkers:
+// on a loaded host each request takes longer, and more requests in flight keep the rate at
+// which they reach Traefik, which counts arrivals, not answers.
+func NextBurstWorkers(workers int, rate, needed float64) int {
 	if rate >= needed {
 		return workers
 	}
-	return min(2*workers, maxWorkers)
+	return min(2*workers, RateLimitProbeMaxWorkers)
 }

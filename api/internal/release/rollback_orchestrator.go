@@ -44,6 +44,10 @@ type RollbackOrchestratorDeps struct {
 	Releases   RollbackReleaseStore
 	EnvTargets RollbackEnvTargetStore
 	Locker     deploycontracts.EnvironmentLocker
+	// Operator rolls back the environments registered for delivery, through the outbox
+	// (OperatorRollback). Nil: every environment rolls back through Delivery, and the router
+	// refuses a registered one.
+	Operator OperatorRollbacker
 	// Delivery re-delivers the target release's artifacts and confirms the sync
 	// before Phase 5 flips any release state. Required — it is the same
 	// activator the build path uses, wired at the composition root.
@@ -82,6 +86,12 @@ const (
 	rollbackStateTimeout = 30 * time.Second
 )
 
+// OperatorRollbacker is the rollback of the environments registered for delivery.
+type OperatorRollbacker interface {
+	Registered(ctx context.Context, tenantID, projectID, environment string) (bool, error)
+	Rollback(ctx context.Context, req RollbackRequest) (OperatorRollbackAnswer, error)
+}
+
 // RollbackLog is where a rollback is recorded as an operation of its own, so
 // that one that failed is as visible as one that succeeded.
 type RollbackLog interface {
@@ -106,10 +116,13 @@ type RollbackRequest struct {
 	// ProjectRef is the projects.id of the project being rolled back. A target
 	// named by release id must belong to it: project_id is the name, and a
 	// deleted project of the same name left its releases behind (#909).
-	ProjectRef    string
-	ProjectName   string
-	Environment   string
-	ToReleaseID   string // optional — if empty, uses most recent SUPERSEDED/ROLLED_BACK
+	ProjectRef  string
+	ProjectName string
+	Environment string
+	// ToReleaseID is optional. Empty: through GitOps, the most recent SUPERSEDED or
+	// ROLLED_BACK release; through the outbox, the release that was ACTIVE last before the one
+	// that is now (OperatorRollback).
+	ToReleaseID   string
 	CorrelationID string
 	UserID        string
 	BaseDomain    string
@@ -185,6 +198,17 @@ func (o *RollbackOrchestrator) Rollback(ctx context.Context, req RollbackRequest
 		))
 	defer span.End()
 
+	if o.deps.Operator != nil {
+		registered, err := o.deps.Operator.Registered(ctx, req.TenantID, req.ProjectID, req.Environment)
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return nil, err
+		}
+		if registered {
+			return o.operatorRollback(ctx, req, span)
+		}
+	}
 	if o.deps.Delivery == nil {
 		return nil, errRollbackDeliveryNotWired
 	}
@@ -264,6 +288,32 @@ func (o *RollbackOrchestrator) Rollback(ctx context.Context, req RollbackRequest
 		RollbackID:         rollbackID,
 		Environment:        req.Environment,
 		URL:                url,
+	}, nil
+}
+
+// operatorRollback asks for the rollback of an environment registered for delivery and
+// returns once its operation is recorded. The end of the operation moves the releases and
+// closes the record (migration 000123): the target is ACTIVE once the cell runs it, and the
+// release rolled back from stays ACTIVE until then, and for good if the rollback fails.
+func (o *RollbackOrchestrator) operatorRollback(ctx context.Context, req RollbackRequest, span trace.Span) (*RollbackResult, error) {
+	answer, err := o.deps.Operator.Rollback(ctx, req)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return nil, err
+	}
+	o.deps.Logger.Info("rollback asked for through the delivery outbox",
+		"tenant_id", req.TenantID, "project_id", req.ProjectID, "environment", req.Environment,
+		"correlation_id", req.CorrelationID, "current_release", answer.Current.ID,
+		"target_release", answer.Target.ID, "operation_id", answer.OperationID,
+		"outcome", answer.Outcome, "revision", answer.Revision)
+	return &RollbackResult{
+		ReactivatedRelease: answer.Target,
+		RolledBackRelease:  answer.Current,
+		RollbackID:         answer.RollbackID,
+		Environment:        req.Environment,
+		URL: entryAppURL(req.TenantID, answer.Target.ProjectID, req.Environment, answer.Target.Apps,
+			UserFacingDomain(o.deps.PublicDomain, req.BaseDomain)),
 	}, nil
 }
 

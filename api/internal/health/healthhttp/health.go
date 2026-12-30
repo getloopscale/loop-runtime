@@ -146,6 +146,10 @@ func (h *HealthHandler) DeepHealth(w http.ResponseWriter, r *http.Request) {
 
 	// Service dependency checks
 	for _, svc := range h.services {
+		if !isRequired(svc) {
+			result[svc.Name()] = StateNotRequired
+			continue
+		}
 		result[svc.Name()] = checkState(svc.Check(ctx))
 		if result[svc.Name()] != stateConnected {
 			degraded = true

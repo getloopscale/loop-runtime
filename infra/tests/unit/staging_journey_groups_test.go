@@ -273,9 +273,12 @@ sleep 1
 	}
 }
 
-// Staging lets the groups in by the host's pressure, not by a fixed count: two at a time left
-// the host half idle between deploys and the round took an hour.
-func TestStagingValidateAdmitsTheGroupsByTheHostPressure(t *testing.T) {
+// Staging runs at most two groups at a time, and holds the second one while the host is under
+// pressure. Without the cap, on 915a7b197 all 13 groups and the screen pass ran at once, the
+// load stayed at 36 to 42 for minutes, the aws-emulator that serves the ELB and the API's nonce
+// store fell behind, and 9 specs and 4 screens failed on 502 and 503 answers (#1948). The cap
+// goes only with this test, and with two green full validates of what replaces it.
+func TestStagingValidateRunsTwoGroupsAtATimeByTheHostPressure(t *testing.T) {
 	run := stagingRun(t)
 	if run.err != nil {
 		t.Fatalf("%v\n%s", run.err, run.out)
@@ -289,8 +292,8 @@ func TestStagingValidateAdmitsTheGroupsByTheHostPressure(t *testing.T) {
 	if admission["JOURNEY_GROUPS_PRESSURE_DIR"] != "/proc/pressure" {
 		t.Errorf("the groups do not read the host's pressure: %v", admission)
 	}
-	if admission["JOURNEY_GROUPS_MAX_PARALLEL"] != "" {
-		t.Errorf("a fixed count still caps the groups: JOURNEY_GROUPS_MAX_PARALLEL=%s", admission["JOURNEY_GROUPS_MAX_PARALLEL"])
+	if admission["JOURNEY_GROUPS_MAX_PARALLEL"] != "2" {
+		t.Errorf("JOURNEY_GROUPS_MAX_PARALLEL=%q: staging runs two groups at a time at most", admission["JOURNEY_GROUPS_MAX_PARALLEL"])
 	}
 	for _, ceiling := range []string{"JOURNEY_GROUPS_MAX_CPU_PRESSURE", "JOURNEY_GROUPS_MAX_MEMORY_PRESSURE", "JOURNEY_GROUPS_START_GAP"} {
 		if v, err := strconv.ParseFloat(admission[ceiling], 64); err != nil || v <= 0 {

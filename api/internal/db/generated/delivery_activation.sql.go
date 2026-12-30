@@ -110,8 +110,9 @@ type DeliveredDeployReleaseParams struct {
 }
 
 // queries/delivery_activation.sql: what a delivery deploy's activation does besides ending
-// its operation (#1664). The decision worker runs the first three in the transaction of the
-// decision; the effects consumer runs the last two.
+// its operation (#1664), and what a failure on the progress deadline does (#1630). The
+// decision worker runs the first four in the transaction of the decision; the effects
+// consumer runs the last two.
 // tenantpredicate:exempt
 // Worker pool, across tenants: the release a deploy names, read in the transaction of the
 // decision that activated it, when the end of the operation made it ACTIVE. No row for an
@@ -119,6 +120,94 @@ type DeliveredDeployReleaseParams struct {
 // as it was: one its project's deletion cancelled is not announced.
 func (q *Queries) DeliveredDeployRelease(ctx context.Context, db DBTX, arg DeliveredDeployReleaseParams) (Release, error) {
 	row := db.QueryRow(ctx, deliveredDeployRelease, arg.EnvironmentUid, arg.OperationID)
+	var i Release
+	err := row.Scan(
+		&i.ID,
+		&i.BuildID,
+		&i.TenantID,
+		&i.ProjectID,
+		&i.Environment,
+		&i.Status,
+		&i.CorrelationID,
+		&i.CreatedBy,
+		&i.GitCommit,
+		&i.GitMirrorStatus,
+		&i.Artifacts,
+		&i.SideEffects,
+		&i.Apps,
+		&i.CellID,
+		&i.ProcessingBy,
+		&i.ProcessingSince,
+		&i.ImageDigest,
+		&i.ImageSignature,
+		&i.ImageSignedAt,
+		&i.CreatedAt,
+		&i.ImageAttestationRekorUrl,
+		&i.ProjectRef,
+	)
+	return i, err
+}
+
+const deliveredRollbackRelease = `-- name: DeliveredRollbackRelease :one
+SELECT r.tenant_id, r.project_id, r.environment, r.id AS release_id, b.created_by, b.correlation_id
+FROM delivery_operations o
+JOIN releases r ON r.id = o.release_id AND r.tenant_id = o.tenant_id
+JOIN rollbacks b ON b.operation_id = o.operation_id AND b.tenant_id = o.tenant_id
+WHERE o.environment_uid = $1::uuid AND o.operation_id = $2::uuid
+  AND o.operation_kind = 'rollback' AND r.status = 'ACTIVE'
+`
+
+type DeliveredRollbackReleaseParams struct {
+	EnvironmentUid pgtype.UUID `json:"environment_uid"`
+	OperationID    pgtype.UUID `json:"operation_id"`
+}
+
+type DeliveredRollbackReleaseRow struct {
+	TenantID      string `json:"tenant_id"`
+	ProjectID     string `json:"project_id"`
+	Environment   string `json:"environment"`
+	ReleaseID     string `json:"release_id"`
+	CreatedBy     string `json:"created_by"`
+	CorrelationID string `json:"correlation_id"`
+}
+
+// Worker pool, across tenants: the release a rollback brought back, read in the transaction of
+// the decision that activated it, when the end of the operation made it ACTIVE (migration
+// 000123), with who asked for the rollback and its correlation. No row for an operation of
+// another kind nor for a target the end left as it was.
+func (q *Queries) DeliveredRollbackRelease(ctx context.Context, db DBTX, arg DeliveredRollbackReleaseParams) (DeliveredRollbackReleaseRow, error) {
+	row := db.QueryRow(ctx, deliveredRollbackRelease, arg.EnvironmentUid, arg.OperationID)
+	var i DeliveredRollbackReleaseRow
+	err := row.Scan(
+		&i.TenantID,
+		&i.ProjectID,
+		&i.Environment,
+		&i.ReleaseID,
+		&i.CreatedBy,
+		&i.CorrelationID,
+	)
+	return i, err
+}
+
+const failedDeployRelease = `-- name: FailedDeployRelease :one
+SELECT r.id, r.build_id, r.tenant_id, r.project_id, r.environment, r.status, r.correlation_id, r.created_by, r.git_commit, r.git_mirror_status, r.artifacts, r.side_effects, r.apps, r.cell_id, r.processing_by, r.processing_since, r.image_digest, r.image_signature, r.image_signed_at, r.created_at, r.image_attestation_rekor_url, r.project_ref
+FROM delivery_operations o
+JOIN releases r ON r.id = o.release_id AND r.tenant_id = o.tenant_id
+WHERE o.environment_uid = $1::uuid AND o.operation_id = $2::uuid
+  AND o.operation_kind = 'deploy' AND r.status = 'SYNC_FAILED'
+`
+
+type FailedDeployReleaseParams struct {
+	EnvironmentUid pgtype.UUID `json:"environment_uid"`
+	OperationID    pgtype.UUID `json:"operation_id"`
+}
+
+// tenantpredicate:exempt
+// Worker pool, across tenants: the release a deploy names, read in the transaction of the
+// decision that failed it on its progress deadline, when the end of the operation left it
+// SYNC_FAILED. No row for an operation of another kind nor for a release the end did not move.
+func (q *Queries) FailedDeployRelease(ctx context.Context, db DBTX, arg FailedDeployReleaseParams) (Release, error) {
+	row := db.QueryRow(ctx, failedDeployRelease, arg.EnvironmentUid, arg.OperationID)
 	var i Release
 	err := row.Scan(
 		&i.ID,

@@ -1,6 +1,9 @@
 -- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
+-- replaces function delivery_record_revision from delivery_worker_single_call
+-- replaces function delivery_settle_operation from delivery_worker_single_call
+
 -- The restore fence of the delivery outbox (phase 8 of #1062; the protocol is
 -- formal/delivery/RestoreRecovery.tla).
 --

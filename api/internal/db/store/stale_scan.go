@@ -39,8 +39,8 @@ type PostgresStaleScanner struct {
 // PENDING created before pendingBefore, in cellID or — when cellID is empty — in
 // every cell, which is how the API runs its loops (#447). A cell filter uses
 // idx_releases_cell_status_created (migration 000029). A release a delivery
-// deploy names is never stale: it moves with the end of its operation, in the
-// same transaction, however long the operation takes (#1649).
+// deploy or promote names is never stale: it moves with the end of its
+// operation, in the same transaction, however long the operation takes (#1649).
 func (s *PostgresStaleScanner) StaleReleaseRows(ctx context.Context, cellID string, readyBefore, pendingBefore time.Time) ([]StaleReleaseRow, error) {
 	const query = `
 		SELECT r.id, r.status, r.tenant_id, r.project_id, r.environment, r.build_id FROM releases r
@@ -49,7 +49,7 @@ func (s *PostgresStaleScanner) StaleReleaseRows(ctx context.Context, cellID stri
 		    OR (r.status = 'PENDING' AND r.created_at < $2))
 		  AND NOT EXISTS (
 		    SELECT 1 FROM delivery_operations o
-		    WHERE o.tenant_id = r.tenant_id AND o.release_id = r.id AND o.operation_kind = 'deploy')
+		    WHERE o.tenant_id = r.tenant_id AND o.release_id = r.id AND o.operation_kind IN ('deploy', 'promote'))
 		ORDER BY r.created_at ASC
 		LIMIT 100
 	`

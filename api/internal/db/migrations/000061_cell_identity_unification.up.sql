@@ -1,6 +1,8 @@
 -- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
+-- replaces function populate_cell_id_from_tenant from initial_schema
+
 -- Unifies cell and cluster 1:1. ADR docs/decisions.md,
 -- BACKLOG.md B-005.
 --

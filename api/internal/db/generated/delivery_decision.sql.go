@@ -46,6 +46,40 @@ func (q *Queries) CancelDelivery(ctx context.Context, db DBTX, arg CancelDeliver
 	return i, err
 }
 
+const claimEndedDeliveryRollbacks = `-- name: ClaimEndedDeliveryRollbacks :many
+SELECT c.tenant_id::text AS tenant_id, c.environment::text AS environment, c.status::text AS status
+FROM delivery_claim_ended_rollbacks($1::int) AS c
+`
+
+type ClaimEndedDeliveryRollbacksRow struct {
+	TenantID    string `json:"tenant_id"`
+	Environment string `json:"environment"`
+	Status      string `json:"status"`
+}
+
+// tenantpredicate:exempt
+// Worker pool, across tenants: at most @batch rollbacks through the outbox whose record closed
+// and that no claim took yet, marked counted (migration 000123). The rollback counter's pass.
+func (q *Queries) ClaimEndedDeliveryRollbacks(ctx context.Context, db DBTX, batch int32) ([]ClaimEndedDeliveryRollbacksRow, error) {
+	rows, err := db.Query(ctx, claimEndedDeliveryRollbacks, batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ClaimEndedDeliveryRollbacksRow
+	for rows.Next() {
+		var i ClaimEndedDeliveryRollbacksRow
+		if err := rows.Scan(&i.TenantID, &i.Environment, &i.Status); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const decideDelivery = `-- name: DecideDelivery :one
 SELECT d.outcome::text AS outcome, d.operation_id::uuid AS operation_id, d.revision::bigint AS revision,
     d.reason::text AS reason
@@ -83,7 +117,7 @@ const deliveryEnvironmentsToDecide = `-- name: DeliveryEnvironmentsToDecide :man
 SELECT e.environment_uid::uuid AS environment_uid
 FROM delivery_environments e
 JOIN delivery_operations o ON o.environment_uid = e.environment_uid AND o.operation_id = e.inflight_operation_id
-WHERE e.recovery_mode = 'serving' AND e.environment_uid > $1::uuid
+WHERE e.recovery_mode = 'serving' AND o.state = 'in_flight' AND e.environment_uid > $1::uuid
 ORDER BY e.environment_uid
 LIMIT $2::int
 `
@@ -95,7 +129,8 @@ type DeliveryEnvironmentsToDecideParams struct {
 
 // tenantpredicate:exempt
 // Worker pool, across tenants: the serving environments whose operation in flight ends by a
-// decision (an operation of 000106; a revision recorded without one ends by its settlement),
+// decision (an operation of 000106 in flight; a revision recorded without one ends by its settlement,
+// and a starting one is rendered first),
 // in UUID order after @after, at most @batch. The decision worker's pass.
 func (q *Queries) DeliveryEnvironmentsToDecide(ctx context.Context, db DBTX, arg DeliveryEnvironmentsToDecideParams) ([]pgtype.UUID, error) {
 	rows, err := db.Query(ctx, deliveryEnvironmentsToDecide, arg.After, arg.Batch)
@@ -115,6 +150,196 @@ func (q *Queries) DeliveryEnvironmentsToDecide(ctx context.Context, db DBTX, arg
 		return nil, err
 	}
 	return items, nil
+}
+
+const deliveryEnvironmentsToRender = `-- name: DeliveryEnvironmentsToRender :many
+SELECT e.environment_uid::uuid AS environment_uid
+FROM delivery_environments e
+JOIN delivery_operations o ON o.environment_uid = e.environment_uid AND o.operation_id = e.inflight_operation_id
+WHERE e.recovery_mode = 'serving' AND o.state = 'starting' AND e.environment_uid > $1::uuid
+ORDER BY e.environment_uid
+LIMIT $2::int
+`
+
+type DeliveryEnvironmentsToRenderParams struct {
+	After pgtype.UUID `json:"after"`
+	Batch int32       `json:"batch"`
+}
+
+// tenantpredicate:exempt
+// Worker pool, across tenants: the serving environments whose operation is starting
+// (migration delivery_configuration_operations), in UUID order after @after, at most @batch. The decision worker
+// renders them before it decides.
+func (q *Queries) DeliveryEnvironmentsToRender(ctx context.Context, db DBTX, arg DeliveryEnvironmentsToRenderParams) ([]pgtype.UUID, error) {
+	rows, err := db.Query(ctx, deliveryEnvironmentsToRender, arg.After, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var environment_uid pgtype.UUID
+		if err := rows.Scan(&environment_uid); err != nil {
+			return nil, err
+		}
+		items = append(items, environment_uid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const deliveryRenderInput = `-- name: DeliveryRenderInput :many
+SELECT i.tenant_id::text AS tenant_id, i.operation_id::uuid AS operation_id, i.operation_kind::text AS operation_kind,
+    COALESCE(i.release_id, '')::text AS release_id, i.changes::jsonb AS changes,
+    i.configurations::jsonb AS configurations, i.starting_at::timestamptz AS starting_at,
+    i.started_for::float8 AS started_for
+FROM delivery_render_input($1::uuid)
+    AS i(tenant_id, operation_id, operation_kind, release_id, changes, configurations, starting_at, started_for)
+`
+
+type DeliveryRenderInputRow struct {
+	TenantID       string             `json:"tenant_id"`
+	OperationID    pgtype.UUID        `json:"operation_id"`
+	OperationKind  string             `json:"operation_kind"`
+	ReleaseID      string             `json:"release_id"`
+	Changes        []byte             `json:"changes"`
+	Configurations []byte             `json:"configurations"`
+	StartingAt     pgtype.Timestamptz `json:"starting_at"`
+	StartedFor     float64            `json:"started_for"`
+}
+
+// tenantpredicate:exempt
+// Worker pool, across tenants: what the environment's starting operation renders; no row
+// when none starts.
+func (q *Queries) DeliveryRenderInput(ctx context.Context, db DBTX, environmentUid pgtype.UUID) ([]DeliveryRenderInputRow, error) {
+	rows, err := db.Query(ctx, deliveryRenderInput, environmentUid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeliveryRenderInputRow
+	for rows.Next() {
+		var i DeliveryRenderInputRow
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.OperationID,
+			&i.OperationKind,
+			&i.ReleaseID,
+			&i.Changes,
+			&i.Configurations,
+			&i.StartingAt,
+			&i.StartedFor,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const failDeliveryOnProgressDeadline = `-- name: FailDeliveryOnProgressDeadline :one
+SELECT f.outcome::text AS outcome, f.operation_id::uuid AS operation_id, COALESCE(f.revision, 0)::bigint AS revision,
+    f.reason::text AS reason
+FROM delivery_fail_on_progress_deadline($1::uuid, $2::uuid, $3::float8)
+    AS f(outcome, operation_id, revision, reason)
+`
+
+type FailDeliveryOnProgressDeadlineParams struct {
+	EnvironmentUid pgtype.UUID `json:"environment_uid"`
+	OperationID    pgtype.UUID `json:"operation_id"`
+	BudgetSeconds  float64     `json:"budget_seconds"`
+}
+
+type FailDeliveryOnProgressDeadlineRow struct {
+	Outcome     string      `json:"outcome"`
+	OperationID pgtype.UUID `json:"operation_id"`
+	Revision    int64       `json:"revision"`
+	Reason      string      `json:"reason"`
+}
+
+// Worker pool, across tenants: the failure of the environment's operation in flight whose
+// progress deadline ran out (migration delivery_progress_deadline_fail). Raises LD001, LD006, LD020 or LD030. A
+// pending operation has no revision: 0.
+func (q *Queries) FailDeliveryOnProgressDeadline(ctx context.Context, db DBTX, arg FailDeliveryOnProgressDeadlineParams) (FailDeliveryOnProgressDeadlineRow, error) {
+	row := db.QueryRow(ctx, failDeliveryOnProgressDeadline, arg.EnvironmentUid, arg.OperationID, arg.BudgetSeconds)
+	var i FailDeliveryOnProgressDeadlineRow
+	err := row.Scan(
+		&i.Outcome,
+		&i.OperationID,
+		&i.Revision,
+		&i.Reason,
+	)
+	return i, err
+}
+
+const failDeliveryRender = `-- name: FailDeliveryRender :one
+SELECT f.outcome::text AS outcome, COALESCE(f.event_id, 0)::bigint AS event_id
+FROM delivery_fail_render($1::uuid, $2::uuid, $3::jsonb, $4::text) AS f(outcome, event_id)
+`
+
+type FailDeliveryRenderParams struct {
+	EnvironmentUid pgtype.UUID `json:"environment_uid"`
+	OperationID    pgtype.UUID `json:"operation_id"`
+	Changes        []byte      `json:"changes"`
+	Reason         string      `json:"reason"`
+}
+
+type FailDeliveryRenderRow struct {
+	Outcome string `json:"outcome"`
+	EventID int64  `json:"event_id"`
+}
+
+// tenantpredicate:exempt
+// Worker pool, across tenants: fails the starting operation whose render cannot be made
+// (MANIFEST_RENDER_FAILED). Raises LD001, LD006, LD007 or LD020.
+func (q *Queries) FailDeliveryRender(ctx context.Context, db DBTX, arg FailDeliveryRenderParams) (FailDeliveryRenderRow, error) {
+	row := db.QueryRow(ctx, failDeliveryRender,
+		arg.EnvironmentUid,
+		arg.OperationID,
+		arg.Changes,
+		arg.Reason,
+	)
+	var i FailDeliveryRenderRow
+	err := row.Scan(&i.Outcome, &i.EventID)
+	return i, err
+}
+
+const renderDeliveryOperation = `-- name: RenderDeliveryOperation :one
+SELECT r.outcome::text AS outcome, COALESCE(r.revision, 0)::bigint AS revision
+FROM delivery_render_operation($1::uuid, $2::uuid, $3::jsonb, $4::bytea)
+    AS r(outcome, revision)
+`
+
+type RenderDeliveryOperationParams struct {
+	EnvironmentUid pgtype.UUID `json:"environment_uid"`
+	OperationID    pgtype.UUID `json:"operation_id"`
+	Changes        []byte      `json:"changes"`
+	Snapshot       []byte      `json:"snapshot"`
+}
+
+type RenderDeliveryOperationRow struct {
+	Outcome  string `json:"outcome"`
+	Revision int64  `json:"revision"`
+}
+
+// tenantpredicate:exempt
+// Worker pool, across tenants: records the render of the starting operation. Raises LD001,
+// LD006, LD007, LD020 or LD030.
+func (q *Queries) RenderDeliveryOperation(ctx context.Context, db DBTX, arg RenderDeliveryOperationParams) (RenderDeliveryOperationRow, error) {
+	row := db.QueryRow(ctx, renderDeliveryOperation,
+		arg.EnvironmentUid,
+		arg.OperationID,
+		arg.Changes,
+		arg.Snapshot,
+	)
+	var i RenderDeliveryOperationRow
+	err := row.Scan(&i.Outcome, &i.Revision)
+	return i, err
 }
 
 const requestDeliveryCertification = `-- name: RequestDeliveryCertification :one

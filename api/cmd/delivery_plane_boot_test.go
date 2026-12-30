@@ -131,12 +131,12 @@ func TestSetupHealthServices_NoDeliveryPlaneProbesNoArgoOrGitea(t *testing.T) {
 	cfg.ArgocdURL = "http://argocd-server.argocd.svc.cluster.local:80"
 	cfg.GiteaURL = "http://gitea-http.loop-runtime-system.svc.cluster.local:3000"
 
-	if got := setupHealthServices(cfg, nil); len(got) != 0 {
+	if got := setupHealthServices(cfg, nil, nil); len(got) != 0 {
 		t.Errorf("health services = %d, want none without a delivery plane", len(got))
 	}
 	cells := cellsConfig()
 	cells.ArgocdURL, cells.GiteaURL = cfg.ArgocdURL, cfg.GiteaURL
-	if got := setupHealthServices(cells, nil); len(got) != 2 {
+	if got := setupHealthServices(cells, nil, nil); len(got) != 2 {
 		t.Errorf("health services with cells = %d, want Argo CD and Gitea", len(got))
 	}
 }

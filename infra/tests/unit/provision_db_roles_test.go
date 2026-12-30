@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/infra/tests/internal/dockertest"
 	"github.com/getloopscale/loop-runtime/infra/tests/testimages"
 )
 
@@ -26,9 +27,6 @@ type rolesPostgres struct {
 
 func startRolesPostgres(t *testing.T) *rolesPostgres {
 	t.Helper()
-	if _, err := exec.LookPath("docker"); err != nil {
-		t.Fatalf("docker is required to run the roles SQL against Postgres: %v", err)
-	}
 	if out, err := exec.Command("docker", "pull", "-q", provisionRolesPostgresImage).CombinedOutput(); err != nil {
 		t.Fatalf("pull %s: %v\n%s", provisionRolesPostgresImage, err, out)
 	}
@@ -103,6 +101,7 @@ const rolesExpectedPosture = "loop_console true false false false false\n" +
 // The stand-in owner is RDS's master user: LOGIN NOSUPERUSER INHERIT CREATEDB CREATEROLE and a
 // member of rds_superuser. Like it, it may not name SUPERUSER in ALTER ROLE (#656).
 func TestProvisionDBRolesOwnerIsTheRDSMasterRole(t *testing.T) {
+	dockertest.Require(t)
 	pg := startRolesPostgres(t)
 
 	const posture = `SELECT o.rolcanlogin || ' ' || o.rolsuper || ' ' || o.rolinherit || ' ' || o.rolcreatedb || ' ' || o.rolcreaterole || ' ' ||
@@ -118,6 +117,7 @@ FROM pg_roles o WHERE o.rolname = 'owner'`
 }
 
 func TestProvisionDBRolesRunsAsANonSuperuserOwner(t *testing.T) {
+	dockertest.Require(t)
 	pg := startRolesPostgres(t)
 
 	if out, err := pg.provision("owner"); err != nil {
@@ -139,6 +139,7 @@ func TestProvisionDBRolesRunsAsANonSuperuserOwner(t *testing.T) {
 
 // The in-cluster Postgres of staging and the developer stack runs the SQL as its superuser.
 func TestProvisionDBRolesRunsAsTheSuperuser(t *testing.T) {
+	dockertest.Require(t)
 	pg := startRolesPostgres(t)
 
 	if out, err := pg.provision("postgres"); err != nil {
@@ -153,6 +154,7 @@ func TestProvisionDBRolesRunsAsTheSuperuser(t *testing.T) {
 // either: loop-runtime-api and loop-console refuse to serve over such a role anyway, and the
 // install should stop at the database, where the cause is plain.
 func TestProvisionDBRolesRefusesARoleThatBypassesRowSecurity(t *testing.T) {
+	dockertest.Require(t)
 	for _, attribute := range []string{"BYPASSRLS", "SUPERUSER"} {
 		t.Run(attribute, func(t *testing.T) {
 			pg := startRolesPostgres(t)
@@ -166,5 +168,39 @@ func TestProvisionDBRolesRefusesARoleThatBypassesRowSecurity(t *testing.T) {
 				t.Fatalf("the failure must name the role, got:\n%s", out)
 			}
 		})
+	}
+}
+
+// prod-host's CloudNativePG cluster gives the database's owner CREATEROLE and not CREATEDB,
+// and Postgres lets only a role with CREATEDB name the attribute in ALTER ROLE, even to turn
+// it off. The SQL stopped there and database-bootstrap never reached the migrations.
+func TestProvisionDBRolesRunsAsAnOwnerWithoutCreatedb(t *testing.T) {
+	dockertest.Require(t)
+	pg := startRolesPostgres(t)
+	pg.mustPsql("postgres", "postgres", "-c", "CREATE ROLE cnpg_owner LOGIN NOSUPERUSER NOCREATEDB CREATEROLE")
+	pg.mustPsql("postgres", "postgres", "-c", "ALTER DATABASE app OWNER TO cnpg_owner")
+
+	for run := 1; run <= 2; run++ {
+		if out, err := pg.provision("cnpg_owner"); err != nil {
+			t.Fatalf("run %d: the roles SQL must run as an owner with CREATEROLE and without CREATEDB: %v\n%s", run, err, out)
+		}
+	}
+	if got := strings.TrimSpace(pg.mustPsql("postgres", "app", "-c", rolesPosture)); got != rolesExpectedPosture {
+		t.Fatalf("role posture after provisioning:\n%s\nwant:\n%s", got, rolesExpectedPosture)
+	}
+}
+
+// A role created earlier with CREATEDB, by hand or by a fixture, still loses it: the SQL
+// takes it away when it is there. The superuser runs it, as on staging.
+func TestProvisionDBRolesTakesCreatedbFromARoleThatHasIt(t *testing.T) {
+	dockertest.Require(t)
+	pg := startRolesPostgres(t)
+	pg.mustPsql("postgres", "postgres", "-c", "CREATE ROLE loop_console LOGIN CREATEDB")
+
+	if out, err := pg.provision("postgres"); err != nil {
+		t.Fatalf("the roles SQL must pass: %v\n%s", err, out)
+	}
+	if got := strings.TrimSpace(pg.mustPsql("postgres", "app", "-c", rolesPosture)); got != rolesExpectedPosture {
+		t.Fatalf("role posture after provisioning:\n%s\nwant:\n%s", got, rolesExpectedPosture)
 	}
 }

@@ -43,7 +43,7 @@ func (pingOK) Ping() error { return nil }
 // restart.
 func TestDeployRoutesWaitForTheArgoCDTokenAndReadinessDoesNot(t *testing.T) {
 	token := &waitingToken{}
-	services := setupHealthServices(config.Config{}, &WorkflowDeps{ArgoCDToken: token})
+	services := setupHealthServices(config.Config{}, &WorkflowDeps{ArgoCDToken: token}, nil)
 	monitor := healthhttp.NewDependencyMonitor(services...)
 	deploy := healthhttp.RequireDeployDependencies(monitor)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusAccepted)

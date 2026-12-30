@@ -87,9 +87,23 @@ tasks:
       - cd tools/gen-service-auth-ed25519 && GOWORK=off go test ./... -count=1
       - cd cmd/loop-runtime-ops && go build ./...
 
+  chart-deps:
+    desc: Build the dependencies of every chart under charts/ that declares any
+    cmds:
+      # The gates render charts/ with helm, and `charts/*/charts/` is gitignored: on a fresh
+      # clone a chart with a dependency does not render, and crd-semantic-diff failed there on
+      # every run (#1923). Every dependency under charts/ is a file:// one, so this needs no
+      # network. A failure stops the gates: the chart is this repository's.
+      - |
+        set -euo pipefail
+        for chart in charts/*/; do
+          grep -q '^dependencies:' "${chart}Chart.yaml" 2>/dev/null || continue
+          helm dependency build "${chart}" >/dev/null
+        done
+
   gates:
     desc: Full-repo-scan quality gates (no git diff required)
-    deps: [build]
+    deps: [build, chart-deps]
     cmds:
       # The three below leave the ledger of non-wired gates (#255): crd-semantic-diff
       # already passed and was mislabelled; stack-coverage now derives the

@@ -46,7 +46,7 @@ func cloudNativePGChartDir(t *testing.T) string {
 func TestCloudNativePGOperatorIsTheOfficialRelease(t *testing.T) {
 	dir := cloudNativePGChartDir(t)
 
-	manifest, err := os.ReadFile(filepath.Join(dir, "templates", "cnpg-"+cloudNativePGVersion+".yaml"))
+	manifest, err := os.ReadFile(filepath.Join(dir, "files", "cnpg-"+cloudNativePGVersion+".yaml"))
 	if err != nil {
 		t.Fatalf("read the vendored CloudNativePG manifest: %v", err)
 	}

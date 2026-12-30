@@ -1,0 +1,1 @@
+database-bootstrap no longer stops when the database's owner has CREATEROLE without CREATEDB, as prod-host's CloudNativePG owner does. The roles SQL now takes CREATEDB away only from a role that holds it. (#1910)

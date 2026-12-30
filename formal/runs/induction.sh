@@ -30,7 +30,8 @@
 #   FORMAL_GROUP names the group of induction-checks.txt to run: runs-induction
 #   (the protocol and the checks of each lemma) or one third of the mutants;
 #   empty runs every group. FORMAL_LIST_GROUPS=true prints the groups and runs
-#   nothing. FORMAL_LOG_DIR keeps every log (default: a temporary directory).
+#   nothing; FORMAL_LIST_CHECKS=true prints "<group> - MCWorkflowRunInduction" for each check
+#   instead (.github/scripts/formal_group_inputs.py keys each group on them). FORMAL_LOG_DIR keeps every log (default: a temporary directory).
 #
 # Apalache 0.63.0 is copied out of its official image, named by digest: the
 # digest names the bytes, so they cannot change under it, as the release asset
@@ -57,6 +58,10 @@ EXIT_VIOLATION=12
 
 here=$(cd "$(dirname "$0")" && pwd)
 groups=$(awk '!/^#/ && NF { print $1 }' "$here/induction-checks.txt" | sort -u)
+if [ "${FORMAL_LIST_CHECKS:-false}" = true ]; then
+  awk '!/^#/ && NF { print $1 " - MCWorkflowRunInduction" }' "$here/induction-checks.txt"
+  exit 0
+fi
 if [ "${FORMAL_LIST_GROUPS:-false}" = true ]; then
   printf '%s\n' "$groups"
   exit 0
