@@ -852,8 +852,11 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the record's revisions are never written on the status", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tst := *release.Status.DeepCopy()\n\tst.ConfirmedRevision, st.CandidateRevision = rec.Confirmed, rec.Candidate\n", To: "\tst := *release.Status.DeepCopy()\n\t_ = rec\n"}},
 		CaughtBy: []string{"TestTheStatusRestatesTheRevisionsOfTheRecord"}, Cause: "want the record's"},
+	{Name: "a settlement restates the record over the release read before it", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\treturn a.publishRevisions(ctx, live, rec)\n", To: "\t\t_ = live\n\t\treturn a.publishRevisions(ctx, release, rec)\n"}},
+		CaughtBy: []string{"TestARefusedSettlementIsRetriedAndNeverGivesUpTheCandidate"}, Cause: "the apply follows"},
 	{Name: "the status names the confirmation before the record holds it", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\t\tif out.Outcome == loopruntimev1.CandidateSucceeded {\n\t\t\terr = a.Roots.Confirm(", To: "\t\tif out.Outcome == loopruntimev1.CandidateSucceeded {\n\t\t\tearly := rec\n\t\t\tearly.Confirmed, early.Candidate = candidate, 0\n\t\t\tif _, _, err := a.publishRevisions(ctx, release, early); err != nil {\n\t\t\t\treturn reconcile.Result{}, true, err\n\t\t\t}\n\t\t\terr = a.Roots.Confirm("}},
+		{File: "effects.go", From: "\t\tif out.Outcome == loopruntimev1.CandidateSucceeded {\n\t\t\terr = a.Confirm(", To: "\t\tif out.Outcome == loopruntimev1.CandidateSucceeded {\n\t\t\tearly := rec\n\t\t\tearly.Confirmed, early.Candidate = candidate, 0\n\t\t\tif _, _, err := a.publishRevisions(ctx, release, early); err != nil {\n\t\t\t\treturn reconcile.Result{}, true, err\n\t\t\t}\n\t\t\terr = a.Confirm("}},
 		CaughtBy: []string{"TestTheStatusNeverNamesARevisionTheRecordDoesNotHold"}, Cause: "after the record refused the confirmation"},
 	{Name: "a status behind the record is left behind", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tif restatesRecord(release, rec) != nil {", To: "\tif false && restatesRecord(release, rec) != nil {"}},

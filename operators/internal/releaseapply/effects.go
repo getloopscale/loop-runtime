@@ -611,11 +611,18 @@ func (a *Applier) Settle(ctx context.Context, release *loopruntimev1.Environment
 		if err != nil {
 			return reconcile.Result{}, true, fmt.Errorf("settle candidate revision %d on its outcome %s: %w", candidate, out.Outcome, err)
 		}
-		// The status restates the record as it is now, never what the pass meant it to be.
+		// The status restates the record as it is now, never what the pass meant it to be, over
+		// the release as it is now: Confirm and Abandon write its status (a stall, or the end
+		// of one), and an apply over the copy read before would conflict, or bring back the
+		// condition they removed.
 		if rec, err = a.Roots.Get(ctx, env); err != nil {
 			return reconcile.Result{}, true, err
 		}
-		return a.publishRevisions(ctx, release, rec)
+		live := &loopruntimev1.EnvironmentRelease{}
+		if err := a.Reader.Get(ctx, client.ObjectKeyFromObject(release), live); err != nil {
+			return reconcile.Result{}, true, fmt.Errorf("read release %s/%s again after settling candidate revision %d: %w", release.Namespace, release.Name, candidate, err)
+		}
+		return a.publishRevisions(ctx, live, rec)
 	}
 	// The agent records the outcome of the revision it replaces before it writes the next
 	// one, and the update that records it queues the release again (ReleaseChanged).
