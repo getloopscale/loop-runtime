@@ -153,14 +153,12 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		} else if err != nil {
 			return reconcile.Result{}, err
 		}
-		if endedRevision(release) {
-			// Its candidate was given up and the confirmed revision's content restored: what
-			// the candidate made is retired from the confirmed revision's copy, as its own
-			// pass would, since no pass of the confirmed revision runs while the spec names
-			// the ended one.
-			return a.retireConfirmed(ctx, release)
-		}
-		return reconcile.Result{}, nil
+		// Once its candidate is given up (its operation ended, or the API failed it on the
+		// stall) and the confirmed revision's content restored, what the candidate made is
+		// retired from the confirmed revision's copy, as its own pass would, since no pass of
+		// the confirmed revision runs while the spec names the stalled one. While it is still
+		// the candidate, retireConfirmed retires nothing.
+		return a.retireConfirmed(ctx, release)
 	}
 	canonical, err := cellapi.DecodeStoredSnapshot(release.Spec.Snapshot)
 	if err != nil {
@@ -679,14 +677,6 @@ func (a *Applier) resolve(ctx context.Context, env string, err error) error {
 
 // stalledByEffects reports whether the release's current generation is stalled for a reason
 // the effects gave.
-// endedRevision tells whether the generation stalled because its revision's operation ended
-// without activating it.
-func endedRevision(release *loopruntimev1.EnvironmentRelease) bool {
-	c := meta.FindStatusCondition(release.Status.Conditions, loopruntimev1.TypeStalled)
-	return c != nil && c.Status == metav1.ConditionTrue && c.ObservedGeneration == release.Generation &&
-		c.Reason == ReasonRevisionEnded
-}
-
 func stalledByEffects(release *loopruntimev1.EnvironmentRelease) bool {
 	c := meta.FindStatusCondition(release.Status.Conditions, loopruntimev1.TypeStalled)
 	return c != nil && c.Status == metav1.ConditionTrue && c.ObservedGeneration == release.Generation &&

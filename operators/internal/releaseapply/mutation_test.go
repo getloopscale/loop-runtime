@@ -876,9 +876,15 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the record of a restore reads the copy as canonical JSON", Edits: []mutationtest.Edit{
 		{File: "restore.go", From: "\tsnap, err := parseStoredSnapshot(raw)\n\tif err != nil {\n\t\treturn err\n\t}\n\tif err := a.Roots.Written(", To: "\tsnap, err := celldelivery.ParseSnapshot(raw)\n\tif err != nil {\n\t\treturn err\n\t}\n\tif err := a.Roots.Written("}},
 		CaughtBy: []string{"TestAnAbandonedCandidateIsRestoredFromAGzipCopy"}, Cause: "abandon revision 2 over a gzip copy"},
-	{Name: "an ended revision retires nothing", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\t\t\treturn a.retireConfirmed(ctx, release)\n", To: "\t\t\treturn reconcile.Result{}, nil\n"}},
-		CaughtBy: []string{"TestTheRootsOfAGivenUpCandidateAreRetiredWhileItsRevisionHasEnded"}, Cause: "a pass of the ended revision 2 leaves revision 2's workload root Retained"},
+	{Name: "a given up candidate retires nothing", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\treturn a.retireConfirmed(ctx, release)\n\t}\n", To: "\t\treturn reconcile.Result{}, nil\n\t}\n"}},
+		CaughtBy: []string{"TestTheRootsOfAGivenUpCandidateAreRetiredWhileItsRevisionHasEnded", "TestTheRootsOfACandidateStalledByItsEffectsAreRetiredOnceItIsGivenUp"},
+		Cause:    "workload root Retained"},
+	{Name: "only an ended revision retires its candidate's roots", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\treturn a.retireConfirmed(ctx, release)\n\t}\n",
+			To: "\t\tif c := meta.FindStatusCondition(release.Status.Conditions, loopruntimev1.TypeStalled); c.Reason != ReasonRevisionEnded {\n\t\t\treturn reconcile.Result{}, nil\n\t\t}\n\t\treturn a.retireConfirmed(ctx, release)\n\t}\n"}},
+		CaughtBy: []string{"TestTheRootsOfACandidateStalledByItsEffectsAreRetiredOnceItIsGivenUp"},
+		Cause:    "a pass of the given up revision 2 leaves its workload root Retained"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

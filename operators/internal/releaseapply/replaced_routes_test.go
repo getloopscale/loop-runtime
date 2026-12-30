@@ -6,9 +6,12 @@ package releaseapply_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -217,4 +220,75 @@ func givenUpRootsAreRetired(t *testing.T, encode func([]byte) []byte) {
 			t.Fatalf("the probe was asked about revision %d, want the confirmed revision 1", q.Revision)
 		}
 	}
+}
+
+// A candidate stalled by its own effects (an object the API server refuses) and given up on
+// the failure the API records leaves the roots it prepared to no revision: the passes after
+// it retire them from the confirmed revision's copy, as for a revision whose operation ended,
+// and each pass while they remain asks for the next one.
+func TestTheRootsOfACandidateStalledByItsEffectsAreRetiredOnceItIsGivenUp(t *testing.T) {
+	f := effectsFor(t, faults{snapshot: func(ns string) []byte { return servedSnapshot(t, ns, digestA) }})
+	probe := &heldRoutes{serves: 1}
+	f.applier.RouteConvergence = probe
+	f.applyRead(t)
+	f.recordOutcome(t, loopruntimev1.CandidateSucceeded)
+	f.settle(t)
+	s, err := celldelivery.ParseSnapshot(servedSnapshot(t, f.release.Namespace, digestB))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Objects = append(s.Objects, celldelivery.SnapshotObject{Root: "web-workload", Manifest: map[string]any{
+		"apiVersion": "policy/v1", "kind": "PodDisruptionBudget",
+		"metadata": map[string]any{"name": "web-invalid", "namespace": f.release.Namespace},
+		"spec":     map[string]any{"selector": map[string]any{"matchLabels": map[string]any{"not a key!": "1"}}},
+	}})
+	key := func(o celldelivery.SnapshotObject) string {
+		return strings.Join([]string{o.Root, o.Manifest["apiVersion"].(string), o.Manifest["kind"].(string),
+			o.Manifest["metadata"].(map[string]any)["name"].(string)}, "\x00")
+	}
+	slices.SortFunc(s.Objects, func(a, b celldelivery.SnapshotObject) int { return strings.Compare(key(a), key(b)) })
+	invalid, err := celldelivery.EncodeSnapshot(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.deliver(t, 2, invalid)
+	release := types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
+	for i := 0; i < 4 && stalledReason(t, release) == ""; i++ {
+		if _, err := f.applier.Apply(context.Background(), f.admitted(t, release)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stalledWith(t, f, releaseapply.ReasonObjectInvalid)
+	if st := f.rootRecord(t, "web-workload-r2").State; st != roots.StateRetained {
+		t.Fatalf("revision 2's workload root is %s after the pass that stalled it, want it prepared and Retained", st)
+	}
+	f.recordOutcome(t, loopruntimev1.CandidateFailed)
+	f.settle(t)
+	if rec := f.record(t); rec.Candidate != 0 || rec.Confirmed != 1 {
+		t.Fatalf("record candidate %d confirmed %d, want revision 2 given up", rec.Candidate, rec.Confirmed)
+	}
+	for i := 0; i < 4 && f.rootRecord(t, "web-workload-r2").State == roots.StateRetained; i++ {
+		res, err := f.applier.Apply(context.Background(), f.admitted(t, release))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st := f.rootRecord(t, "web-workload-r2").State; st == roots.StateRetained && res.RequeueAfter <= 0 {
+			t.Fatalf("a pass of the given up revision 2 leaves its workload root %s and asks for no next pass (%+v)", st, res)
+		}
+	}
+	if st := f.rootRecord(t, "web-workload-r2").State; st == roots.StateRetained {
+		t.Fatalf("the workload root of the given up revision 2 is still %s", st)
+	}
+}
+
+// stalledReason is the reason of the release's Stalled condition on its current generation,
+// or "" when it is not stalled.
+func stalledReason(t *testing.T, key types.NamespacedName) string {
+	t.Helper()
+	r := read(t, key)
+	c := meta.FindStatusCondition(r.Status.Conditions, loopruntimev1.TypeStalled)
+	if c == nil || c.Status != metav1.ConditionTrue || c.ObservedGeneration != r.Generation {
+		return ""
+	}
+	return c.Reason
 }
