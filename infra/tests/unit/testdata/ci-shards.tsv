@@ -1031,3 +1031,4 @@
 1	TestRestoreDrillFailsAndCleansUpWhenTheJobFails	1.00
 1	TestRestoreDrillSeedOnlyWritesTheControlRow	1.00
 1	TestRestoreDrillRefusesAnUnknownMode	1.00
+1	TestProdHostSecretsRefusesAOneLineValueWithSurroundingWhitespace	1.00

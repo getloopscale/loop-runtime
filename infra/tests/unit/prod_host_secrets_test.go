@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -256,4 +257,43 @@ func ed25519PairMatches(t *testing.T, private, public string) bool {
 	}
 	derived := ed25519.NewKeyFromSeed(raw[:ed25519.SeedSize]).Public().(ed25519.PublicKey)
 	return bytes.Equal(derived, pub) && bytes.Equal(raw[ed25519.SeedSize:], pub)
+}
+
+// A one-line value with a newline or a space at either end, as `echo` or an editor leaves it,
+// would reach the Secret and be refused by whoever reads it (Stripe refuses such a key). It is
+// refused here, naming the file and never the value. A multi-line PEM may end with a newline.
+func TestProdHostSecretsRefusesAOneLineValueWithSurroundingWhitespace(t *testing.T) {
+	for name, value := range map[string]string{
+		"trailing newline": "rk_test_owner-stripe-value\n",
+		"trailing CRLF":    "rk_test_owner-stripe-value\r\n",
+		"trailing space":   "rk_test_owner-stripe-value ",
+		"leading space":    " rk_test_owner-stripe-value",
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newProdHost(t, nil)
+			files := maps.Clone(prodHostOwnerFiles)
+			files["stripe-api-key"] = value
+			dir := ownerSecrets(t, h, files)
+			out, err := h.run("secrets")
+			if err == nil {
+				t.Fatalf("secrets applied a key with surrounding whitespace:\n%s", out)
+			}
+			if !strings.Contains(out, "stripe-api-key") || !strings.Contains(out, "whitespace") {
+				t.Errorf("the refusal does not name the file and the cause:\n%s", out)
+			}
+			if strings.Contains(out, "rk_test_owner-stripe-value") {
+				t.Error("the refusal printed the value")
+			}
+			assertNothingApplied(t, h, dir)
+		})
+	}
+	t.Run("PEM ending in a newline", func(t *testing.T) {
+		h := newProdHost(t, nil)
+		files := maps.Clone(prodHostOwnerFiles)
+		files["origin-tls.crt"] += "\n"
+		ownerSecrets(t, h, files)
+		if out, err := h.run("secrets"); err != nil {
+			t.Fatalf("secrets refused a PEM certificate ending in a newline: %v\n%s", err, out)
+		}
+	})
 }
