@@ -408,7 +408,7 @@ func TestTheGateStopsWhereNoDockerDaemonAnswers(t *testing.T) {
 	g := newGateTree(t, gateUnitPasses).commit()
 	out, code := g.job("infra-docker", "PATH="+gateFakeDocker(t, 1)+":"+os.Getenv("PATH"))
 	assertBlind(t, out, code, "the Docker job has no daemon")
-	for _, shard := range []string{"api-db-0", "api-db-2"} {
+	for _, shard := range []string{"api-db-0", "api-db-4"} {
 		out, code = g.job(shard, "PATH="+gateFakeDocker(t, 1)+":"+os.Getenv("PATH"))
 		assertBlind(t, out, code, shard+" has no daemon")
 		if !strings.Contains(out, "no Docker daemon answers") {
@@ -883,7 +883,7 @@ func TestTheGateReadsTheCIGateOfItsBase(t *testing.T) {
 // each with a PostgreSQL of its own: the side compares them as one suite, api-db, and waits for
 // all three.
 func TestTheGateCollectsTheDatabaseShardsAsOneSuite(t *testing.T) {
-	shards := map[string]string{"api-db-0": "--- FAIL: step migrations\n", "api-db-1": "", "api-db-2": "--- FAIL: step integration, mutants 2/3\n"}
+	shards := map[string]string{"api-db-0": "--- FAIL: step migrations\n", "api-db-1": "", "api-db-4": "--- FAIL: step integration, workflow run guard mutants 3/4\n"}
 	var lines []string
 	for part, fails := range shards {
 		dir := gateSide(t, map[string]string{part: fails})
@@ -897,7 +897,7 @@ func TestTheGateCollectsTheDatabaseShardsAsOneSuite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the side has no api-db suite: %v\n%s", err, out)
 	}
-	for _, want := range []string{"step migrations", "step integration, mutants 2/3"} {
+	for _, want := range []string{"step migrations", "step integration, workflow run guard mutants 3/4"} {
 		if !strings.Contains(string(got), want) {
 			t.Errorf("api-db.fails lost %q: %q", want, got)
 		}
@@ -906,7 +906,7 @@ func TestTheGateCollectsTheDatabaseShardsAsOneSuite(t *testing.T) {
 		t.Errorf("the side kept api-db-1 as a suite of its own, beside api-db")
 	}
 	unfinished := t.TempDir()
-	side, _, _ = collect(t, lines[0], lines[1], "api-db-2 "+unfinished+" - -")
+	side, _, _ = collect(t, lines[0], lines[1], "api-db-4 "+unfinished+" - -")
 	if _, err := os.Stat(filepath.Join(side, "gate.done")); err == nil {
 		t.Errorf("the side is complete while a database shard did not run to the end")
 	}
@@ -916,6 +916,6 @@ func TestTheGateCollectsTheDatabaseShardsAsOneSuite(t *testing.T) {
 // run once (schema, posture, the other integration tests, the database tests and GitOps).
 func TestTheGateRefusesADatabaseShardItDoesNotKnow(t *testing.T) {
 	g := newGateTree(t, gateUnitPasses).commit()
-	out, code := g.job("api-db-3", gateDaemon(t))
-	assertBlind(t, out, code, "api-db-3 is not a shard of three")
+	out, code := g.job("api-db-5", gateDaemon(t))
+	assertBlind(t, out, code, "api-db-5 is not a shard of five")
 }

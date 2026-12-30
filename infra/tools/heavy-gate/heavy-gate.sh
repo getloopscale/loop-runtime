@@ -102,7 +102,7 @@ start)
   side base "$base" "$repo" "$(cache "$base")" 1 - "${base_parts[@]}"
   docker_parts=()
   case " $suites " in *" infra "*) docker_parts+=(infra-docker) ;; esac
-  case " $suites " in *" api "*) docker_parts+=(api-db-0 api-db-1 api-db-2) ;; esac
+  case " $suites " in *" api "*) docker_parts+=(api-db-0 api-db-1 api-db-2 api-db-3 api-db-4) ;; esac
   [ ${#docker_parts[@]} = 0 ] || side docker "$head" "$repo" - 0 HEAVY_RUN_DOCKER=1 "${docker_parts[@]}"
   echo "heavy-gate.sh: started $name: head $head, ${#head_parts[@]} parts; base $base, ${#base_parts[@]} parts; Docker job: ${docker_parts[*]:-none}" ;;
 result)

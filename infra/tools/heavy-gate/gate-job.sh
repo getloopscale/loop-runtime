@@ -22,8 +22,8 @@
 #                 operators job tests its packages
 #   ops, secrets  ci.yml's ops and secrets shards: cmd/loop-runtime-ops but its secret scan,
 #                 and the secret scan of the commits after GATE_BASE (SECRET_SCAN_SINCE)
-#   api-db-0..2   ci.yml's tenant-isolation job against PostgreSQL and Gitea, for a job with a
-#                 Docker daemon, in three shards (see api_db)
+#   api-db-0..4   ci.yml's tenant-isolation job against PostgreSQL and Gitea, for a job with a
+#                 Docker daemon, in five shards (see api_db)
 #
 # CI is set, as in CI: a test that skips outside CI fails here instead.
 #
@@ -167,16 +167,18 @@ infra_docker() {
 # a skip. It needs a Docker daemon (HEAVY_RUN_DOCKER=1). A service that does not start, or a tool
 # that does not install, is a blind spot; a step that fails is a failure.
 #
-# api_db <shard> runs one of three shards, each in a job and with a PostgreSQL of its own: the
-# mutants of TestWorkflowRunGuardsAreEachHeldByATest are cut in three (MUTATIONTEST_SHARD), and
-# one run of the integration package with them all took 7m52s on an EC2 slot. Shard 0 runs its
-# third with every other integration test and the steps that run once: schema.gen.sql, the
-# posture, the database tests and the GitOps pusher. Shards 1 and 2 run their third alone, on the
-# roles and the migration chain they build. Their sum is the tenant-isolation job.
+# api_db <shard> runs one of five shards, each in a job and with a PostgreSQL of its own. Each go
+# test has ten minutes, and a runner whose slots are all busy runs at a third of its speed: the
+# mutants of TestWorkflowRunGuardsAreEachHeldByATest took 7m52s in one run, and a third of them
+# took 431 s on a busy runner, beside the package's other tests, which then passed the ten minutes
+# (2026-12-30). Shard 0 runs every other integration test and the steps that run once:
+# schema.gen.sql, the posture, the database tests and the GitOps pusher. Shards 1 to 4 run a
+# quarter of the mutants each (MUTATIONTEST_SHARD 0/4 to 3/4) and nothing else, on the roles and
+# the migration chain they build. Their sum is the tenant-isolation job.
 # shellcheck disable=SC2329 # roles, migrations and posture are called through step
 api_db() {
   local shard=$1 wf=.github/workflows/ci.yml pg_image gitea_image pg gitea token r=0
-  [[ $shard =~ ^[012]$ ]] || { echo "GATE-BLIND: api-db-$shard is not one of the shards 0, 1 and 2"; return 2; }
+  [[ $shard =~ ^[0-4]$ ]] || { echo "GATE-BLIND: api-db-$shard is not one of the shards 0 to 4"; return 2; }
   docker info > /dev/null 2>&1 || { echo "GATE-BLIND: no Docker daemon answers in this job; it needs HEAVY_RUN_DOCKER=1"; return 2; }
   pg_image=$(grep -m 1 -oE 'mirror\.gcr\.io/library/postgres:[^ ]+@sha256:[0-9a-f]{64}' "$wf")
   gitea_image=$(grep -m 1 -oE 'docker\.gitea\.com/gitea:[^ ]+@sha256:[0-9a-f]{64}' "$wf")
@@ -222,11 +224,15 @@ api_db() {
   local super='postgres://postgres:postgres@localhost:5432/loop_runtime_test?sslmode=disable'
   step "roles" roles
   step "migrations" migrations
-  local only=.
-  [ "$shard" = 0 ] || only='^TestWorkflowRunGuardsAreEachHeldByATest$'
-  step "integration, mutants $shard/3" env -C api DATABASE_URL="$owner" LOOP_RUNTIME_API_DATABASE_URL="$api" LOOP_RUNTIME_WORKER_DATABASE_URL="$worker" \
+  local guards='^TestWorkflowRunGuardsAreEachHeldByATest$' select step_name
+  if [ "$shard" = 0 ]; then
+    select=(-skip "$guards") step_name="integration, all but the workflow run guard mutants"
+  else
+    select=(-run "$guards") step_name="integration, workflow run guard mutants $((shard - 1))/4"
+  fi
+  step "$step_name" env -C api DATABASE_URL="$owner" LOOP_RUNTIME_API_DATABASE_URL="$api" LOOP_RUNTIME_WORKER_DATABASE_URL="$worker" \
     LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL="$super" LOOP_RUNTIME_RLS_AUDIT_REQUIRE=1 LOOP_RUNTIME_MIGRATE_BIN="$gate_tmp/migrate/migrate" \
-    MUTATIONTEST_SHARD="$shard/3" go test ./tests/integration/ -count=1 -v -run "$only"
+    MUTATIONTEST_SHARD="$((shard > 0 ? shard - 1 : 0))/4" go test ./tests/integration/ -count=1 -v "${select[@]}"
   [ "$shard" = 0 ] || return $r
   step "schema.gen.sql matches the migrations" "$gate_tmp/loop-runtime-ops" quality render-schema-gen-sql --verify-container "$pg" --verify-database loop_runtime_test
   step "posture in the catalogue" posture
