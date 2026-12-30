@@ -662,7 +662,10 @@ identities() {
 # validation identity's token is $LOOP_RUNTIME_DOGFOOD_JWT_PATH. The same seed writes the
 # member identity's session to $MEMBER_SESSION and the peer's to $PEER_SESSION; the journeys
 # that use them exchange them for tokens themselves, because a token names the team active
-# when it is minted.
+# when it is minted. The member's session is still exchanged once here: the API adds an
+# address to a team directly only when its user has a row, which the first exchange makes, and
+# invites it otherwise. After the 06:00 rebuild the member had none, and the Members screen,
+# which runs beside the journeys, got an invite instead of the member's row (#1965).
 #
 # Where the environment names a console account, it is seeded last, with the password of
 # $LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE: the seed reads the file itself, so the
@@ -715,7 +718,7 @@ seed_token() {
   }
   # exchange_token <home>: the session in <home>/session for a token in <home>/jwt.
   # loop-console exchanges at most 10 sessions a minute per client address, and this seed
-  # exchanges one per identity, nine with the console account (#706). A 429 is waited
+  # exchanges one per identity and the member's, ten with the console account (#706). A 429 is waited
   # out (rate_limit_wait) and asked again, up to 5 attempts in all; past them the seed fails
   # with the status.
   exchange_token() {
@@ -753,6 +756,7 @@ seed_token() {
   bash infra/staging/grant-early-access.sh core validate "${granted[@]}" >/dev/null || { echo "the identities were not granted early access" >&2; return 1; }
   mkdir -p "$(dirname "$MEMBER_SESSION")" && chmod 700 "$(dirname "$MEMBER_SESSION")" || return 1
   seed_identity "$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL" "$MEMBER_SESSION" || return 1
+  exchange_token "$(dirname "$MEMBER_SESSION")" || { echo "the member identity's session was not exchanged, so it has no user to add to a team" >&2; return 1; }
   mkdir -p "$(dirname "$PEER_SESSION")" && chmod 700 "$(dirname "$PEER_SESSION")" || return 1
   seed_identity "$LOOP_RUNTIME_DOGFOOD_PEER_EMAIL" "$PEER_SESSION" || return 1
   while read -r name; do
