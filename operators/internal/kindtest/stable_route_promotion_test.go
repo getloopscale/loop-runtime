@@ -167,17 +167,43 @@ func (o *promotionOperator) prepare(t *testing.T, rev int64) {
 	for {
 		res := o.pass(t)
 		r := o.record(t)
-		if _, prepared := r.Snapshots[rev]; prepared && r.Candidate == rev && !res.Requeue && res.RequeueAfter == 0 {
+		// Every object of the revision is written once its components are certified: a pass
+		// records their health only after the last write, and asks to read it again, so the
+		// result of the pass cannot tell.
+		if _, prepared := r.Snapshots[rev]; prepared && r.Candidate == rev && o.certified(t, rev) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("revision %d is not prepared after two minutes: %+v", rev, r)
+			release := &loopruntimev1.EnvironmentRelease{}
+			if err := o.c.Get(context.Background(), client.ObjectKey{Namespace: o.ns, Name: releaseName}, release); err != nil {
+				t.Fatal(err)
+			}
+			t.Fatalf("revision %d is not prepared after two minutes (the last pass asked for %+v): %+v\nthe release's status: %+v", rev, res, r, release.Status)
 		}
 		time.Sleep(time.Second)
 	}
 	if err := o.rs.Confirm(context.Background(), o.env, 1, rev); err != nil {
 		t.Fatalf("confirm revision %d: %v", rev, err)
 	}
+}
+
+// certified is whether the release's status holds the health of every component of revision
+// rev.
+func (o *promotionOperator) certified(t *testing.T, rev int64) bool {
+	t.Helper()
+	release := &loopruntimev1.EnvironmentRelease{}
+	if err := o.c.Get(context.Background(), client.ObjectKey{Namespace: o.ns, Name: releaseName}, release); err != nil {
+		t.Fatal(err)
+	}
+	if len(release.Status.Components) == 0 {
+		return false
+	}
+	for _, c := range release.Status.Components {
+		if c.Revision != rev {
+			return false
+		}
+	}
+	return true
 }
 
 func (o *promotionOperator) record(t *testing.T) roots.Record {

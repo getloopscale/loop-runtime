@@ -90,7 +90,7 @@ func (o *sequenceOperator) step(ctx context.Context, rev int64) (bool, error) {
 		return false, err
 	}
 	if _, prepared := r.Snapshots[rev]; r.Candidate == 0 && prepared {
-		return o.retire(ctx, r)
+		return o.retire(ctx)
 	}
 	if r.Candidate != 0 && r.Candidate != rev {
 		return false, fmt.Errorf("revision %d is the candidate, not %d", r.Candidate, rev)
@@ -166,22 +166,21 @@ func (o *sequenceOperator) decide(ctx context.Context, release *loopruntimev1.En
 
 // retire runs a pass of the reconciler once the revision is confirmed or given up, which
 // retires the roots no revision uses (releaseapply.Applier), and reports settled once none is
-// left: no root unprotected and live, none on its way out.
-func (o *sequenceOperator) retire(ctx context.Context, r roots.Record) (bool, error) {
-	if retired(r) {
-		return true, nil
-	}
+// left: no root unprotected and live, none on its way out. The environment settles on a pass,
+// even with nothing left to retire, so what the pass does past the retirement is in the trace.
+func (o *sequenceOperator) retire(ctx context.Context) (bool, error) {
 	res, err := o.rec.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: o.ns, Name: releaseName}})
 	if err != nil {
 		return false, err
 	}
-	if r, err = o.rs.Get(ctx, o.env); err != nil {
+	r, err := o.rs.Get(ctx, o.env)
+	if err != nil {
 		return false, err
 	}
 	if retired(r) {
 		return true, nil
 	}
-	if res.Requeue || res.RequeueAfter > 0 {
+	if res.RequeueAfter > 0 {
 		return false, fmt.Errorf("%w (after %s)", errRequeued, res.RequeueAfter)
 	}
 	return false, fmt.Errorf("%w: the pass retired what it could and asks for no next one, with roots left", errRequeued)
