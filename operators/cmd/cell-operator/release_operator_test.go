@@ -106,6 +106,15 @@ func TestChartRunsTheReleaseOperatorBehindTheBarrier(t *testing.T) {
 	if !ok {
 		t.Fatalf("no release operator Deployment among %v", keys(args))
 	}
+	// The release operator proves a candidate server through its twin on the routers' preview
+	// entry point: with no port, no twin is derived and a second deploy never proves (#1967).
+	if !slices.Contains(op, "--router-preview-port=9002") || !slices.Contains(op, "--router-preview-tls-option=preview") {
+		t.Fatalf("the release operator runs with %q, want the routers' preview port 9002 and TLSOption preview", op)
+	}
+	cfg, err := loadConfig(op)
+	if err != nil || cfg.routerPreviewPort != "9002" || cfg.routerPreviewTLSOption != "preview" {
+		t.Fatalf("the chart's release operator arguments load as port %q and TLSOption %q (%v), want 9002 and preview", cfg.routerPreviewPort, cfg.routerPreviewTLSOption, err)
+	}
 	if serviceAccount != celltest.OperatorSA || !slices.Contains(op, "--controller="+ControllerReleaseOperator) {
 		t.Fatalf("the release operator runs as %q with %q, want %s and --controller=%s", serviceAccount, op, celltest.OperatorSA, ControllerReleaseOperator)
 	}
