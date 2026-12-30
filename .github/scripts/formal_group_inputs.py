@@ -46,7 +46,9 @@ FORMAT = 1
 JAR = "formal/tools/tla2tools.jar"
 ARTIFACT_PREFIX = "formal-inputs-"
 WORKFLOW_BLOCKS = [".github/workflows/formal.yml#jobs.group", ".github/workflows/ci.yml#jobs.formal-models"]
-SELF = [".github/scripts/formal_group_inputs.py", ".github/scripts/ci_job_inputs.py"]
+# The scripts, and the directory they are in: Python lists it to import ci_job_inputs, so the
+# names in it are read like a file (run 52640504773).
+SELF = [".github/scripts/formal_group_inputs.py", ".github/scripts/ci_job_inputs.py", ".github/scripts"]
 
 # The files each script reads besides the models of its checks. A directory stands for the
 # names in it: configs.py --check lists formal/runs to find a configuration nobody wrote.

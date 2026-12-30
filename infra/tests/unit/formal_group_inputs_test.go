@@ -69,6 +69,9 @@ var formalInputsCases = []formalInputsCase{
 	{name: "the module of another group", change: map[string]string{"formal/sources/Other.tla": "---- MODULE Other ----\nX == 1\n====\n"}, changed: false},
 	{name: "the configuration of another group", change: map[string]string{"formal/sources/b.cfg": "CONSTANT N = 4\n"}, changed: false},
 	{name: "a file no check reads", change: map[string]string{"README.md": "changed\n"}, changed: false},
+	// Python lists the directory of the scripts when it imports ci_job_inputs, so the names in
+	// it are read like a file (run 52640504773).
+	{name: "a new file next to the scripts", change: map[string]string{".github/scripts/other.py": "other\n"}, changed: true},
 }
 
 // formalInputsTools copies formal_group_inputs.py, with one replacement applied (a mutant) or
@@ -166,6 +169,7 @@ func TestTheFormalKeyClosureMutantsAreCaught(t *testing.T) {
 		{"only the modules the check names itself", "            pending += module_names(text)\n",
 			"            pending += module_names(text) if name == root_module else []\n"},
 		{"comments read as TLA+", "    text = strip_comments(text)\n", ""},
+		{"the directory of the scripts left out", `, ".github/scripts"]`, `]`},
 		{"the configuration left out", "            keys.add(f\"p:{directory}/{config}.cfg\")\n", "            pass\n"},
 		{"the runtime left out", `    body["key"] = digest({"format": FORMAT, "script": args.script, "runtime": body["runtime"],`,
 			`    body["key"] = digest({"format": FORMAT, "script": args.script,`},
