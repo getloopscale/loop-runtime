@@ -52,13 +52,16 @@ func switchRouterProver(prober routes.Prober) releaseapply.RouterProver {
 	return releaseapply.RouterProver{Routers: prober}
 }
 
-// bindPreview gives the operator the preview settings the cell operator takes from
-// --router-preview-port, --router-preview-tls-option and the routers' namespace: without
-// them it derives no twin, and a candidate server is never proven.
-func bindPreview(o *sequenceOperator) {
+// bindPreview gives the operator what the cell operator gives its release operator for a
+// server's second revision: the preview settings it takes from --router-preview-port,
+// --router-preview-tls-option and the routers' namespace, without which it derives no twin and
+// a candidate server is never proven, and the same routers as the probe its retirement asks
+// (release_operator.go RouteConvergence), without which no instance it replaced is retired.
+func bindPreview(o *sequenceOperator, prober routes.Prober) {
 	o.applier.PreviewPort = previewRouterPort
 	o.applier.PreviewTLSOption = "preview"
 	o.applier.RouterNamespace = routerNamespace
+	o.applier.RouteConvergence = prober
 }
 
 func toUnstructured(s *corev1.Service) (*unstructured.Unstructured, error) {
