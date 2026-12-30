@@ -48,3 +48,6 @@
 5	TestMutationsAreCaught/the barrier admits a route to a retiring root	27.51
 5	TestObjectStoredInAGoneNamespaceCanBeDeleted	5.72
 5	TestTheReplacedInstanceStaysWhileARouterLeadsToIt	40.00
+1	TestARouteOnAnEntryPointTheRoutersLackIsDisabledByEveryRouter	3.20
+1	TestThePreviewEntryPointServesAHostWithoutTheClientCertificateWebsecureRequires	2.47
+6	TestASecondRevisionOfAServerIsProvenThroughItsPreviewTwinBeforeTheRouteMoves	45.00
