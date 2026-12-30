@@ -252,6 +252,12 @@ spec:
       expression: "has(params.spec.references.secrets) ? params.spec.references.secrets : []"
     - name: resource
       expression: "request.resource.resource"
+    # A preview twin: an IngressRoute on the router's private preview entry point alone, which
+    # the cell derives for a candidate instance (#1967).
+    - name: previewTwin
+      expression: >-
+        request.resource.resource == 'ingressroutes' && request.operation != 'DELETE' &&
+        has(object.spec.entryPoints) && object.spec.entryPoints == ['{{ .Values.cellDelivery.previewEntryPoint }}']
     # A secret version is a canonical lowercase UUID (api/internal/manifests/snapshot_secrets.go).
     - name: secretVersion
       expression: "'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'"
@@ -378,13 +384,25 @@ spec:
       message: "Only an IngressRoute route leads to the KEDA HTTP interceptor or the interceptor Service; a TraefikService or Middleware does not."
       reason: Forbidden
     # Traefik attaches an IngressRoute that names no entry point to every entry point it has,
-    # so a route names its entry points, each one of cellDelivery.ingressEntryPoints: a renderer
-    # regression would otherwise publish it on an entry point nobody chose (#1968).
+    # so a route names its entry points: each one of cellDelivery.ingressEntryPoints, or the
+    # private preview one alone, for a twin. A renderer regression would otherwise publish it
+    # on an entry point nobody chose (#1968), and a twin on a public one (#1967).
     - expression: >-
         request.resource.resource != 'ingressroutes' || request.operation == 'DELETE' ||
         (has(object.spec.entryPoints) && size(object.spec.entryPoints) > 0 &&
-          object.spec.entryPoints.all(e, e in {{ required "cellDelivery.ingressEntryPoints names the entry points of a tenant IngressRoute" .Values.cellDelivery.ingressEntryPoints | toJson }}))
-      message: "An IngressRoute names its entry points, each one of {{ join ", " .Values.cellDelivery.ingressEntryPoints }}."
+          (variables.previewTwin ||
+          object.spec.entryPoints.all(e, e in {{ required "cellDelivery.ingressEntryPoints names the entry points of a tenant IngressRoute" .Values.cellDelivery.ingressEntryPoints | toJson }})))
+      message: "An IngressRoute names its entry points: {{ .Values.cellDelivery.previewEntryPoint }} alone, or each one of {{ join ", " .Values.cellDelivery.ingressEntryPoints }}."
+      reason: Forbidden
+    # Only the cell derives a twin, from a stable route it applied, and it hangs it from the
+    # workload root of the candidate's instance: a twin without that controller reference is no
+    # twin of the cell's (#1967).
+    - expression: >-
+        !variables.previewTwin ||
+        (has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o,
+          o.apiVersion.startsWith('runtime.getloopscale.com/') && o.kind == 'OwnershipRoot' &&
+          has(o.controller) && o.controller))
+      message: "An IngressRoute on {{ .Values.cellDelivery.previewEntryPoint }} is a twin the cell derives: its controller is an OwnershipRoot."
       reason: Forbidden
     # Traefik serves a route for whatever host its match names, so a route that claims another
     # tenant's host takes that tenant's requests before any header reaches the interceptor. The
@@ -394,8 +412,12 @@ spec:
     - expression: >-
         request.resource.resource != 'ingressroutes' || request.operation == 'DELETE' ||
         (has(object.spec.routes) && object.spec.routes.all(r,
-          has(r.match) && has(params.spec.hosts) && params.spec.hosts.exists(h, r.match == 'Host(`' + h + '`)')))
-      message: "Every route of an IngressRoute matches exactly Host(`<host>`) for a host of the environment's registration."
+          has(r.match) && has(params.spec.hosts) && params.spec.hosts.exists(h, variables.previewTwin ?
+            (r.match.startsWith('Host(`' + h + '`) && Header(`{{ .Values.cellDelivery.instanceHeader }}`, `') &&
+              size(r.match) == size('Host(`' + h + '`) && Header(`{{ .Values.cellDelivery.instanceHeader }}`, `') + 10 &&
+              r.match.matches('`[0-9a-f]{8}`\\)$')) :
+            r.match == 'Host(`' + h + '`)')))
+      message: "Every route of an IngressRoute matches exactly Host(`<host>`) for a host of the environment's registration, and a twin on {{ .Values.cellDelivery.previewEntryPoint }} adds && Header(`{{ .Values.cellDelivery.instanceHeader }}`, `<instance id>`)."
       reason: Forbidden
     # Traefik reaches across namespaces (allowCrossNamespace, which the interceptor route needs),
     # so a route or a TraefikService could lead to another environment's Service. Each leads to
@@ -969,5 +991,43 @@ metadata:
   name: loop-runtime-release-snapshots
 spec:
   policyName: loop-runtime-release-snapshots
+  validationActions: [Deny]
+---
+# The router's preview entry point carries the twins the cell derives for candidate instances
+# (#1967), and only those: no one but the cell operator names it on a route, in any namespace.
+# The garbage collector and the other in-tree controllers keep their updates, as an ownership
+# root's dependents need (an orphaning delete rewrites their owner references).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-preview-entry-point
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["traefik.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["ingressroutes", "ingressroutetcps", "ingressrouteudps"]
+  matchConditions:
+    - name: not-the-cell-operator
+      expression: "request.userInfo.username != '{{ $operator }}'"
+    - name: exclude-in-tree-controllers-but-on-create
+      expression: >-
+        request.operation == 'CREATE' ||
+        (!request.userInfo.username.startsWith('system:serviceaccount:kube-system:')
+        && request.userInfo.username != 'system:kube-controller-manager')
+  validations:
+    - expression: >-
+        !has(object.spec.entryPoints) || !('{{ .Values.cellDelivery.previewEntryPoint }}' in object.spec.entryPoints)
+      message: "Only the cell operator routes on the {{ .Values.cellDelivery.previewEntryPoint }} entry point."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-preview-entry-point
+spec:
+  policyName: loop-runtime-preview-entry-point
   validationActions: [Deny]
 {{- end }}

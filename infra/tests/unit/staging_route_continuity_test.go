@@ -404,3 +404,50 @@ func TestRouteContinuitySaysWhenThereIsNoTenantRouteToJudge(t *testing.T) {
 		}
 	}
 }
+
+// A preview twin lives only while the cell checks a candidate instance (#1967): it is gone
+// once the stable route switches. The probe judges neither its router nor its host, or every
+// promotion would read as a replica that stopped serving a route.
+func TestRouteContinuityLeavesThePreviewTwinsOut(t *testing.T) {
+	h := newContinuityHarness(t)
+	h.write("cell-0.json", `{"items":[
+	  {"metadata":{"namespace":"loop-runtime-tn-a-shop-production","name":"shop-api"},
+	   "spec":{"entryPoints":["web","websecure"],"routes":[{"match":"Host(`+"`shop.apps.example.com`"+`)"},{"match":"Host(`+"`api.shop.example.org`"+`)"}]}},
+	  {"metadata":{"namespace":"loop-runtime-tn-b-blog-production","name":"blog-web"},
+	   "spec":{"routes":[{"match":"Host(`+"`blog.apps.example.com`"+`)"}]}},
+	  {"metadata":{"namespace":"loop-runtime-tn-c-docs-production","name":"docs-web-p-0a1b2c3d"},
+	   "spec":{"entryPoints":["preview"],"routes":[{"match":"Host(`+"`docs.apps.example.com`"+`) && Header(`+"`X-Loopscale-Instance`, `0a1b2c3d`"+`)"}]}}
+	]}`)
+	state := filepath.Join(h.dir, "state")
+	h.allAnswer()
+	h.status("docs.apps.example.com", "200")
+	const twinRouter = "loop-runtime-tn-c-docs-production-docs-web-p-0a1b2c3d-9e8f@kubernetescrd"
+	twin := func(pod string) string {
+		return `{"name":"` + twinRouter + `","status":"enabled","entryPoints":["preview"]}`
+	}
+	h.replicas(map[string][]string{"traefik-a": {shopRouter, blogRouter}})
+	h.write("routers/cell-0_traefik-a.json", `[{"name":"`+shopRouter+`","status":"enabled","entryPoints":["web","websecure"]},{"name":"`+blogRouter+`","status":"enabled"},`+twin("traefik-a")+`]`)
+	if out, err := h.run("record", state, "cell-0"); err != nil {
+		t.Fatalf("record: %v\n%s", err, out)
+	}
+	if asked := h.asked(); len(asked["docs.apps.example.com"]) > 0 {
+		t.Errorf("record probed docs.apps.example.com, which only a preview twin routes")
+	}
+	h.forget()
+	h.write("routers/cell-0_traefik-a.json", `[{"name":"`+shopRouter+`","status":"enabled","entryPoints":["web","websecure"]},{"name":"`+blogRouter+`","status":"enabled"}]`)
+	if out, err := h.run("check", state); err != nil {
+		t.Fatalf("check failed when a preview twin went away: %v\n%s", err, out)
+	}
+	if asked := h.asked(); len(asked["docs.apps.example.com"]) > 0 {
+		t.Errorf("check probed docs.apps.example.com, which only a preview twin routes")
+	}
+	// A router on preview and a public entry point is no twin: it is judged.
+	h.write("routers/cell-0_traefik-a.json", `[{"name":"`+shopRouter+`","status":"enabled","entryPoints":["preview","websecure"]},{"name":"`+blogRouter+`","status":"enabled"}]`)
+	if out, err := h.run("record", state, "cell-0"); err != nil {
+		t.Fatalf("record: %v\n%s", err, out)
+	}
+	h.write("routers/cell-0_traefik-a.json", `[{"name":"`+blogRouter+`","status":"enabled"}]`)
+	if out, err := h.run("check", state); err == nil || !strings.Contains(out, "does not serve router "+shopRouter) {
+		t.Fatalf("check passed although a router on preview and websecure went away: %v\n%s", err, out)
+	}
+}
