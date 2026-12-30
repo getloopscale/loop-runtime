@@ -78,32 +78,37 @@ jobs:
         include:
           - shard: cell-0
             part: 0
-            parts: 6
+            parts: 7
             skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
             timeout: 10m
           - shard: cell-1
             part: 1
-            parts: 6
+            parts: 7
             skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
             timeout: 10m
           - shard: cell-2
             part: 2
-            parts: 6
+            parts: 7
             skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
             timeout: 10m
           - shard: cell-3
             part: 3
-            parts: 6
+            parts: 7
             skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
             timeout: 10m
           - shard: cell-4
             part: 4
-            parts: 6
+            parts: 7
             skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
             timeout: 10m
           - shard: cell-5
             part: 5
-            parts: 6
+            parts: 7
+            skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
+            timeout: 10m
+          - shard: cell-6
+            part: 6
+            parts: 7
             skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
             timeout: 10m
           - shard: sequences
