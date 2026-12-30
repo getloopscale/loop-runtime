@@ -1,0 +1,1 @@
+prod-host: the console gets LoopTrace's address (`config.lensBaseUrl`) and its platform-admin key (Secret `loop-runtime-lens-admin-key`, written by `prod-host.sh secrets` with LoopTrace's own generated bootstrap), so the edge's forward-auth for `/v1/lens/*` exists. Before, every call to `/v1/lens/*` on app.getloopscale.com answered 404 (#1990)

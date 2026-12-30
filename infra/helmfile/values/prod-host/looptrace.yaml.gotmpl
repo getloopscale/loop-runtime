@@ -29,8 +29,9 @@ env:
   LOOPTRACE_AUTO_EVAL: "1"
   # Its decisions evaluators ask OpenAI's Decisions API, with the factory's own key.
   LOOPTRACE_DECISIONS_BASE_URL: "https://api.openai.com/v1"
-  # The factory's workspace alone may spend the factory's key (loop-trace#114).
-  LOOPTRACE_JUDGE_KEY_LOOPFACTORY_WORKSPACES: "loopfactory"
+  # The factory's workspace alone may spend the factory's key (loop-trace#114). A workspace is
+  # the tenant id the console generated for the loopfactory tenant, not its slug (#1986).
+  LOOPTRACE_JUDGE_KEY_LOOPFACTORY_WORKSPACES: "tn-40af4e652b4eddf9"
   # Webhook evaluators call the factory and nothing else.
   LOOPTRACE_WEBHOOK_ALLOWED_HOSTS: "factory.getloopscale.com"
 secretEnv:

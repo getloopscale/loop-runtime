@@ -90,6 +90,10 @@
 0	TestProdCoreRefusesTheSecretFetchALBWithoutACertificate	0.17
 0	TestProdHostAPIHasNoRouteOrScrapeOfItsOwn	1.00
 0	TestProdHostConsoleSellsEveryPlan	1.00
+0	TestProdHostConsoleReachesTheLens	1.00
+0	TestLensWiringProblemsNamesEveryHalfMissing	1.00
+0	TestProdHostJudgeKeysAreBoundToTenantIDs	1.00
+0	TestNonTenantWorkspacesRefusesEveryOtherShape	1.00
 0	TestProdHostInstallsNoDeliveryPlane	1.00
 0	TestProdHostKratosRequiresTheSecondFactor	1.00
 0	TestProdHostPinsItsImagesByDigest	1.00

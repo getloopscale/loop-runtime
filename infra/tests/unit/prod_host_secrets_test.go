@@ -133,6 +133,11 @@ func TestProdHostSecretsWritesEverySecretTheReleasesReadAndPrintsNoValue(t *test
 		trace["worker-role-password"] != list.secret(t, "loop-runtime-data-plane", "looptrace-worker-postgres-role")["password"] {
 		t.Error("looptrace's passwords are not its roles'")
 	}
+	// The console mints the Lens callers' keys with LoopTrace's platform-admin bootstrap.
+	lens := list.secret(t, "loop-runtime-system", "loop-runtime-lens-admin-key")["LENS_PLATFORM_ADMIN_KEY"]
+	if len(lens) != 64 || lens != trace["admin-bootstrap-token"] {
+		t.Error("loop-runtime-lens-admin-key does not hold LoopTrace's platform-admin bootstrap")
+	}
 
 	// The public key the API trusts is the half of the private key loop-console signs with.
 	private := list.secret(t, "loop-runtime-system", "loop-runtime-service-auth-ed25519")["private"]

@@ -770,3 +770,195 @@ func TestProdHostConsoleSellsEveryPlan(t *testing.T) {
 		}
 	}
 }
+
+// The console authorises every /v1/lens call (the edge's forward-auth) and mints the caller's
+// LoopTrace key with LoopTrace's platform-admin credential, so it needs LoopTrace's address
+// and that credential together: with the address alone it refuses to start, and without the
+// address it never mounts the forward-auth route and the edge answers 404.
+func TestProdHostConsoleReachesTheLens(t *testing.T) {
+	out := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", prodHost, "loop-console", "charts/loop-console", environmentOutputs(prodHost)...)
+	wiring := lensWiring{}
+	for _, cm := range renderedObjectsOfKind(t, out, "ConfigMap") {
+		if name, _ := dig(cm, "metadata", "name").(string); name == "loop-console" {
+			wiring.baseURL, _ = dig(cm, "data", "LENS_BASE_URL").(string)
+		}
+	}
+	for _, d := range renderedObjectsOfKind(t, out, "Deployment") {
+		if name, _ := dig(d, "metadata", "name").(string); name != "loop-console" {
+			continue
+		}
+		containers, _ := dig(d, "spec", "template", "spec", "containers").([]any)
+		for _, c := range containers {
+			env, _ := dig(c, "env").([]any)
+			for _, e := range env {
+				if n, _ := dig(e, "name").(string); n == "LENS_PLATFORM_ADMIN_KEY" {
+					wiring.keySecret, _ = dig(e, "valueFrom", "secretKeyRef", "name").(string)
+					wiring.keyField, _ = dig(e, "valueFrom", "secretKeyRef", "key").(string)
+				}
+			}
+		}
+	}
+	secrets := prodHostSecrets(t)
+	wiring.keyValue = secrets["loop-runtime-system/"+wiring.keySecret][wiring.keyField]
+	wiring.bootstrapValue = secrets["loop-runtime-data-plane/looptrace"][looptraceBootstrapField(t)]
+	if !installsRelease(t, "core.helmfile.yaml.gotmpl", prodHost, "looptrace") {
+		t.Fatal("prod-host installs no looptrace, so this test judged nothing")
+	}
+	for _, problem := range wiring.problems(true) {
+		t.Error(problem)
+	}
+}
+
+func TestLensWiringProblemsNamesEveryHalfMissing(t *testing.T) {
+	const url = "http://looptrace.loop-runtime-data-plane.svc.cluster.local:4318"
+	const token = "{generated:looptrace-admin-bootstrap-token}"
+	whole := lensWiring{baseURL: url, keySecret: "k", keyField: "f", keyValue: token, bootstrapValue: token}
+	for _, c := range []struct {
+		name   string
+		wiring lensWiring
+		active bool
+		want   int
+	}{
+		{"wired", whole, true, 0},
+		{"lens off and nothing wired", lensWiring{}, false, 0},
+		{"address without a key", lensWiring{baseURL: url}, true, 1},
+		{"key without an address", lensWiring{keySecret: "k", keyField: "f", keyValue: token, bootstrapValue: token}, true, 1},
+		{"key nobody writes", lensWiring{baseURL: url, keySecret: "k", keyField: "f", bootstrapValue: token}, true, 1},
+		{"key LoopTrace does not accept", lensWiring{baseURL: url, keySecret: "k", keyField: "f", keyValue: "{generated:other}", bootstrapValue: token}, true, 1},
+		{"another address", lensWiring{baseURL: "http://elsewhere:4318", keySecret: "k", keyField: "f", keyValue: token, bootstrapValue: token}, true, 1},
+		{"lens off and an address left", lensWiring{baseURL: url}, false, 1},
+	} {
+		if got := c.wiring.problems(c.active); len(got) != c.want {
+			t.Errorf("%s: problems = %q, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+// lensWiring is what the console gets for the Lens: LoopTrace's address from its ConfigMap,
+// and the Secret key its LENS_PLATFORM_ADMIN_KEY reads, with the value secrets.json writes
+// there and the one it gives LoopTrace as its platform-admin bootstrap.
+type lensWiring struct {
+	baseURL, keySecret, keyField, keyValue, bootstrapValue string
+}
+
+const prodHostLooptraceURL = "http://looptrace.loop-runtime-data-plane.svc.cluster.local:4318"
+
+func (w lensWiring) problems(lensActive bool) []string {
+	if !lensActive {
+		if w.baseURL != "" {
+			return []string{"LoopTrace is not installed and the console still gets LENS_BASE_URL " + w.baseURL}
+		}
+		return nil
+	}
+	var problems []string
+	switch {
+	case w.baseURL == "":
+		problems = append(problems, "the console gets no LENS_BASE_URL: it mounts no forward-auth route and /v1/lens answers 404")
+	case w.baseURL != prodHostLooptraceURL:
+		problems = append(problems, fmt.Sprintf("LENS_BASE_URL = %q, want LoopTrace's Service %q", w.baseURL, prodHostLooptraceURL))
+	}
+	switch {
+	case w.keySecret == "" || w.keyField == "":
+		problems = append(problems, "the console's LENS_PLATFORM_ADMIN_KEY reads no Secret key")
+	case w.keyValue == "":
+		problems = append(problems, fmt.Sprintf("secrets.json writes no %s in loop-runtime-system/%s, so the console starts with an address and no key", w.keyField, w.keySecret))
+	case w.keyValue != w.bootstrapValue:
+		problems = append(problems, fmt.Sprintf("the console's lens key is %s and LoopTrace's platform-admin bootstrap is %s", w.keyValue, w.bootstrapValue))
+	}
+	return problems
+}
+
+// prodHostSecrets reads secrets.json as namespace/name -> key -> the template of its value.
+func prodHostSecrets(t *testing.T) map[string]map[string]string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "infra", "prod-host", "secrets.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Secrets []struct {
+			Namespace string            `json:"namespace"`
+			Name      string            `json:"name"`
+			Data      map[string]string `json:"data"`
+		} `json:"secrets"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]map[string]string{}
+	for _, s := range doc.Secrets {
+		out[s.Namespace+"/"+s.Name] = s.Data
+	}
+	return out
+}
+
+// looptraceBootstrapField is the key of LoopTrace's Secret its platform-admin bootstrap reads.
+func looptraceBootstrapField(t *testing.T) string {
+	t.Helper()
+	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", prodHost, "looptrace", environmentOutputs(prodHost)...)
+	secretEnv, _ := dig(values, "secretEnv").([]any)
+	for _, e := range secretEnv {
+		if name, _ := dig(e, "name").(string); name == "LOOPTRACE_PLATFORM_ADMIN_BOOTSTRAP" {
+			key, _ := dig(e, "key").(string)
+			return key
+		}
+	}
+	t.Fatal("prod-host's looptrace reads no LOOPTRACE_PLATFORM_ADMIN_BOOTSTRAP")
+	return ""
+}
+
+// A judge key is bound to the workspaces that may spend it, and a workspace is a tenant id the
+// console generates (tn- and 16 hex digits, loop-console internal/auth/tenant.go): a name like
+// the tenant's slug never matches a workspace (#1986).
+func TestProdHostJudgeKeysAreBoundToTenantIDs(t *testing.T) {
+	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", prodHost, "looptrace", environmentOutputs(prodHost)...)
+	env, _ := dig(values, "env").(map[string]any)
+	checked := 0
+	for name, v := range env {
+		if !judgeKeyVariable.MatchString(name) || !strings.HasSuffix(name, "_WORKSPACES") {
+			continue
+		}
+		list, _ := v.(string)
+		for _, problem := range nonTenantWorkspaces(list) {
+			t.Errorf("%s: %s", name, problem)
+		}
+		checked++
+	}
+	if checked == 0 {
+		t.Fatal("prod-host's looptrace binds no judge key to workspaces, so this test judged nothing")
+	}
+}
+
+func TestNonTenantWorkspacesRefusesEveryOtherShape(t *testing.T) {
+	for list, want := range map[string]int{
+		"tn-40af4e652b4eddf9":                      0,
+		"tn-40af4e652b4eddf9,tn-0123456789abcdef":  0,
+		"tn-40af4e652b4eddf9, tn-0123456789abcdef": 0,
+		"loopfactory":                              1,
+		"tn-40AF4E652B4EDDF9":                      1,
+		"tn-40af4e652b4eddf":                       1,
+		"tn-40af4e652b4eddf9,default":              1,
+		"":                                         1,
+	} {
+		if got := nonTenantWorkspaces(list); len(got) != want {
+			t.Errorf("nonTenantWorkspaces(%q) = %q, want %d problems", list, got, want)
+		}
+	}
+}
+
+var tenantID = regexp.MustCompile(`^tn-[0-9a-f]{16}$`)
+
+// nonTenantWorkspaces names each entry of a comma separated workspace list that is not a
+// tenant id, and an empty list.
+func nonTenantWorkspaces(list string) []string {
+	if strings.TrimSpace(list) == "" {
+		return []string{"the list is empty"}
+	}
+	var problems []string
+	for _, w := range strings.Split(list, ",") {
+		if w = strings.TrimSpace(w); !tenantID.MatchString(w) {
+			problems = append(problems, fmt.Sprintf("%q is not a tenant id (tn- and 16 hex digits)", w))
+		}
+	}
+	return problems
+}
