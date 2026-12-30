@@ -1212,59 +1212,179 @@ func ParseCanarySteps(raw []byte) ([]CanaryStep, error) {
 	return parsed, nil
 }
 
-var rolloutStepCompleted = regexp.MustCompile(`^Rollout step (\d+)/(\d+) completed`)
-
-// RolloutStepCompletions reads when Argo Rollouts recorded each step of a Rollout's canary
-// as completed, from the RolloutStepCompleted events, by step number from 1. Events before
-// since, such as those of an earlier round's Rollout of the same name, are left out.
-func RolloutStepCompletions(ctx context.Context, kubectl Kubectl, cell, namespace, name string, since time.Time) (map[int]time.Time, error) {
-	out, err := kubectl(ctx, "--context", cell, "-n", namespace, "get", "events",
-		"--field-selector", "involvedObject.kind=Rollout,involvedObject.name="+name+",reason=RolloutStepCompleted", "-o", "json")
-	if err != nil {
-		return nil, err
-	}
-	return ParseStepCompletions([]byte(out), since)
+// RolloutSample is one read of a Rollout's canary: when the journey read it, the hash of the
+// pod template it rolls out (status.currentPodHash) and the index of its current step
+// (status.currentStepIndex), which equals the number of steps once the canary is done.
+type RolloutSample struct {
+	At        time.Time
+	PodHash   string
+	StepIndex int
 }
 
-// ParseStepCompletions reads the RolloutStepCompleted events of a kubectl get events -o json.
-// An event Kubernetes folded several of into one carries the time of the latest; events
-// before since are left out.
-func ParseStepCompletions(raw []byte, since time.Time) (map[int]time.Time, error) {
-	var list struct {
-		Items []struct {
-			Message       string    `json:"message"`
-			LastTimestamp time.Time `json:"lastTimestamp"`
-			EventTime     time.Time `json:"eventTime"`
-		} `json:"items"`
+// ParseRolloutSample reads the status of a kubectl get rollouts.argoproj.io -o json. A
+// Rollout without a current step, as before its first reconcile, is at step 0.
+func ParseRolloutSample(raw []byte, at time.Time) (RolloutSample, error) {
+	var rollout struct {
+		Status struct {
+			CurrentPodHash   string `json:"currentPodHash"`
+			CurrentStepIndex *int   `json:"currentStepIndex"`
+		} `json:"status"`
 	}
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return nil, fmt.Errorf("the events are not JSON: %w", err)
+	if err := json.Unmarshal(raw, &rollout); err != nil {
+		return RolloutSample{}, fmt.Errorf("the Rollout is not JSON: %w", err)
 	}
+	sample := RolloutSample{At: at, PodHash: rollout.Status.CurrentPodHash}
+	if rollout.Status.CurrentStepIndex != nil {
+		sample.StepIndex = *rollout.Status.CurrentStepIndex
+	}
+	return sample, nil
+}
+
+// CanaryCompletions reads, from the samples of a Rollout, when each step of the canary of a
+// revision other than from completed: the first read of that revision past the step, by step
+// number from 1. A step completes between that read and the one before it, so the times are
+// as fine as the reads are close. It fails unless the canary reached its last step.
+//
+// The Rollout's status is the record of its progress. Its RolloutStepCompleted Events are
+// not: Kubernetes Events are best effort, and client-go's spam filter keeps 25 events of an
+// object and drops the rest without a word (#1962).
+func CanaryCompletions(samples []RolloutSample, from string, steps int) (map[int]time.Time, error) {
 	completions := map[int]time.Time{}
-	for _, item := range list.Items {
-		m := rolloutStepCompleted.FindStringSubmatch(item.Message)
-		if m == nil {
+	reached := -1
+	for _, s := range samples {
+		if s.PodHash == "" || s.PodHash == from {
 			continue
 		}
-		step, _ := strconv.Atoi(m[1])
-		at := item.LastTimestamp
-		if at.IsZero() {
-			at = item.EventTime
+		reached = max(reached, s.StepIndex)
+		for n := 1; n <= min(s.StepIndex, steps); n++ {
+			if _, ok := completions[n]; !ok {
+				completions[n] = s.At
+			}
 		}
-		if at.Before(since) {
-			continue
-		}
-		if at.After(completions[step]) {
-			completions[step] = at
-		}
+	}
+	if reached < 0 {
+		return completions, fmt.Errorf("no read of the Rollout shows a revision other than %s", from)
+	}
+	if reached < steps {
+		return completions, fmt.Errorf("the canary is at %d of %d steps", reached, steps)
 	}
 	return completions, nil
+}
+
+// KubectlStream starts kubectl with args and returns its standard output as kubectl writes
+// it, and a wait for its exit. Cancelling ctx stops it.
+type KubectlStream func(ctx context.Context, args ...string) (io.ReadCloser, func() error, error)
+
+// HostKubectlStream runs kubectl on the host, as HostKubectl does, without waiting for it to
+// end: for kubectl get --watch.
+func HostKubectlStream(ctx context.Context, args ...string) (io.ReadCloser, func() error, error) {
+	cmd := exec.CommandContext(ctx, "kubectl", args...) //nolint:gosec // the arguments are the journey's own: a context, a namespace and a Rollout name
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, nil, fmt.Errorf("kubectl %s: %w", strings.Join(args, " "), err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, nil, fmt.Errorf("kubectl %s: %w", strings.Join(args, " "), err)
+	}
+	wait := func() error {
+		if err := cmd.Wait(); err != nil {
+			return fmt.Errorf("kubectl %s: %w: %s", strings.Join(args, " "), err, truncate(strings.TrimSpace(stderr.String()), 300))
+		}
+		return nil
+	}
+	return out, wait, nil
+}
+
+// CanaryWatch follows a Rollout until the canary of a new revision reaches its last step.
+type CanaryWatch struct {
+	done        chan struct{}
+	completions map[int]time.Time
+	err         error
+}
+
+// watchRestartPause is how long a watch that ended waits before it watches again.
+const watchRestartPause = time.Second
+
+// WatchRolloutCanary follows Rollout namespace/name on cell with one kubectl get --watch,
+// from now, until a revision other than the one it first reads reaches the last of steps
+// steps, or ctx ends. Each version of the Rollout the API server writes reaches it as it
+// is written, so a step's time is the time its version arrived, and one process serves the
+// whole canary: the host is not asked for a kubectl a read. A watch the server closes is
+// started again. Start it before the deploy: only what it reads counts.
+func WatchRolloutCanary(ctx context.Context, kubectl KubectlStream, cell, namespace, name string, steps int) *CanaryWatch {
+	w := &CanaryWatch{done: make(chan struct{})}
+	ctx, cancel := context.WithCancel(ctx)
+	go func() {
+		defer close(w.done)
+		defer cancel()
+		var samples []RolloutSample
+		from, first := "", true
+		var lastErr error
+		for {
+			out, wait, err := kubectl(ctx, "--context", cell, "-n", namespace, "get", "rollouts.argoproj.io", name, "--watch", "-o", "json")
+			if err == nil {
+				decoder := json.NewDecoder(out)
+				for {
+					var raw json.RawMessage
+					if err = decoder.Decode(&raw); err != nil {
+						break
+					}
+					s, perr := ParseRolloutSample(raw, time.Now())
+					if perr != nil {
+						err = perr
+						break
+					}
+					if first {
+						from, first = s.PodHash, false
+					}
+					samples = append(samples, s)
+					if s.PodHash != from && s.StepIndex >= steps {
+						w.completions, w.err = CanaryCompletions(samples, from, steps)
+						cancel()
+						_ = out.Close()
+						_ = wait()
+						return
+					}
+				}
+				_ = out.Close()
+				if werr := wait(); werr != nil && ctx.Err() == nil {
+					err = werr
+				}
+			}
+			if err != nil && !errors.Is(err, io.EOF) {
+				lastErr = err
+			}
+			select {
+			case <-ctx.Done():
+				w.completions, w.err = CanaryCompletions(samples, from, steps)
+				if w.err == nil {
+					w.err = ctx.Err()
+				}
+				w.err = fmt.Errorf("Rollout %s/%s on %s: %w", namespace, name, cell, w.err)
+				if lastErr != nil {
+					w.err = fmt.Errorf("%w; the watch last ended with: %v", w.err, lastErr)
+				}
+				return
+			case <-time.After(watchRestartPause):
+			}
+		}
+	}()
+	return w
+}
+
+// Wait returns the completions of the canary's steps once the watch ends.
+func (w *CanaryWatch) Wait() (map[int]time.Time, error) {
+	<-w.done
+	return w.completions, w.err
 }
 
 // CheckCanaryPauses checks a canary paused as the platform renders it at percent of the
 // plans' pauses: each declared pause is a plan pause scaled to percent, and the time from the
 // step before a pause to the pause's own completion is that pause, give or take the
-// controller's reconcile. Every step must have completed.
+// controller's reconcile and the time a version of the Rollout takes to reach the watch.
+// Every step must have completed.
 func CheckCanaryPauses(steps []CanaryStep, completions map[int]time.Time, percent int) error {
 	allowed := map[time.Duration]bool{}
 	for _, d := range planCanaryPauses {
@@ -1294,7 +1414,7 @@ func CheckCanaryPauses(steps []CanaryStep, completions map[int]time.Time, percen
 			continue
 		}
 		took := completions[n].Sub(before)
-		// Events carry whole seconds; the controller resumes a pause on its own requeue.
+		// The watch sees each version as written; the controller resumes a pause on its own requeue.
 		low, high := step.Pause-time.Second, step.Pause+10*time.Second+step.Pause/4
 		if took < low || took > high {
 			problems = append(problems, fmt.Sprintf("step %d declares a %s pause and took %s after step %d, outside %s to %s", n, step.Pause, took, n-1, low, high))

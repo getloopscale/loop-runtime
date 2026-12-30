@@ -412,9 +412,30 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		must("step 2: list the secret copies of the tenant on core", err)
 		Expect(SecretCopiesWrittenSince(before, after)).To(BeEmpty(), "setting a secret wrote a copy of its value on core")
 
+		// The redeploy is the app's first canary. The platform renders the plan's pauses at
+		// the environment's share of them (full on preprod, shorter on staging), and the
+		// Rollout must have taken each pause for about as long as it declares: arriving at
+		// ACTIVE alone would pass with the pauses skipped or with a share the API ignored.
+		// The deploy returns once the release is ACTIVE, after the canary, so the Rollout is
+		// watched from before the deploy on: its status is the record of the canary, and its
+		// Events are best effort (#1962).
+		rawPercent := os.Getenv(CanaryPausePercentEnv)
+		percent, err := strconv.Atoi(rawPercent)
+		if err != nil || percent < 1 || percent > 100 {
+			Fail(fmt.Sprintf("step 2: %s=%q, want the platform's canary pause share from 1 to 100", CanaryPausePercentEnv, rawPercent))
+		}
+		namespace := TenantNamespace(target.TenantID, target.Name, ProbeEnvironment)
+		rollout := target.Name + "-" + ProbeApp
+		_, cell, err := RolloutReplicas(ctx, HostKubectl, CellContexts(), namespace, rollout)
+		must("step 2: find the cell that runs Rollout "+namespace+"/"+rollout, err)
+		steps, err := RolloutCanarySteps(ctx, HostKubectl, cell, namespace, rollout)
+		must("step 2: read the canary steps of Rollout "+namespace+"/"+rollout, err)
+		watchCtx, stopWatch := context.WithTimeout(ctx, buildTimeout+releaseTimeout)
+		defer stopWatch()
+		canary := WatchRolloutCanary(watchCtx, HostKubectlStream, cell, namespace, rollout, len(steps))
+
 		// The source did not change, so this build reuses the image: the pods
-		// roll only because the release does. Events carry whole seconds.
-		canaryFrom := time.Now().Add(-2 * time.Second)
+		// roll only because the release does.
 		deploy("step 2", map[string]any{"redeploy_of": buildID})
 
 		for _, name := range []string{firstSecretName, secondSecretName} {
@@ -434,29 +455,14 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			}))
 		}
 
-		// The redeploy is the app's first canary. The platform renders the plan's pauses at
-		// the environment's share of them (full on preprod, shorter on staging), and the
-		// Rollout must have taken each pause for about as long as it declares: arriving at
-		// ACTIVE alone would pass with the pauses skipped or with a share the API ignored.
-		rawPercent := os.Getenv(CanaryPausePercentEnv)
-		percent, err := strconv.Atoi(rawPercent)
-		if err != nil || percent < 1 || percent > 100 {
-			Fail(fmt.Sprintf("step 2: %s=%q, want the platform's canary pause share from 1 to 100", CanaryPausePercentEnv, rawPercent))
+		completions, err := canary.Wait()
+		must(fmt.Sprintf("step 2: Rollout %s/%s reaches the last of its %d canary steps", namespace, rollout, len(steps)), err)
+		stepsAfter, err := RolloutCanarySteps(ctx, HostKubectl, cell, namespace, rollout)
+		must("step 2: read the canary steps of Rollout "+namespace+"/"+rollout+" after the deploy", err)
+		if len(stepsAfter) != len(steps) {
+			Fail(fmt.Sprintf("step 2: the canary had %d steps before the deploy and has %d after it", len(steps), len(stepsAfter)))
 		}
-		namespace := TenantNamespace(target.TenantID, target.Name, ProbeEnvironment)
-		rollout := target.Name + "-" + ProbeApp
-		_, cell, err := RolloutReplicas(ctx, HostKubectl, CellContexts(), namespace, rollout)
-		must("step 2: find the cell that runs Rollout "+namespace+"/"+rollout, err)
-		steps, err := RolloutCanarySteps(ctx, HostKubectl, cell, namespace, rollout)
-		must("step 2: read the canary steps of Rollout "+namespace+"/"+rollout, err)
-		var completions map[int]time.Time
-		must("", WaitFor(ctx, fmt.Sprintf("step 2: Rollout %s/%s records its %d canary steps completed", namespace, rollout, len(steps)), releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
-			completions, err = RolloutStepCompletions(ctx, HostKubectl, cell, namespace, rollout, canaryFrom)
-			if err != nil {
-				return false, err.Error()
-			}
-			return len(completions) >= len(steps), fmt.Sprintf("%d of %d steps completed", len(completions), len(steps))
-		}))
+		steps = stepsAfter
 		By(fmt.Sprintf("step 2: canary steps %+v completed at %v", steps, completions))
 		must(fmt.Sprintf("step 2: the canary of %s/%s takes the plan's pauses at %d%%", namespace, rollout, percent),
 			CheckCanaryPauses(steps, completions, percent))
