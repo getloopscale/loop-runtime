@@ -80,7 +80,7 @@ func finalizerApply(release *loopruntimev1.EnvironmentRelease) *unstructured.Uns
 
 // OperatorConditions are the condition types the operator owns on a release. Every other
 // condition belongs to another writer, and the operator never sends it.
-var OperatorConditions = []string{loopruntimev1.TypeReady, loopruntimev1.TypeReconciling, loopruntimev1.TypeStalled, loopruntimev1.TypeRouteConverged}
+var OperatorConditions = []string{loopruntimev1.TypeReady, loopruntimev1.TypeReconciling, loopruntimev1.TypeStalled, loopruntimev1.TypeRouteConverged, TypeRevisionFieldsOwned}
 
 // ErrNewerStatusSchema is the refusal of a release whose status an operator with a newer
 // status schema wrote: this operator would drop the fields it does not know (see
