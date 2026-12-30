@@ -215,16 +215,26 @@ func (f *componentFixture) ready(t *testing.T) (*metav1.Condition, loopruntimev1
 // EndpointSlice of its Service. The objects are the cluster's, written as the admin.
 func (f *componentFixture) rollOut(t *testing.T, server bool) {
 	t.Helper()
+	ns := f.release.Namespace
+	var svc *corev1.Service
+	if server {
+		svc = serviceOf(t, ns, "app")
+	}
+	f.rollOutInstance(t, deploymentOf(t, ns, "app"), svc, "h1", "10.0.0.1")
+}
+
+// rollOutInstance is rollOut for one instance: its Deployment, and for a server its Service,
+// with the ReplicaSet of the hash given and one pod at ip.
+func (f *componentFixture) rollOutInstance(t *testing.T, dep *appsv1.Deployment, svc *corev1.Service, hash, ip string) {
+	t.Helper()
 	ctx, ns := context.Background(), f.release.Namespace
-	dep := deploymentOf(t, ns, "app")
-	const hash = "h1"
 	tmpl := *dep.Spec.Template.DeepCopy()
 	tmpl.Labels = map[string]string{appsv1.DefaultDeploymentUniqueLabelKey: hash}
 	for k, v := range dep.Spec.Template.Labels {
 		tmpl.Labels[k] = v
 	}
 	rs := &appsv1.ReplicaSet{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "app-" + hash, Labels: tmpl.Labels,
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: dep.Name + "-" + hash, Labels: tmpl.Labels,
 			Annotations:     map[string]string{"deployment.kubernetes.io/revision": "1"},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(dep, appsv1.SchemeGroupVersion.WithKind("Deployment"))}},
 		Spec: appsv1.ReplicaSetSpec{Replicas: ptr.To(int32(1)),
@@ -234,16 +244,16 @@ func (f *componentFixture) rollOut(t *testing.T, server bool) {
 		t.Fatal(err)
 	}
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "app-" + hash + "-a", Labels: tmpl.Labels,
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: dep.Name + "-" + hash + "-a", Labels: tmpl.Labels,
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}},
 		Spec: tmpl.Spec,
 	}
 	if err := admin.Create(ctx, pod); err != nil {
 		t.Fatal(err)
 	}
-	pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.1", PodIPs: []corev1.PodIP{{IP: "10.0.0.1"}},
+	pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, PodIP: ip, PodIPs: []corev1.PodIP{{IP: ip}},
 		Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}, {Type: corev1.ContainersReady, Status: corev1.ConditionTrue}},
-		ContainerStatuses: []corev1.ContainerStatus{{Name: "app", Image: appImage, ImageID: appImageID, Ready: true,
+		ContainerStatuses: []corev1.ContainerStatus{{Name: "app", Image: tmpl.Spec.Containers[0].Image, ImageID: tmpl.Spec.Containers[0].Image, Ready: true,
 			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}}
 	if err := admin.Status().Update(ctx, pod); err != nil {
 		t.Fatal(err)
@@ -259,16 +269,15 @@ func (f *componentFixture) rollOut(t *testing.T, server bool) {
 	if err := admin.Status().Update(ctx, dep); err != nil {
 		t.Fatal(err)
 	}
-	if !server {
+	if svc == nil {
 		return
 	}
-	svc := serviceOf(t, ns, "app")
 	slice := &discoveryv1.EndpointSlice{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "app-x", Labels: map[string]string{discoveryv1.LabelServiceName: svc.Name},
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: svc.Name + "-x", Labels: map[string]string{discoveryv1.LabelServiceName: svc.Name},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(svc, corev1.SchemeGroupVersion.WithKind("Service"))}},
 		AddressType: discoveryv1.AddressTypeIPv4,
 		Ports:       []discoveryv1.EndpointPort{{Name: ptr.To("http"), Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(int32(8080))}},
-		Endpoints: []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.1"}, Conditions: discoveryv1.EndpointConditions{Ready: ptr.To(true)},
+		Endpoints: []discoveryv1.Endpoint{{Addresses: []string{ip}, Conditions: discoveryv1.EndpointConditions{Ready: ptr.To(true)},
 			TargetRef: &corev1.ObjectReference{Kind: "Pod", Namespace: ns, Name: pod.Name, UID: pod.UID}}},
 	}
 	if err := admin.Create(ctx, slice); err != nil {
