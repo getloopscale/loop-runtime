@@ -73,6 +73,11 @@ spec:
             # The routers the route probe asks (B27), where rbac-cell-delivery.yaml grants the
             # operator its port forwards.
             - --router-namespace={{ .Values.cellDelivery.routerNamespace }}
+            # The routers' preview entry point, where the route probe asks a candidate server's
+            # twin, and the TLSOption the twins name (#1967): the router chart's, held equal by
+            # router_preview_entry_point_test.go.
+            - --router-preview-port={{ .Values.cellDelivery.routerPreviewPort }}
+            - --router-preview-tls-option={{ .Values.cellDelivery.routerPreviewTLSOption }}
             - --health-probe-bind-address=:8081
           ports:
             - name: health
