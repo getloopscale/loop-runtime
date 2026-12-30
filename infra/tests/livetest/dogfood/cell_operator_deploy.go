@@ -31,6 +31,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
 
 const (
@@ -775,6 +777,73 @@ func (r BarrierRecord) FencedByLeader(leader int64) error {
 		return errors.New("the barrier record: " + strings.Join(problems, "; "))
 	}
 	return nil
+}
+
+// ServicesControlledBy returns the names of the Services of a Service list whose controller
+// is OwnershipRoot root: the Services of the workload instance the root holds.
+func ServicesControlledBy(raw, root string) ([]string, error) {
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Name            string `json:"name"`
+				OwnerReferences []struct {
+					Kind       string `json:"kind"`
+					Name       string `json:"name"`
+					Controller *bool  `json:"controller"`
+				} `json:"ownerReferences"`
+			} `json:"metadata"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		return nil, fmt.Errorf("the Service list is not JSON: %w", err)
+	}
+	var names []string
+	for _, item := range list.Items {
+		for _, ref := range item.Metadata.OwnerReferences {
+			if ref.Controller != nil && *ref.Controller && ref.Kind == "OwnershipRoot" && ref.Name == root {
+				names = append(names, item.Metadata.Name)
+			}
+		}
+	}
+	return names, nil
+}
+
+// PreviewRoutesTo returns, of an IngressRoute list, the routes on the preview entry point
+// alone (the twins the cell derives to prove a candidate, cellapi.PreviewEntryPoint) that lead
+// to one of services, as "<IngressRoute> -> <Service>".
+func PreviewRoutesTo(raw string, services []string) ([]string, error) {
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Spec struct {
+				EntryPoints []string `json:"entryPoints"`
+				Routes      []struct {
+					Services []struct {
+						Name string `json:"name"`
+					} `json:"services"`
+				} `json:"routes"`
+			} `json:"spec"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		return nil, fmt.Errorf("the IngressRoute list is not JSON: %w", err)
+	}
+	var found []string
+	for _, item := range list.Items {
+		if !slices.Equal(item.Spec.EntryPoints, []string{cellapi.PreviewEntryPoint}) {
+			continue
+		}
+		for _, route := range item.Spec.Routes {
+			for _, svc := range route.Services {
+				if slices.Contains(services, svc.Name) {
+					found = append(found, item.Metadata.Name+" -> "+svc.Name)
+				}
+			}
+		}
+	}
+	return found, nil
 }
 
 // pullFailures are the reasons a container waits with when its image did not pull.
