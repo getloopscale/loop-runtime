@@ -11,24 +11,43 @@ import (
 	"testing"
 )
 
-// rebootHarness is a deploy harness whose emulator lists only the clusters given, whose boot id
-// is bootID, and whose systemctl records each call.
-func rebootHarness(t *testing.T, clusters string) (h *deployHarness, systemctlCalls, bootID string) {
+// rebootHarness is a deploy harness whose emulator lists only the clusters given, and whose
+// systemctl records each call and answers the monotonic timestamps of the emulator's start and
+// of the rebuild's last exit from the two files it returns. They start as after a reboot: the
+// emulator started this boot, and no rebuild ran yet.
+func rebootHarness(t *testing.T, clusters string) (h *deployHarness, systemctlCalls, emulatorStarted, rebuildEnded string) {
 	t.Helper()
 	h = newDeployHarness(t)
 	h.clusters = &clusters
-	systemctlCalls = filepath.Join(t.TempDir(), "systemctl-calls")
-	systemctl := filepath.Join(t.TempDir(), "fake-systemctl")
-	if err := os.WriteFile(systemctl, []byte(fmt.Sprintf("#!/usr/bin/env bash\necho \"$*\" >> %q\n", systemctlCalls)), 0o755); err != nil {
+	dir := t.TempDir()
+	systemctlCalls = filepath.Join(dir, "systemctl-calls")
+	emulatorStarted = filepath.Join(dir, "emulator-started")
+	rebuildEnded = filepath.Join(dir, "rebuild-ended")
+	writeTimestamp(t, emulatorStarted, "40000000")
+	writeTimestamp(t, rebuildEnded, "0")
+	systemctl := filepath.Join(dir, "fake-systemctl")
+	script := fmt.Sprintf(`#!/usr/bin/env bash
+echo "$*" >> %q
+case "$*" in
+  "show --property=ActiveEnterTimestampMonotonic --value aws-emulator.service") cat %q ;;
+  "show --property=ExecMainExitTimestampMonotonic --value loop-runtime-staging-rebuild.service") cat %q ;;
+esac
+`, systemctlCalls, emulatorStarted, rebuildEnded)
+	if err := os.WriteFile(systemctl, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	bootID = filepath.Join(t.TempDir(), "boot_id")
-	if err := os.WriteFile(bootID, []byte("boot-1\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	h.extraEnv = append(h.extraEnv, "DEPLOY_SYSTEMCTL="+systemctl, "DEPLOY_BOOT_ID_FILE="+bootID)
-	return h, systemctlCalls, bootID
+	h.extraEnv = append(h.extraEnv, "DEPLOY_SYSTEMCTL="+systemctl)
+	return h, systemctlCalls, emulatorStarted, rebuildEnded
 }
+
+func writeTimestamp(t *testing.T, path, microseconds string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(microseconds+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const allStagingClusters = "loop-runtime-staging-core\nloop-runtime-staging-build\nloop-runtime-staging-cell-0\nloop-runtime-staging-cell-1\nloop-runtime-staging-secrets\n"
 
 func rebuildStarts(calls string) int {
 	return strings.Count(readOrEmpty(calls), "start --no-block loop-runtime-staging-rebuild.service")
@@ -47,7 +66,7 @@ func headStates(h *deployHarness) []string {
 // After a host reboot the emulator has no clusters. The deploy does not run the platform into
 // "No cluster found": it names the cause on the head and starts the rebuild (#1960).
 func TestStagingDeployStartsTheRebuildWhenTheClustersAreGone(t *testing.T) {
-	h, calls, _ := rebootHarness(t, "")
+	h, calls, _, _ := rebootHarness(t, "")
 	h.commit(stagingPins + "# change\n")
 	h.artifactsRun("completed", "success")
 
@@ -61,8 +80,8 @@ func TestStagingDeployStartsTheRebuildWhenTheClustersAreGone(t *testing.T) {
 	if calls := h.deployedTags(); len(calls) != 0 {
 		t.Errorf("the platform ran %d times on clusters that do not exist", len(calls))
 	}
-	if !strings.Contains(out, "loop-runtime-staging-core") || !strings.Contains(out, "host reboot") {
-		t.Errorf("the log does not name the missing clusters and the reboot:\n%s", out)
+	if !strings.Contains(out, "loop-runtime-staging-core") || !strings.Contains(out, "as after a restart of it or of the host") {
+		t.Errorf("the log does not name the missing clusters and the restart:\n%s", out)
 	}
 	if got := headStates(h); len(got) != 1 || got[0] != "failure" {
 		t.Errorf("staging/deploy on the head is %v, want one failure that names the rebuild", got)
@@ -75,7 +94,7 @@ func TestStagingDeployStartsTheRebuildWhenTheClustersAreGone(t *testing.T) {
 // A head deployed before the reboot is already handled, and a run that stopped there would
 // leave staging down until 06:00.
 func TestStagingDeployStartsTheRebuildForAHeadItAlreadyHandled(t *testing.T) {
-	h, calls, _ := rebootHarness(t, "loop-runtime-staging-core\nloop-runtime-staging-build\nloop-runtime-staging-cell-0\nloop-runtime-staging-cell-1\nloop-runtime-staging-secrets\n")
+	h, calls, _, _ := rebootHarness(t, allStagingClusters)
 	h.commit(stagingPins + "# change\n")
 	h.artifactsRun("completed", "success")
 	if out, err := h.deploy(); err != nil {
@@ -90,7 +109,7 @@ func TestStagingDeployStartsTheRebuildForAHeadItAlreadyHandled(t *testing.T) {
 }
 
 func TestStagingDeployStartsTheRebuildWhenOneClusterIsGone(t *testing.T) {
-	h, calls, _ := rebootHarness(t, "loop-runtime-staging-core\nloop-runtime-staging-build\nloop-runtime-staging-cell-0\nloop-runtime-staging-secrets\n")
+	h, calls, _, _ := rebootHarness(t, "loop-runtime-staging-core\nloop-runtime-staging-build\nloop-runtime-staging-cell-0\nloop-runtime-staging-secrets\n")
 	h.commit(stagingPins + "# change\n")
 	h.artifactsRun("completed", "success")
 
@@ -101,35 +120,74 @@ func TestStagingDeployStartsTheRebuildWhenOneClusterIsGone(t *testing.T) {
 }
 
 // A rebuild that did not bring the clusters back is not started again every five minutes: the
-// next run of the same boot fails, and a later boot may start one again.
-func TestStagingDeployStartsOneRebuildABoot(t *testing.T) {
-	h, calls, bootID := rebootHarness(t, "")
+// rebuild ended after the emulator started (it restarts the emulator itself), so the next run
+// fails instead.
+func TestStagingDeployDoesNotStartAnotherRebuildAfterOneLeftTheClustersGone(t *testing.T) {
+	h, calls, emulatorStarted, rebuildEnded := rebootHarness(t, "")
 	h.commit(stagingPins + "# change\n")
 	h.artifactsRun("completed", "success")
 	h.deploy()
+	writeTimestamp(t, emulatorStarted, "41000000")
+	writeTimestamp(t, rebuildEnded, "90000000")
 
 	out, err := h.deploy()
 	if exitStatus(err) != 1 {
-		t.Fatalf("the second run of a boot whose rebuild did not bring the clusters back exited %d, want 1:\n%s", exitStatus(err), out)
+		t.Fatalf("a run after a rebuild that left the clusters gone exited %d, want 1:\n%s", exitStatus(err), out)
 	}
 	if n := rebuildStarts(calls); n != 1 {
-		t.Fatalf("the same boot started %d rebuilds, want 1", n)
+		t.Fatalf("%d rebuilds were started, want the first one only", n)
 	}
-	if !strings.Contains(out, "still gone after the rebuild this boot started") {
-		t.Errorf("the failure does not say the rebuild did not bring the clusters back:\n%s", out)
+	if !strings.Contains(out, "still gone after the last rebuild") {
+		t.Errorf("the failure does not say the last rebuild left the clusters gone:\n%s", out)
 	}
-	if err := os.WriteFile(bootID, []byte("boot-2\n"), 0o644); err != nil {
-		t.Fatal(err)
+}
+
+// The emulator loses its clusters on any restart, not only on a reboot: a crash, an OOM kill or
+// an update restarts it within the same boot, after the last rebuild ended. Each such restart
+// gets a rebuild.
+func TestStagingDeployStartsARebuildForEachRestartOfTheEmulator(t *testing.T) {
+	h, calls, emulatorStarted, rebuildEnded := rebootHarness(t, "")
+	h.commit(stagingPins + "# change\n")
+	h.artifactsRun("completed", "success")
+	h.deploy()
+	writeTimestamp(t, emulatorStarted, "41000000")
+	writeTimestamp(t, rebuildEnded, "90000000")
+	all := allStagingClusters
+	h.clusters = &all
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("the deploy after the rebuild failed: %v\n%s", err, out)
 	}
-	if out, err := h.deploy(); err != nil || rebuildStarts(calls) != 2 {
-		t.Fatalf("a new boot with the clusters gone: exit %v, %d rebuilds started, want 2:\n%s", err, rebuildStarts(calls), out)
+
+	none := ""
+	h.clusters = &none
+	writeTimestamp(t, emulatorStarted, "120000000")
+	out, err := h.deploy()
+	if err != nil || rebuildStarts(calls) != 2 {
+		t.Fatalf("a restart of the emulator in the same boot, after the rebuild: exit %v, %d rebuilds started, want 2:\n%s", err, rebuildStarts(calls), out)
+	}
+	if !strings.Contains(out, "started after the last rebuild ended") {
+		t.Errorf("the log does not say why the rebuild was started:\n%s", out)
+	}
+}
+
+// Without the emulator's start there is no telling whether the last rebuild already saw it: the
+// run fails rather than guess either way.
+func TestStagingDeployFailsWhenTheEmulatorsStartCannotBeRead(t *testing.T) {
+	h, calls, emulatorStarted, _ := rebootHarness(t, "")
+	writeTimestamp(t, emulatorStarted, "")
+	h.commit(stagingPins + "# change\n")
+	h.artifactsRun("completed", "success")
+
+	out, err := h.deploy()
+	if exitStatus(err) != 1 || rebuildStarts(calls) != 0 || !strings.Contains(out, "could not read ActiveEnterTimestampMonotonic of aws-emulator.service") {
+		t.Fatalf("no emulator start: exit %d and %d rebuilds, want 1 and none, naming the property:\n%s", exitStatus(err), rebuildStarts(calls), out)
 	}
 }
 
 // An emulator that does not answer is not taken for one without clusters: a rebuild tears
 // staging down, so only a listing that worked can start one.
 func TestStagingDeployFailsWithoutARebuildWhenTheEmulatorDoesNotAnswer(t *testing.T) {
-	h, calls, _ := rebootHarness(t, "")
+	h, calls, _, _ := rebootHarness(t, "")
 	h.clustersExit = "255"
 	h.commit(stagingPins + "# change\n")
 	h.artifactsRun("completed", "success")

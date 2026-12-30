@@ -102,10 +102,10 @@ STAGING_CLUSTERS="${DEPLOY_STAGING_CLUSTERS:-loop-runtime-staging-core loop-runt
 CLUSTERS_CMD="${DEPLOY_CLUSTERS_CMD:-}"
 EMULATOR_HOME="${DEPLOY_EMULATOR_HOME:-/var/lib/aws-emulator}"
 EMULATOR_PORT="${DEPLOY_EMULATOR_PORT:-9597}"
-# The rebuild unit a deploy starts when the clusters are gone, and the file holding the id of
-# this boot, which says whether this boot already started one.
+# The rebuild unit a deploy starts when the clusters are gone, and the emulator's unit. The
+# emulator loses its clusters on any restart, a reboot or a crash within one boot alike.
 REBUILD_UNIT=loop-runtime-staging-rebuild.service
-BOOT_ID_FILE="${DEPLOY_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}"
+EMULATOR_UNIT="${DEPLOY_EMULATOR_UNIT:-aws-emulator.service}"
 
 CHECKOUT="$STATE_DIR/checkout"
 LOGS="$STATE_DIR/logs"
@@ -210,28 +210,42 @@ emulator_clusters() {
     aws eks list-clusters --query 'clusters[]' --output text | tr '\t' '\n'
 }
 
-# ensure_clusters <sha>: stops the run when a staging cluster is gone, as after a host reboot,
-# where the emulator comes back with none. Every deploy failed on it until someone rebuilt
-# staging, and a head already handled was not even tried (#1960). The first such run of a boot
-# reports it on the head and starts the rebuild, which takes the lock once this run releases it
-# and hands the head back to the deploy timer when it is done. A later run of the same boot
-# that still finds a cluster gone fails: the rebuild did not bring it back, and starting
-# another one every five minutes would hide that.
+# monotonic <property> <unit>: a unit's monotonic timestamp, in microseconds since this boot;
+# 0 when it has none this boot.
+monotonic() {
+  local value
+  value=$($SYSTEMCTL show --property="$1" --value "$2") && [[ "$value" =~ ^[0-9]+$ ]] \
+    || fail "could not read $1 of $2 (got '${value:-}')"
+  echo "$value"
+}
+
+# ensure_clusters <sha>: stops the run when a staging cluster is gone, as after a host reboot or
+# any other restart of the emulator, which comes back with none. Every deploy failed on it until
+# someone rebuilt staging, and a head already handled was not even tried (#1960).
+#
+# When the emulator started after the last rebuild ended, something other than a rebuild
+# restarted it: the run reports it on the head and starts the rebuild, which takes the lock once
+# this run releases it and hands the head back to the deploy timer when it is done. A reboot
+# counts, since systemd forgets the rebuild's last exit with the boot. When the emulator started
+# before the last rebuild ended, that rebuild left it without the clusters: the run fails, and
+# starts no other rebuild, which would run again every time this one failed. A rebuild never
+# runs during a deploy: both hold the same lock.
 ensure_clusters() {
-  local listed missing="" cluster boot marker="$STATE_DIR/rebuild-requested"
-  listed=$(emulator_clusters) || fail "could not list the emulator's EKS clusters; is aws-emulator.service running?"
+  local listed missing="" cluster emulator_started rebuild_ended
+  listed=$(emulator_clusters) || fail "could not list the emulator's EKS clusters; is $EMULATOR_UNIT running?"
   for cluster in $STAGING_CLUSTERS; do
     grep -qxF "$cluster" <<<"$listed" || missing+=" $cluster"
   done
   [[ -z "$missing" ]] && return 0
-  boot=$(tr -d '[:space:]' <"$BOOT_ID_FILE") || fail "could not read the boot id from $BOOT_ID_FILE"
-  if [[ -f "$marker" && "$(<"$marker")" == "$boot" ]]; then
-    status "$1" failure "clusters still gone after the rebuild this boot started:$missing"
-    fail "${1:0:7}: the EKS clusters$missing are still gone after the rebuild this boot started; see the rebuild log in $LOGS"
+  emulator_started=$(monotonic ActiveEnterTimestampMonotonic "$EMULATOR_UNIT")
+  rebuild_ended=$(monotonic ExecMainExitTimestampMonotonic "$REBUILD_UNIT")
+  (( emulator_started > 0 )) || fail "${1:0:7}: the EKS clusters$missing are gone and $EMULATOR_UNIT has not started this boot"
+  if (( emulator_started <= rebuild_ended )); then
+    status "$1" failure "clusters still gone after the last rebuild:$missing"
+    fail "${1:0:7}: the EKS clusters$missing are still gone after the last rebuild, which ended after $EMULATOR_UNIT started; see the rebuild log in $LOGS"
   fi
-  log "${1:0:7}: the EKS clusters$missing are gone, as after a host reboot: starting $REBUILD_UNIT"
-  status "$1" failure "staging lost its clusters (host reboot?); rebuild started"
-  { echo "$boot" >"$marker.new" && mv -f "$marker.new" "$marker"; } || fail "could not write $marker"
+  log "${1:0:7}: the EKS clusters$missing are gone, and $EMULATOR_UNIT started after the last rebuild ended, as after a restart of it or of the host: starting $REBUILD_UNIT"
+  status "$1" failure "staging lost its clusters (emulator or host restart); rebuild started"
   $SYSTEMCTL start --no-block "$REBUILD_UNIT" || fail "could not start $REBUILD_UNIT"
   exit 0
 }
