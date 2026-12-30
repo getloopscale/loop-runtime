@@ -326,7 +326,9 @@ func TestRepoRoot_resolves_from_anywhere(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RepoRoot from /tmp: %v", err)
 	}
-	if !strings.Contains(root, "/loop-runtime") {
-		t.Errorf("expected root to contain /loop-runtime, got %s", root)
+	// The checkout's directory has any name (loop-runtime in CI, /work in a heavy-run job): the
+	// root is the one that holds the charts.
+	if _, err := os.Stat(filepath.Join(root, "charts", "loop-runtime-crds", "Chart.yaml")); err != nil {
+		t.Errorf("RepoRoot from /tmp = %s, which holds no charts/loop-runtime-crds: %v", root, err)
 	}
 }
