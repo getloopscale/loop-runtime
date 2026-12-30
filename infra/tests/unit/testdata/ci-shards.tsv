@@ -1073,6 +1073,7 @@
 0	TestTheGateDefersTheKindMutantsToCIAndSaysSo	0.25
 0	TestTheGatePlansTheShardsCIGivesTheMutantsTheHeadReaches	0.40
 0	TestTheGateRunsTheMutantsTheHeadReaches	0.60
+0	TestTheGateCannotPlanAPackageGoListCannotLoad	0.30
 0	TestTheGateGivesOpsTheWholeHistoryOfTheBase	0.20
 0	TestTheGateGivesTheOperatorsAndDatabasePartsAFloorOfFiveCPUs	0.50
 0	TestTheGateStopsWhenASuiteCannotStart	0.20

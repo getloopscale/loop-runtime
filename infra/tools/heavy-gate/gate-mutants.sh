@@ -24,17 +24,21 @@ list=$root/node_modules/.gate-changed-files
 [ -f "$list" ] || { echo "gate-mutants.sh: no list of the files the head changes ($list)" >&2; exit 2; }
 
 reach() {
-  local pkg dir path f changed=() reads tags verb
+  local pkg dir dirs path f changed=() reads tags verb
   mapfile -t changed < <(grep -v '^$' "$list" || [ $? = 1 ])
   [ "${#changed[@]}" -gt 0 ] || return 0
   cd "$root/operators"
   while read -r pkg; do
     tags="" verb=run
     if grep -qx '//go:build kind' "$pkg/mutation_test.go"; then tags=kind verb=defer; fi
+    # go list on its own, so its failure is not lost in a pipeline; without VCS stamping, since
+    # the gate's tree is an archive with no .git.
+    dirs=$(go list -buildvcs=false -tags "$tags" -deps -test -f '{{.Dir}}' "./$pkg") ||
+      { echo "gate-mutants.sh: cannot list what the tests of operators/$pkg read" >&2; exit 2; }
     reads=$(
-      go list -tags "$tags" -deps -test -f '{{.Dir}}' "./$pkg" | while read -r dir; do
+      while read -r dir; do
         [[ $dir == "$root/"* ]] && echo "${dir#"$root"/}/"
-      done
+      done <<< "$dirs"
       # grep exits 1 when the tests name no such file, which is no error.
       { grep -ohE '"[^"]+[.](yaml|yml|json|tpl|gotmpl|sh|txt)"' "$pkg"/*_test.go || [ $? = 1 ]; } | tr -d '"' | while read -r path; do
         f=$(realpath -m "$pkg/$path") && [[ $f == "$root/"* ]] && echo "${f#"$root"/}"

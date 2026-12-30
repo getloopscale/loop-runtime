@@ -209,3 +209,17 @@ func TestTheGateRunsTheMutantsTheHeadReaches(t *testing.T) {
 		}
 	}
 }
+
+// A package whose imports go list cannot load leaves the gate unable to tell what its mutants
+// read: gate-mutants.sh fails, naming it, rather than leaving the package out of the plan.
+func TestTheGateCannotPlanAPackageGoListCannotLoad(t *testing.T) {
+	g := gateMutantsTree(t, "operators/internal/guard/guard.go")
+	g.write(".github/workflows/ci.yml", gateCIMatrix)
+	g.write("operators/internal/guard/broken_test.go", "package guard\n\nimport _ \"github.com/getloopscale/loop-runtime/operators/internal/missing\"\n")
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "tools", "heavy-gate", "gate-mutants.sh"), "plan", g.dir)
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off")
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "cannot list what the tests of operators/internal/guard read") {
+		t.Errorf("gate-mutants.sh plan over a package go list cannot load = %q (%v), want a failure naming it", out, err)
+	}
+}
