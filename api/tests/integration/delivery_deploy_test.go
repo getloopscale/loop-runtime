@@ -462,6 +462,38 @@ func TestDeployOfARecoveringEnvironmentIsRefusedWithRetryAfter(t *testing.T) {
 	})
 }
 
+// A registered environment whose deletion was recorded takes no deploy: the outbox refuses
+// it (LD040), nothing of the deploy is left, and the answer is a 409 PROJECT_BEING_DELETED
+// with no Retry-After, which the build orchestrator ends the build on instead of retrying.
+func TestDeployOfAnEnvironmentBeingDeletedIsRefusedAsAConflict(t *testing.T) {
+	eachDeployPool(t, func(t *testing.T, f deployFixture) {
+		build, result := f.completedBuild(t, "shop", "deleting")
+		env := f.registered(t, build)
+		f.deleteEnvironment(t, deletionRequest(env, uuid.NewString(), "deploy-after-delete"))
+		operations := f.operationsOfTenant(t)
+
+		err := f.router.Activate(asTenant(doutTenant), build, result)
+		if !errors.Is(err, ports.ErrDeliveryEnvironmentDeleting) || !errors.Is(err, loopruntimeerrors.ErrProjectBeingDeleted) {
+			t.Fatalf("activation = %v, want the environment being deleted", err)
+		}
+		if errors.Is(err, deploycontracts.ErrActivationAlreadyHandled) {
+			t.Fatal("the activator ended the deploy itself; the orchestrator fails the build with the refusal's code")
+		}
+		if got := errorshttp.Status(err); got != http.StatusConflict {
+			t.Fatalf("status = %d, want 409", got)
+		}
+		if _, ok := errorshttp.RetryAfterSeconds(err); ok {
+			t.Fatal("the refusal carries a Retry-After; a deleted environment never takes the deploy")
+		}
+		if ids, _ := f.releasesOf(t, build.ID); len(ids) != 0 {
+			t.Fatalf("releases after the refusal = %v, want none", ids)
+		}
+		if n := f.operationsOfTenant(t); n != operations {
+			t.Fatalf("operations after the refusal = %d, want the %d of the deletion", n, operations)
+		}
+	})
+}
+
 // Two deploys asked at once while another operation runs both wait: the environment's lock
 // orders them, the later one supersedes the earlier, and the outbox still holds the one
 // command of the operation in flight.

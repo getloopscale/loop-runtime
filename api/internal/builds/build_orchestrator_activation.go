@@ -80,8 +80,9 @@ func (o *BuildOrchestrator) deliveredDespiteConflict(ctx context.Context, build 
 
 // failOnRefusedDelivery fails a build whose deploy the delivery outbox refused, with the
 // refusal's code in the build.failed event and its code and message in the build's error.
-// Neither refusal is transient: a recovering environment takes no deploy until an operator
-// compared its cell, and an operation that asked for another release asks for it again.
+// No refusal is transient: a recovering environment takes no deploy until an operator
+// compared its cell, an operation that asked for another release asks for it again, and an
+// environment whose deletion was recorded never takes another deploy.
 // Retrying would emit deploy.sync_failed on every tick and end on the attempt cap with a
 // message that names neither.
 func (o *BuildOrchestrator) failOnRefusedDelivery(ctx context.Context, build *db.Build, activationErr error) bool {
@@ -91,6 +92,8 @@ func (o *BuildOrchestrator) failOnRefusedDelivery(ctx context.Context, build *db
 		code = events.FailureEnvironmentRecovering
 	case errors.Is(activationErr, ports.ErrDeliveryOperationConflict):
 		code = events.FailureDeliveryConflict
+	case errors.Is(activationErr, ports.ErrDeliveryEnvironmentDeleting):
+		code = events.FailureEnvironmentDeleted
 	default:
 		return false
 	}

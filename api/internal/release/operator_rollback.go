@@ -249,6 +249,13 @@ func operatorRollbackRefusal(req RollbackRequest, err error) error {
 				req.ProjectID, req.Environment),
 			Cause: err,
 		}
+	case errors.Is(err, ports.ErrDeliveryEnvironmentDeleting):
+		return &loopruntimeerrors.LoopRuntimeError{
+			Code: loopruntimeerrors.ErrProjectBeingDeleted.Code,
+			Message: fmt.Sprintf("%s/%s is being deleted; the rollback was not asked for",
+				req.ProjectID, req.Environment),
+			Cause: err,
+		}
 	case errors.As(err, &coded):
 		return err
 	}
