@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -155,7 +156,7 @@ func newRegistryHost(t *testing.T) registryHost {
 	config := "TRUST_ANCHOR_ARN=arn:aws:rolesanywhere:us-east-1:303316376572:trust-anchor/a\n" +
 		"PROFILE_ARN=arn:aws:rolesanywhere:us-east-1:303316376572:profile/r\n" +
 		"ROLE_ARN=arn:aws:iam::303316376572:role/loopscale/loop-runtime-prod-host/loop-runtime-prod-host-registry-reader\n" +
-		"REGISTRY=" + registryTestHost + "\nSECRET_NAMESPACE=loop-runtime-system\nSECRET_NAME=ecr-pull\n"
+		"REGISTRY=" + registryTestHost + "\nSECRET_NAMESPACES=\"loop-runtime-system loop-runtime-data-plane\"\nSECRET_NAME=ecr-pull\n"
 	if err := os.WriteFile(h.path("etc/loopscale-prod/registry-credentials.env"), []byte(config), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -191,33 +192,48 @@ func TestRegistryRefreshWritesTheECRLoginToThePullSecret(t *testing.T) {
 	if err != nil {
 		t.Fatalf("refresh: %v\n%s", err, out)
 	}
-	var secret struct {
-		Kind     string `json:"kind"`
-		Type     string `json:"type"`
-		Metadata struct {
-			Name      string `json:"name"`
-			Namespace string `json:"namespace"`
-		} `json:"metadata"`
-		Data map[string]string `json:"data"`
+	// One login, the same Secret in each namespace whose pods pull from ECR: the console's in
+	// loop-runtime-system and the data-plane services' in loop-runtime-data-plane.
+	var list struct {
+		Kind  string `json:"kind"`
+		Items []struct {
+			Kind     string `json:"kind"`
+			Type     string `json:"type"`
+			Metadata struct {
+				Name      string `json:"name"`
+				Namespace string `json:"namespace"`
+			} `json:"metadata"`
+			Data map[string]string `json:"data"`
+		} `json:"items"`
 	}
-	if err := json.Unmarshal([]byte(h.stub.file("applied")), &secret); err != nil {
-		t.Fatalf("kubectl was not given a Secret: %v", err)
+	if err := json.Unmarshal([]byte(h.stub.file("applied")), &list); err != nil || list.Kind != "List" {
+		t.Fatalf("kubectl was not given a List of Secrets: %v", err)
 	}
-	if secret.Kind != "Secret" || secret.Type != "kubernetes.io/dockerconfigjson" || secret.Metadata.Namespace != "loop-runtime-system" || secret.Metadata.Name != "ecr-pull" {
-		t.Fatalf("applied %s of type %s %s/%s", secret.Kind, secret.Type, secret.Metadata.Namespace, secret.Metadata.Name)
+	namespaces := []string{}
+	for _, secret := range list.Items {
+		namespaces = append(namespaces, secret.Metadata.Namespace)
+		if secret.Kind != "Secret" || secret.Type != "kubernetes.io/dockerconfigjson" || secret.Metadata.Name != "ecr-pull" {
+			t.Fatalf("applied %s of type %s %s/%s", secret.Kind, secret.Type, secret.Metadata.Namespace, secret.Metadata.Name)
+		}
+		raw, _ := base64.StdEncoding.DecodeString(secret.Data[".dockerconfigjson"])
+		var config struct {
+			Auths map[string]struct {
+				Auth string `json:"auth"`
+			} `json:"auths"`
+		}
+		if err := json.Unmarshal(raw, &config); err != nil {
+			t.Fatalf("%s: .dockerconfigjson is not a Docker config: %v", secret.Metadata.Namespace, err)
+		}
+		auth, _ := base64.StdEncoding.DecodeString(config.Auths[registryTestHost].Auth)
+		if string(auth) != "AWS:"+registryTestPassword || len(config.Auths) != 1 {
+			t.Errorf("%s: the Docker config must hold ECR's login for %s alone", secret.Metadata.Namespace, registryTestHost)
+		}
 	}
-	raw, _ := base64.StdEncoding.DecodeString(secret.Data[".dockerconfigjson"])
-	var config struct {
-		Auths map[string]struct {
-			Auth string `json:"auth"`
-		} `json:"auths"`
+	if want := []string{"loop-runtime-system", "loop-runtime-data-plane"}; !slices.Equal(namespaces, want) {
+		t.Errorf("the pull Secret went to %v, want %v", namespaces, want)
 	}
-	if err := json.Unmarshal(raw, &config); err != nil {
-		t.Fatalf(".dockerconfigjson is not a Docker config: %v", err)
-	}
-	auth, _ := base64.StdEncoding.DecodeString(config.Auths[registryTestHost].Auth)
-	if string(auth) != "AWS:"+registryTestPassword || len(config.Auths) != 1 {
-		t.Errorf("the Docker config must hold ECR's login for %s alone", registryTestHost)
+	if got := h.ecr.calls; got != 1 {
+		t.Errorf("ECR was asked for %d logins, want one for every namespace", got)
 	}
 	calls := h.stub.calls()
 	if !strings.Contains(calls, "--role-arn arn:aws:iam::303316376572:role/loopscale/loop-runtime-prod-host/loop-runtime-prod-host-registry-reader") || !strings.Contains(calls, "--session-duration 3600") {
@@ -307,7 +323,7 @@ func TestRegistryInstallTimerInstallsTheVersionedConfig(t *testing.T) {
 	if err != nil || string(got) != string(want) {
 		t.Fatalf("installed config differs from infra/prod-host/registry-credentials.env: %v", err)
 	}
-	for _, key := range []string{"TRUST_ANCHOR_ARN=arn:aws:rolesanywhere:", "PROFILE_ARN=arn:aws:rolesanywhere:", "ROLE_ARN=arn:aws:iam::", "REGISTRY=303316376572.dkr.ecr.us-east-1.amazonaws.com", "SECRET_NAMESPACE=loop-runtime-system", "SECRET_NAME=ecr-pull"} {
+	for _, key := range []string{"TRUST_ANCHOR_ARN=arn:aws:rolesanywhere:", "PROFILE_ARN=arn:aws:rolesanywhere:", "ROLE_ARN=arn:aws:iam::", "REGISTRY=303316376572.dkr.ecr.us-east-1.amazonaws.com", `SECRET_NAMESPACES="loop-runtime-system loop-runtime-data-plane"`, "SECRET_NAME=ecr-pull"} {
 		if !strings.Contains(string(got), "\n"+key) {
 			t.Errorf("the config sets no %s", key)
 		}

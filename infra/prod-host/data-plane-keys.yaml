@@ -42,7 +42,7 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get"]
-    resourceNames: ["looptrace"]
+    resourceNames: ["looptrace", "loopprompt", "loopguardrails"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -67,7 +67,7 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get", "update"]
-    resourceNames: ["looptrace-platform-admin"]
+    resourceNames: ["looptrace-platform-admin", "loopprompt-platform-admin", "loopguardrails-platform-admin"]
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create"]

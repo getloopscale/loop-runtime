@@ -1246,13 +1246,13 @@ releases:
     values:
 {{- if and .Values.profile.loopRuntimeCloud (.Values | get "publicRoutes.enabled" false) }}
       - global:
-          # consoleImages names a registry of the environment's own for the console's
-          # private images (prod-host's ECR); elsewhere they come from platformImages.
-          registry: {{ required "platformImages.registry is not set" (.Values | get "consoleImages.registry" .Values.platformImages.registry) | trimSuffix "/" | quote }}
-{{- if .Values | get "consoleImages.pullSecret" "" }}
+          # privateImages names a registry of the environment's own for the private
+          # images, the console's among them (prod-host's ECR); elsewhere they come from platformImages.
+          registry: {{ required "platformImages.registry is not set" (.Values | get "privateImages.registry" .Values.platformImages.registry) | trimSuffix "/" | quote }}
+{{- if .Values | get "privateImages.pullSecret" "" }}
           # Renewed by infra/prod-host/registry-credentials.sh (prod-host only).
           imagePullSecrets:
-            - name: {{ .Values.consoleImages.pullSecret }}
+            - name: {{ .Values.privateImages.pullSecret }}
 {{- else if .Values | get "aws.imagePullSecret" "" }}
           # Written by the aws-secrets-manager release (staging only).
           imagePullSecrets:

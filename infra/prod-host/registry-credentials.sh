@@ -11,7 +11,8 @@
 #   registry-credentials.sh refresh
 #       Buys a session of at most one hour with the client certificate, trades it for an ECR
 #       login (registry-login.py, twelve hours) and writes it to the image pull Secret the
-#       console's pods name. The credentials go from the helper to kubectl through pipes and are
+#       pods name, in each namespace that pulls from ECR: the console's and the data-plane
+#       services'. The credentials go from the helper to kubectl through pipes and are
 #       never written to disk, printed or logged. A failure at any step leaves the Secret as it
 #       was. The timer runs it every 6 hours.
 #   registry-credentials.sh install-timer
@@ -22,7 +23,7 @@
 #
 # The ARNs and the Secret's place come from /etc/loopscale-prod/registry-credentials.env, a copy
 # of the versioned infra/prod-host/registry-credentials.env (not secret): TRUST_ANCHOR_ARN,
-# PROFILE_ARN, ROLE_ARN, REGISTRY, SECRET_NAMESPACE and SECRET_NAME.
+# PROFILE_ARN, ROLE_ARN, REGISTRY, SECRET_NAMESPACES (separated by spaces) and SECRET_NAME.
 # HOST_ROOT prefixes every path, for the tests.
 set -euo pipefail
 
@@ -56,11 +57,11 @@ install_timer() {
 
 refresh() {
   [[ -r $CONFIG ]] || fail "$CONFIG is missing"
-  local TRUST_ANCHOR_ARN="" PROFILE_ARN="" ROLE_ARN="" REGISTRY="" SECRET_NAMESPACE="" SECRET_NAME=""
+  local TRUST_ANCHOR_ARN="" PROFILE_ARN="" ROLE_ARN="" REGISTRY="" SECRET_NAMESPACES="" SECRET_NAME=""
   # shellcheck disable=SC1090
   . "$CONFIG"
   local v
-  for v in TRUST_ANCHOR_ARN PROFILE_ARN ROLE_ARN REGISTRY SECRET_NAMESPACE SECRET_NAME; do
+  for v in TRUST_ANCHOR_ARN PROFILE_ARN ROLE_ARN REGISTRY SECRET_NAMESPACES SECRET_NAME; do
     [[ -n ${!v} ]] || fail "$CONFIG sets no $v"
   done
   [[ -r $PKI/client.key && -r $PKI/client.crt ]] || fail "$PKI holds no readable client key pair: run backup-credentials.sh enroll"
@@ -71,10 +72,10 @@ refresh() {
   manifest=$("$HELPER" credential-process --certificate "$PKI/client.crt" --private-key "$PKI/client.key" \
     --trust-anchor-arn "$TRUST_ANCHOR_ARN" --profile-arn "$PROFILE_ARN" --role-arn "$ROLE_ARN" \
     --session-duration 3600 |
-    python3 -I "$HERE/registry-login.py" "$REGION" "$REGISTRY" "$SECRET_NAMESPACE" "$SECRET_NAME") ||
-    fail "no new registry login; $SECRET_NAMESPACE/$SECRET_NAME is left as it was"
+    python3 -I "$HERE/registry-login.py" "$REGION" "$REGISTRY" "$SECRET_NAMESPACES" "$SECRET_NAME") ||
+    fail "no new registry login; $SECRET_NAME is left as it was in $SECRET_NAMESPACES"
   printf '%s' "$manifest" | "${KUBECTL[@]}" apply -f - >/dev/null
-  echo "registry-credentials.sh: $SECRET_NAMESPACE/$SECRET_NAME holds a new registry login for $REGISTRY"
+  echo "registry-credentials.sh: $SECRET_NAME holds a new registry login for $REGISTRY in $SECRET_NAMESPACES"
 }
 
 case "${1:-}" in

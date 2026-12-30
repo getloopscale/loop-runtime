@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # Copyright 2025-2026 The LoopRuntime Authors
-"""Trade a Roles Anywhere session for an ECR login and print it as an image pull Secret.
+"""Trade a Roles Anywhere session for an ECR login and print it as image pull Secrets.
 
 registry-credentials.sh pipes aws_signing_helper's credential-process JSON into this script.
 It signs ECR's GetAuthorizationToken with that session (Signature Version 4, standard library
 only: the host has no AWS CLI), and prints a kubernetes.io/dockerconfigjson Secret for the
-registry on stdout. It fails, printing no credential, when the session is incomplete, ECR
+registry on stdout, one in each namespace named, as a List: the same login for every
+namespace whose pods pull from the registry. It fails, printing no credential, when the session is incomplete, ECR
 refuses it, or the token ECR returns is malformed or ends within the next hour.
 
-Usage: registry-login.py <region> <registry host> <namespace> <secret name>
+Usage: registry-login.py <region> <registry host> <namespaces, separated by spaces> <secret name>
 Environment: ECR_ENDPOINT overrides https://api.ecr.<region>.amazonaws.com/ (tests only).
 """
 
@@ -94,8 +95,11 @@ def login(endpoint, region, session, now):
 
 def main(argv):
     if len(argv) != 4:
-        fail("usage: registry-login.py <region> <registry host> <namespace> <secret name>")
-    region, registry, namespace, name = argv
+        fail("usage: registry-login.py <region> <registry host> <namespaces, separated by spaces> <secret name>")
+    region, registry, namespaces, name = argv
+    namespaces = namespaces.split()
+    if not namespaces:
+        fail("no namespace to write the pull Secret to")
     try:
         session = json.load(sys.stdin)
         for field in ("AccessKeyId", "SecretAccessKey", "SessionToken"):
@@ -106,14 +110,18 @@ def main(argv):
     endpoint = os.environ.get("ECR_ENDPOINT") or f"https://api.ecr.{region}.amazonaws.com/"
     token = login(endpoint, region, session, datetime.datetime.now(datetime.timezone.utc))
     config = json.dumps({"auths": {registry: {"auth": token}}}, sort_keys=True)
-    secret = {
-        "apiVersion": "v1",
-        "kind": "Secret",
-        "type": "kubernetes.io/dockerconfigjson",
-        "metadata": {"name": name, "namespace": namespace, "labels": {"app.kubernetes.io/managed-by": "registry-credentials"}},
-        "data": {".dockerconfigjson": base64.b64encode(config.encode()).decode()},
-    }
-    json.dump(secret, sys.stdout, sort_keys=True)
+    data = {".dockerconfigjson": base64.b64encode(config.encode()).decode()}
+    secrets = [
+        {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "type": "kubernetes.io/dockerconfigjson",
+            "metadata": {"name": name, "namespace": namespace, "labels": {"app.kubernetes.io/managed-by": "registry-credentials"}},
+            "data": data,
+        }
+        for namespace in namespaces
+    ]
+    json.dump({"apiVersion": "v1", "kind": "List", "items": secrets}, sys.stdout, sort_keys=True)
 
 
 if __name__ == "__main__":
