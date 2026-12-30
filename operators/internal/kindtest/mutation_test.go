@@ -22,6 +22,20 @@ var mutants = []mutationtest.Mutant{
 			To: "if converged, res, err := true, (reconcile.Result{}), error(nil); !converged || err != nil {"}},
 		CaughtBy: []string{"TestTheReplacedInstanceStaysWhileARouterLeadsToIt"},
 		Cause:    "still serves it, want Retained"},
+	// Once revision 2 is confirmed, every pass restates the record: the operator would never
+	// apply the route the confirmation moves, and the harness's bounded passes must say so.
+	// Revision 1 still prepares, so the test reaches the confirmation.
+	{Name: "every pass restates the record and applies nothing", Edits: []mutationtest.Edit{
+		{File: "../releaseapply/effects.go", From: "\tif restatesRecord(release, rec) != nil {\n\t\treturn a.publishRevisions(ctx, release, rec)\n\t}\n",
+			To: "\tif restatesRecord(release, rec) != nil || rec.Confirmed > 1 {\n\t\treturn a.publishRevisions(ctx, release, rec)\n\t}\n"}},
+		CaughtBy: []string{"TestTheReplacedInstanceStaysWhileARouterLeadsToIt"},
+		Cause:    "did not converge within 3 passes"},
+	// A restatement that asks for no next pass: the route would move only on a later event.
+	{Name: "a restatement asks for no next pass", Edits: []mutationtest.Edit{
+		{File: "../releaseapply/effects.go", From: "\treturn reconcile.Result{RequeueAfter: nextStep}, true, nil\n}\n\n// ended is why",
+			To: "\treturn reconcile.Result{}, true, nil\n}\n\n// ended is why"}},
+		CaughtBy: []string{"TestTheReplacedInstanceStaysWhileARouterLeadsToIt"},
+		Cause:    "asked for no next pass"},
 	{Name: "the barrier is registered for the core group only", Edits: []mutationtest.Edit{
 		{File: "../barrier/webhook.go", From: `writes := admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*", "*/" + statusSubresource}, Scope: &namespaced}`,
 			To: `writes := admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"*"}, Resources: []string{"*", "*/" + statusSubresource}, Scope: &namespaced}`}},

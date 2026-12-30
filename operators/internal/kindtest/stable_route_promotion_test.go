@@ -14,6 +14,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
@@ -187,6 +189,63 @@ func (o *promotionOperator) prepare(t *testing.T, rev int64) {
 	}
 }
 
+// confirmationPasses bounds the passes a confirmation takes before the stable route leads to
+// the confirmed instance: the one that restates the record on the status and asks for the
+// next at once (Settle's publishRevisions, RequeueAfter nextStep), then the one that applies
+// the route. One more is slack for a conflict with the operator's own status write.
+const confirmationPasses = 3
+
+// passConfirmed runs the passes a confirmation of revision rev takes, as the controller's
+// requeues do: a pass that only restates the record holds every other effect and asks for the
+// next pass at once (#1766), and a pass after applies the stable route to rev's instance. It
+// fails if a pass that leaves the route behind asks for no next pass, or if the route does
+// not lead to rev's instance within confirmationPasses passes.
+func (o *promotionOperator) passConfirmed(t *testing.T, rev int64) {
+	t.Helper()
+	for i := 1; i <= confirmationPasses; i++ {
+		res := o.pass(t)
+		if o.routeLeadsTo(t, rev) {
+			return
+		}
+		if res.RequeueAfter <= 0 {
+			t.Fatalf("pass %d after the confirmation of revision %d left the stable route behind and asked for no next pass (%+v): the controller would wait for an event", i, rev, res)
+		}
+	}
+	t.Fatalf("revision %d confirmed: the stable route did not converge within %d passes to its instance", rev, confirmationPasses)
+}
+
+// routeLeadsTo is whether an IngressRoute of the namespace leads to the Service of revision
+// rev's instance.
+func (o *promotionOperator) routeLeadsTo(t *testing.T, rev int64) bool {
+	t.Helper()
+	svc := ""
+	for name, root := range o.record(t).Roots {
+		if strings.HasPrefix(name, "web-workload") && root.Revision == rev {
+			svc = celldelivery.InstanceName("web", name)
+		}
+	}
+	if svc == "" {
+		t.Fatalf("the record holds no workload root of revision %d", rev)
+	}
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(schema.GroupVersionKind{Group: "traefik.io", Version: "v1alpha1", Kind: "IngressRouteList"})
+	if err := o.c.List(context.Background(), list, client.InNamespace(o.ns)); err != nil {
+		t.Fatal(err)
+	}
+	for _, ir := range list.Items {
+		rs, _, _ := unstructured.NestedSlice(ir.Object, "spec", "routes")
+		for _, r := range rs {
+			svcs, _, _ := unstructured.NestedSlice(r.(map[string]any), "services")
+			for _, sv := range svcs {
+				if sv.(map[string]any)["name"] == svc {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // certified is whether the release's status holds the health of every component of revision
 // rev.
 func (o *promotionOperator) certified(t *testing.T, rev int64) bool {
@@ -298,7 +357,7 @@ func TestTheReplacedInstanceStaysWhileARouterLeadsToIt(t *testing.T) {
 	lag.shut()
 	e.writeSnapshot(t, 2, promotionSnapshot(t, e.ns, host, strings.Repeat("2", 64)))
 	o.prepare(t, 2)
-	o.pass(t)
+	o.passConfirmed(t, 2)
 	waitProbed(t, othersProbe, routes.Served{Namespace: e.ns, Hosts: []string{host}, Revision: 2}, "the routers but the held one serve revision 2")
 
 	until := time.Now().Add(promotionDeadline + 30*time.Second)
