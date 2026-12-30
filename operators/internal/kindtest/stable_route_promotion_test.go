@@ -137,12 +137,12 @@ func newPromotionOperator(t *testing.T, e *sequenceEnv) *promotionOperator {
 		t.Fatal(err)
 	}
 	rs := &roots.Store{Writes: writes()}
-	applier := &releaseapply.Applier{Client: c, Dynamic: d, Reader: c, Writes: writes(), Roots: rs, Generation: 1,
+	applier := &releaseapply.Applier{Client: c, Dynamic: d, Reader: c, Writes: writes(), Roots: rs, Generation: 1, Operator: operatorSubject()[0],
 		Dependents: &barrier.Verifier{Client: c, Discovery: disco, Dynamic: d},
 		RouteConvergence: routes.Prober{Kube: kube, Config: operatorCfg, Namespace: routerNamespace, Selector: routerSelector,
 			Port: websecurePort, Consecutive: 3},
-		RouteDeadline: promotionDeadline}
-	rec, err := releaseapply.New(releaseapply.Reconciler{Client: c, Reader: c, Effects: applier, Events: events.NewFakeRecorder(100)})
+		RouteDeadline: promotionDeadline, Events: events.NewFakeRecorder(100)}
+	rec, err := releaseapply.New(releaseapply.Reconciler{Client: c, Reader: c, Effects: applier, Events: applier.Events})
 	if err != nil {
 		t.Fatal(err)
 	}
