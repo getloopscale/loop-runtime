@@ -60,8 +60,8 @@ platformImages:
     looptrace: "develop-fff0776@sha256:a84e2f28fc1afa513e29f4a688ef1c49a8834c98fb33bf649d86983587dc8af8"
     # develop 5c14bdd: the seed infra/prod-host/data-plane-keys.yaml runs (data-plane-admin-keys).
     loopruntime-ops: "develop-5c14bdd@sha256:06d2b471d58a50e75ff71d5d0cc8d553b6f6b9e78fc7f1195ee0f21b3d8269e7"
-    loopprompt: "develop-ce6ced9@sha256:b1642b44ad2459b6cb167c39d06de4bbde3ed0de77b58bf18b54e10ab2699b7c"
-    loopguardrails: "develop-763d9c5@sha256:3999e27cbbc266e64988e1471044d52b29fcaef9a581f1a5bf45e2840f5800ad"
+    loopprompt: "develop-bd13c3d@sha256:1db25a633c3fde056d0c3bfb795b67772152d6031a9b816118902d44359df1b7"
+    loopguardrails: "develop-dce7c7e@sha256:553c20f5b2037d6e021f352a53235a4a95cc4bb408f5132accce6753336c2aeb"
 
 # The Stripe price of each plan the console sells (#1972). Price ids are not secret: Checkout
 # hands them to the browser. Until launch they are the test mode prices of the Stripe sandbox
