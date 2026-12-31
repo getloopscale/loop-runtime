@@ -22,9 +22,14 @@
 (* The confirmed revision C scales its server with a ScaledObject ("so")   *)
 (* and routes its host through route rO. The candidate K runs fixed        *)
 (* replicas (no ScaledObject, replicas 2) and routes through rN. Both live *)
-(* under roots C and K share, so K's pass deletes C's ScaledObject and     *)
-(* route, and the restore of C, when the core gives K up, deletes rN and   *)
-(* puts a ScaledObject back.                                               *)
+(* under roots C and K share, so K's pass deletes C's ScaledObject, holds *)
+(* C's route object (it goes with its root, whose retirement waits for the *)
+(* routers), and the restore of C, when the core gives K up, deletes rN    *)
+(* and puts a ScaledObject back.                                           *)
+(*                                                                         *)
+(* K's replicas on the shared root are above zero. A K that moves the    *)
+(* server to zero writes its minimum only once the routers serve the      *)
+(* interceptor: GMinAfterRoute of ApplyDesign.tla, not this model.        *)
 (*                                                                         *)
 (* Each guard constant is one guarantee; TRUE is the design, and a         *)
 (* configuration with one guard FALSE must violate the property it         *)
@@ -45,7 +50,7 @@ CONSTANTS
     GForeground,        \* the ScaledObject goes in the foreground, after its HPA
     GNoCertifyOnPrune,  \* a pass that deleted anything does not certify
     GApplyBeforePrune,  \* a pass prunes after it applied its own objects
-    GRoutersFirst,      \* a route goes only once the routers serve its replacement
+    GHoldRouterObjects, \* a pass holds the route object it does not declare
     GPruneBeforeAbandon \* the restore abandons only once K's objects are gone
 
 Leaders == {1, 2}
@@ -176,12 +181,14 @@ CondemnAndSend(l) ==
 
 \* FinishCondemned: a condemned UID a listing shows gone leaves the record; one still there,
 \* not terminating, takes its DELETE again on the read of the listing, if it still names the
-\* root. Any leader may run it: a DELETE of a condemned UID is already decided.
+\* root, and one another owner took over is released: no DELETE of a read before can land on
+\* it, and no apply keeps it. Any leader may run it: a DELETE of a condemned UID is already
+\* decided.
 Finish(l) ==
     /\ Running(l) /\ cond # {}
     /\ \E u \in cond :
-         IF so.ex /\ so.uid = u
-           THEN /\ ~so.term /\ (so.own = "root" \/ ~GOwnerCheck)
+         IF so.ex /\ so.uid = u /\ (so.own = "root" \/ ~GOwnerCheck)
+           THEN /\ ~so.term
                 /\ dels' = dels \cup {[uid |-> u, rv |-> IF GPrecondition THEN so.rv ELSE 0]}
                 /\ UNCHANGED cond
            ELSE /\ cond' = cond \ {u} /\ UNCHANGED dels
@@ -204,10 +211,12 @@ PassApply(l) ==
     /\ pcP' = [pcP EXCEPT ![l] = IF GApplyBeforePrune THEN "prune" ELSE "cert"]
     /\ UNCHANGED <<gen, mode, cert, so, hpa, srv, cond, dels, pruned, nextUid, foreign, kept, fl, pcR>>
 
-\* What K does not declare: C's route, once the routers serve K's, and C's ScaledObject.
+\* What K does not declare: C's ScaledObject, and C's route, which the pass holds
+\* (GHoldRouterObjects): a router may still serve it, and K's routes are ones the probe
+\* cannot prove (servedRoutes), so no pass could tell when the routers left it.
 PassPruneRoute(l) ==
     /\ Running(l) /\ pcP[l] = "prune" /\ Admitted(l)
-    /\ "rO" \in routes /\ (GRoutersFirst => "rN" \in srv)
+    /\ "rO" \in routes /\ ~GHoldRouterObjects
     /\ routes' = routes \ {"rO"} /\ pruned' = [pruned EXCEPT ![l] = TRUE]
     /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, srv, cond, dels, nextUid, foreign, kept, fl, pcR, pcP>>
 
@@ -216,13 +225,16 @@ PassPruneSo(l) ==
     /\ CondemnAndSend(l) /\ pruned' = [pruned EXCEPT ![l] = TRUE]
     /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, routes, srv, nextUid, foreign, kept, fl, pcR, pcP>>
 
+\* The prune ends once nothing is left to delete. An object of ours still listed, terminating
+\* or condemned, counts as pruned (pruneRoots counts every undeclared object it lists), so the
+\* pass requeues while it is there.
 PassPruned(l) ==
     /\ Running(l) /\ pcP[l] = "prune"
-    \* C's route waits for a later pass while the routers do not serve K's yet.
-    /\ "rO" \notin routes \/ (GRoutersFirst /\ "rN" \notin srv)
+    /\ "rO" \notin routes \/ GHoldRouterObjects
     /\ ~Deletable
+    /\ pruned' = [pruned EXCEPT ![l] = @ \/ OurSo]
     /\ pcP' = [pcP EXCEPT ![l] = IF GApplyBeforePrune THEN "cert" ELSE "apply"]
-    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, routes, srv, cond, dels, pruned, nextUid, foreign, kept, fl, pcR>>
+    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, routes, srv, cond, dels, nextUid, foreign, kept, fl, pcR>>
 
 \* The certification reads the health: two replicas, and the routers serving K's route. A
 \* pass that deleted anything requeues instead (GNoCertifyOnPrune), and the next one applies
@@ -269,7 +281,7 @@ RestoreApply(l) ==
 
 RestorePrune(l) ==
     /\ Running(l) /\ mode = "restore" /\ pcP[l] \in {"start", "end"} /\ pcR[l] = "prune" /\ Admitted(l)
-    /\ GRoutersFirst => "rO" \in srv
+    \* No wait for the routers: C's route never went away (GHoldRouterObjects).
     /\ routes' = routes \ {"rN"}
     /\ pcR' = [pcR EXCEPT ![l] = "again"]
     /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, srv, cond, dels, pruned, nextUid, foreign, kept, fl, pcP>>
