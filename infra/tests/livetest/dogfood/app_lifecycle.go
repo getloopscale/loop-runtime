@@ -474,12 +474,9 @@ func (e *Engine) SubmitBuild(ctx context.Context, request map[string]any) (strin
 
 // Build is the state of a build.
 type Build struct {
-	Status string `json:"status"`
-	Error  string `json:"error"`
-	Apps   []struct {
-		Name  string `json:"name"`
-		Image string `json:"image"`
-	} `json:"apps"`
+	Status string     `json:"status"`
+	Error  string     `json:"error"`
+	Apps   []BuildApp `json:"apps"`
 }
 
 // AppImage is the image the build names for app, "" when it names none.

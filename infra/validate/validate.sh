@@ -288,15 +288,16 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     the team stays until the rebuild.
 #   scale-pause-resume: signs up a new account, pins its team to cell-1, which the cell
 #     operator delivers, before the team has a project, moves the team to Pro through a Stripe
-#     test-mode checkout, and deploys v1 of env-probe. It scales to 2 and 3 on the same release
-#     and Deployment, deploys v2 and rolls back keeping 3, scales back to 2, then pauses: no pod
-#     left, autoscaling.keda.sh/paused-replicas "0" on the canonical ScaledObject, every
-#     component Paused, and for a minute every request answered 503 with
-#     X-Loopscale-State: paused and no pod woken. The same pause under the same key answers the
-#     same operation, under a new key 409 ENVIRONMENT_ALREADY_PAUSED. It resumes at 2, and a
-#     second resume answers 409 ENVIRONMENT_NOT_PAUSED. A watch of the public URL fails any
-#     request not answered 200 while it scales and rolls back. It deletes its project, team,
-#     Stripe customer and identity. At most 25 minutes.
+#     test-mode checkout, and deploys v1 of env-probe, its one build. It scales to 2 and 3 on
+#     the same release and Deployment, deploys v2, a redeploy that reuses v1's image, rolls
+#     back keeping 3 and scales back to 2. Then it pauses: no pod left,
+#     autoscaling.keda.sh/paused-replicas "0" on the canonical ScaledObject, every component
+#     Paused, and for a minute every request answered 503 with X-Loopscale-State: paused and no
+#     pod woken. The same pause under the same key answers the same operation, under a new key
+#     409 ENVIRONMENT_ALREADY_PAUSED. It resumes at 2, and a second resume answers 409
+#     ENVIRONMENT_NOT_PAUSED. A watch of the public URL fails any request not answered 200
+#     while it scales and rolls back. It deletes its project, team, Stripe customer and
+#     identity. At most 12 minutes.
 #   probe-failure: deploys the env-probe app to its own project with a healthcheck path
 #     the app answers 404 on, waits for the deploy to fail at the sync timeout and checks
 #     that GET /builds/{id} names the probe, its GET path and port, and the 404 in
