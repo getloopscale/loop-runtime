@@ -402,6 +402,14 @@ func registerReleaseRoutes(r chi.Router, cfg Config, ch routeChains) {
 		"no database — comes from `orchDeps`") {
 		r.With(ch.limited(audited("app.removed", "app"))...).Delete("/api/v1/projects/{name}/environments/{env}/apps/{app}", cfg.AppRemovalHandler.RemoveApp)
 	}
+	// A pause frees what the environment runs, so it is open to a tenant whose billing
+	// standing blocks new deploys; a resume runs it again and is not. Both require an
+	// Idempotency-Key: the same key answers the same operation.
+	if surfaces.Recorded(cfg.Surfaces, surfaces.Pause, cfg.PauseHandler != nil,
+		"no database — comes from `orchDeps`") {
+		r.With(ch.idempotentWith(audited("environment.paused", "environment"))...).Post("/api/v1/projects/{name}/pause", cfg.PauseHandler.Pause)
+		r.With(ch.idempotentWith(audited("environment.resumed", "environment"), ch.standing)...).Post("/api/v1/projects/{name}/resume", cfg.PauseHandler.Resume)
+	}
 }
 
 func registerTeamRoutes(r chi.Router, cfg Config, ch routeChains) {

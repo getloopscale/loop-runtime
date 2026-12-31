@@ -20,6 +20,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/environments/environmentshttp"
+	"github.com/getloopscale/loop-runtime/api/internal/environments/pausehttp"
 	"github.com/getloopscale/loop-runtime/api/internal/logs/logshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/placement/placementhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
@@ -154,7 +155,9 @@ type Config struct {
 	RollbackHandler     *rollbackhttp.RollbackHandler
 	PromoteHandler      *promotehttp.PromoteHandler
 	// AppRemovalHandler removes an environment's last app (#1999).
-	AppRemovalHandler   *releasehttp.AppRemovalHandler
+	AppRemovalHandler *releasehttp.AppRemovalHandler
+	// PauseHandler pauses and resumes an environment its cell's operator delivers.
+	PauseHandler        *pausehttp.Handler
 	StatusHandler       *statushttp.StatusHandler
 	MetricsProxyHandler *projectmetricshttp.MetricsProxyHandler // T1.2 J-18 — Prometheus query_range proxy
 	// DeployTimelineStore wires GET /api/v1/deploys/{deployID}/timeline
