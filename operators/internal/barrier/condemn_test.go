@@ -191,6 +191,60 @@ func TestDeleteIsConditionalOnTheReadItChecked(t *testing.T) {
 	}
 }
 
+// A condemned object another actor takes over is released from the record: the DELETE of the
+// read before cannot land on its resourceVersion, no apply keeps it, and a condemnation that
+// waited for it would hold every write of the environment for good.
+func TestACondemnedObjectAnotherOwnerTookIsReleased(t *testing.T) {
+	env := environment(t, "condemned-taken")
+	ctx := context.Background()
+	w := writer(t, env)
+	root := owner(t, env, "root")
+	other := owner(t, env, "other")
+	live := dependent(t, w, env, "dep", root)
+	if err := adminStore().Condemn(ctx, env, 1, condemnation(env, live, root)); err != nil {
+		t.Fatal(err)
+	}
+	taken := liveConfigMap(t, env, "dep")
+	taken.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "other", UID: other, Controller: ptr.To(true)}})
+	if err := admin.Update(ctx, taken); err != nil {
+		t.Fatal(err)
+	}
+	left, err := w.FinishCondemned(ctx)
+	if err != nil || len(left) != 0 {
+		t.Fatalf("finish of a condemned object another owner took: left %v, %v; want it released", left, err)
+	}
+	if c := condemned(t, env); len(c) != 0 {
+		t.Fatalf("condemned %v, want the taken object released", c)
+	}
+	if !exists(t, env, "dep") {
+		t.Fatal("the finish deleted an object another owner controls")
+	}
+}
+
+// A condemnation goes on record only while the environment is open, and only for an object in
+// one of its namespaces.
+func TestACondemnationNeedsAnOpenRecordAndItsNamespace(t *testing.T) {
+	env := environment(t, "condemn-closed")
+	ctx := context.Background()
+	w := writer(t, env)
+	root := owner(t, env, "root")
+	live := dependent(t, w, env, "dep", root)
+	outside := condemnation(env, live, root)
+	outside.Namespace = "default"
+	if err := adminStore().Condemn(ctx, env, 1, outside); !errors.Is(err, barrier.ErrOutsideEnvironment) {
+		t.Fatalf("condemnation outside the environment's namespaces: %v, want ErrOutsideEnvironment", err)
+	}
+	if err := adminStore().Close(ctx, env); err != nil {
+		t.Fatal(err)
+	}
+	if err := adminStore().Condemn(ctx, env, 1, condemnation(env, live, root)); !errors.Is(err, barrier.ErrClosed) {
+		t.Fatalf("condemnation on a closing record: %v, want ErrClosed", err)
+	}
+	if c := condemned(t, env); len(c) != 0 {
+		t.Fatalf("condemned %v, want nothing on record", c)
+	}
+}
+
 // The UID leaves the record only once a listing proves it gone: an object kept by a finalizer
 // stays condemned, and the finish after the finalizer went clears it.
 func TestACondemnedUIDLeavesTheRecordOnlyOnceGone(t *testing.T) {

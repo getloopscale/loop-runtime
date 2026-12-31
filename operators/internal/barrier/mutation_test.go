@@ -491,12 +491,18 @@ var mutants = []mutant{
 		[]string{"TestDeleteIsConditionalOnTheReadItChecked"}},
 	{"another owner's object is condemned", []edit{{"condemn.go", "\tif !controlledBy(live, owner) {\n\t\treturn false, fmt.Errorf(\"%w: %s %s/%s does not name", "\tif false {\n\t\treturn false, fmt.Errorf(\"%w: %s %s/%s does not name"}},
 		[]string{"TestDeleteRefusesAnObjectAnotherOwnerControls"}},
-	{"a DELETE is sent on a read whose owner is not checked", []edit{{"condemn.go", "\tif !controlledBy(live, c.Owner) {", "\tif false {"}},
-		[]string{"TestDeleteIsConditionalOnTheReadItChecked"}},
 	{"a condemned UID leaves the record on no proof it is gone", []edit{{"condemn.go", "\tif obs.live == nil || obs.live.GetUID() != c.UID {\n\t\treturn nil, nil", "\tif true {\n\t\treturn nil, nil"}},
 		[]string{"TestACondemnedUIDLeavesTheRecordOnlyOnceGone"}},
 	{"the finish never sends the DELETE again", []edit{{"condemn.go", "\t\tif err := w.sendDelete(ctx, c, live); err != nil {", "\t\tif err := error(nil); err != nil {"}},
 		[]string{"TestANewLeaderFinishesTheDeletionAnOldOneCondemned"}},
+	{"a condemned object another owner took holds the record", []edit{{"condemn.go", "\t\tif !controlledBy(live, c.Owner) {\n\t\t\tif err := w.Record.clear(ctx, w.Environment, c.UID); err != nil {", "\t\tif false {\n\t\t\tif err := w.Record.clear(ctx, w.Environment, c.UID); err != nil {"}},
+		[]string{"TestACondemnedObjectAnotherOwnerTookIsReleased"}},
+	{"a closing record takes a condemnation", []edit{{"condemn.go", "\t\tif r.Phase != PhaseOpen {\n\t\t\treturn false, fmt.Errorf(\"%w: %s is %s\", ErrClosed, environment, r.Phase)", "\t\tif false {\n\t\t\treturn false, fmt.Errorf(\"%w: %s is %s\", ErrClosed, environment, r.Phase)"}},
+		[]string{"TestACondemnationNeedsAnOpenRecordAndItsNamespace"}},
+	{"a condemnation outside the environment goes on record", []edit{{"condemn.go", "\t\tif !slices.Contains(r.Namespaces, c.Namespace) {", "\t\tif !slices.Contains(r.Namespaces, c.Namespace) && false {"}},
+		[]string{"TestACondemnationNeedsAnOpenRecordAndItsNamespace"}},
+	{"the DELETE goes before the condemnation", []edit{{"condemn.go", "\tif err := w.Record.Condemn(ctx, w.Environment, w.Generation, c); err != nil {\n\t\treturn false, err\n\t}\n\tif err := w.sendDelete(ctx, c, live); err != nil {\n\t\treturn false, err\n\t}", "\tif err := w.sendDelete(ctx, c, live); err != nil {\n\t\treturn false, err\n\t}\n\tif err := w.Record.Condemn(ctx, w.Environment, w.Generation, c); err != nil {\n\t\treturn false, err\n\t}"}},
+		[]string{"TestDeleteOfAnOlderGenerationSendsNothing"}},
 }
 
 // causes are the failures that show a mutant caught for its guard, not for a problem of the
