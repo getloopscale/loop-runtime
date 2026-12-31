@@ -239,3 +239,99 @@ func TestEnvironmentDelete_FailsWhenAProvisionedNamespaceHasNoKnownCell(t *testi
 		t.Fatal("deletion must not release the finalizer over a namespace it cannot locate")
 	}
 }
+
+// operatorCell is the ClusterCredential of a cell that delivers by operator.
+func operatorCell(cellID string) *loopruntimev1.ClusterCredential {
+	return &loopruntimev1.ClusterCredential{
+		ObjectMeta: metav1.ObjectMeta{Name: cellID, Namespace: constants.NamespacePlatformSystem},
+		Spec:       loopruntimev1.ClusterCredentialSpec{CellID: cellID, Delivery: loopruntimev1.CellDeliveryOperator},
+	}
+}
+
+// countingNamespaceDeletes wraps a cell's client and counts the namespace deletes sent to it.
+func countingNamespaceDeletes(c client.WithWatch, deletes *int) client.Client {
+	return interceptor.NewClient(c, interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+		if _, ok := obj.(*corev1.Namespace); ok {
+			*deletes++
+		}
+		return c.Delete(ctx, obj, opts...)
+	}})
+}
+
+// In a cell that delivers by operator, the environment's namespace is the cell operator's to
+// retire under its barrier, which proves the namespace empty before it lets it go. Deleting it
+// from core let the namespace controller remove the CellEnvironment first, and the delivery
+// policies, which take it as their parameter, then refused every delete left: the namespace
+// stayed Terminating and the retirement never ended (#2030). The controller never deletes it
+// and keeps its finalizer while the namespace exists.
+func TestEnvironmentDelete_LeavesTheNamespaceOfAnOperatorCellToItsRetirement(t *testing.T) {
+	s := environmentTestScheme(t)
+	mgmt := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(routedTenant("cell-1"), deletingRoutedEnvironment("cell-1", routedNamespace), operatorCell("cell-1")).
+		WithStatusSubresource(&loopruntimev1.Environment{}).Build()
+	deletes := 0
+	cell1 := countingNamespaceDeletes(fake.NewClientBuilder().WithScheme(s).WithObjects(tenantNamespace("tn-cell")).Build(), &deletes)
+	r := &EnvironmentReconciler{Client: mgmt, Scheme: s,
+		RuntimeFactory: cellFactory{cells: map[string]client.Client{"cell-1": cell1}}}
+
+	if err := reconcileRouted(t, r); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+
+	if deletes != 0 {
+		t.Errorf("the controller sent %d namespace deletes to a cell that delivers by operator, want none", deletes)
+	}
+	if err := cell1.Get(context.Background(), client.ObjectKey{Name: routedNamespace}, &corev1.Namespace{}); err != nil {
+		t.Errorf("the namespace must be left to the cell operator's retirement: %v", err)
+	}
+	var env loopruntimev1.Environment
+	if err := mgmt.Get(context.Background(), types.NamespacedName{Name: "env-cell", Namespace: "default"}, &env); err != nil {
+		t.Fatalf("the Environment must still exist while its namespace does: %v", err)
+	}
+	if len(env.Finalizers) == 0 {
+		t.Fatal("the finalizer must stay until the retirement removed the namespace")
+	}
+}
+
+// A namespace with the delivery label is the cell operator's even when the cell's credential
+// no longer says Operator: the registry writer created it for the operator, and only the
+// retirement may remove it.
+func TestEnvironmentDelete_LeavesADeliveryNamespaceToItsRetirement(t *testing.T) {
+	s := environmentTestScheme(t)
+	mgmt := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(routedTenant("cell-1"), deletingRoutedEnvironment("cell-1", routedNamespace)).
+		WithStatusSubresource(&loopruntimev1.Environment{}).Build()
+	ns := tenantNamespace("tn-cell")
+	ns.Labels[LabelDeliveryNamespace] = "true"
+	deletes := 0
+	cell1 := countingNamespaceDeletes(fake.NewClientBuilder().WithScheme(s).WithObjects(ns).Build(), &deletes)
+	r := &EnvironmentReconciler{Client: mgmt, Scheme: s,
+		RuntimeFactory: cellFactory{cells: map[string]client.Client{"cell-1": cell1}}}
+
+	if err := reconcileRouted(t, r); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if deletes != 0 {
+		t.Errorf("the controller sent %d deletes for a delivery namespace, want none", deletes)
+	}
+}
+
+// Once the retirement removed the namespace, the deletion ends: the finalizer goes.
+func TestEnvironmentDelete_EndsOnceTheRetirementRemovedTheNamespace(t *testing.T) {
+	s := environmentTestScheme(t)
+	mgmt := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(routedTenant("cell-1"), deletingRoutedEnvironment("cell-1", routedNamespace), operatorCell("cell-1")).
+		WithStatusSubresource(&loopruntimev1.Environment{}).Build()
+	cell1 := fake.NewClientBuilder().WithScheme(s).Build()
+	r := &EnvironmentReconciler{Client: mgmt, Scheme: s,
+		RuntimeFactory: cellFactory{cells: map[string]client.Client{"cell-1": cell1}}}
+
+	if err := reconcileRouted(t, r); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	var env loopruntimev1.Environment
+	err := mgmt.Get(context.Background(), types.NamespacedName{Name: "env-cell", Namespace: "default"}, &env)
+	if err == nil && len(env.Finalizers) != 0 {
+		t.Fatalf("the finalizer must go once the namespace is gone, finalizers = %v", env.Finalizers)
+	}
+}
