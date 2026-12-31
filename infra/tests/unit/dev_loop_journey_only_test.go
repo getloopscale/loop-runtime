@@ -141,3 +141,12 @@ func TestADevRoundByImpactLetsValidatePickTheGroupsSinceTheCommitStagingRuns(t *
 		}
 	}
 }
+
+// The diagnostic rerun of a red round's journeys binds the fixture's installation to the round's
+// identity, as the official round does, so the sample journeys can push and deploy.
+func TestADevRoundOfAJourneyBindsTheFixtureWhenAsked(t *testing.T) {
+	ran, _, out, _ := runJourneyOnlyRound(t, "j06", "DEV_LOOP_JOURNEY_SECONDS=120", "DEV_LOOP_BIND_FIXTURE=yes")
+	if !strings.Contains(ran, "bind=default") || !strings.Contains(ran, "journeys=j06") {
+		t.Errorf("the round did not bind the fixture for j06:\n%s\nround output:\n%s", ran, out)
+	}
+}
