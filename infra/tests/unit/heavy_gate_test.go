@@ -1089,6 +1089,25 @@ func TestTheGateFetchesTheLockedChartsBeforeTheChartTests(t *testing.T) {
 	}
 }
 
+// The Docker tests of the charts package read the fetched charts as its shards do.
+func TestTheGateFetchesTheLockedChartsBeforeTheChartDockerTests(t *testing.T) {
+	g := newGateTree(t, gateUnitPasses).withChartFetch().commit()
+	if out, code := g.job("infra-docker", "FIXTURE_DAEMON=1", gateDaemon(t)); code != 0 {
+		t.Fatalf("gate-job.sh infra-docker exited %d:\n%s", code, out)
+	}
+	calls, err := os.ReadFile(filepath.Join(g.dir, "fetch-calls"))
+	if want := "fetch " + filepath.Join(g.dir, ".chart-cache") + "\n"; err != nil || string(calls) != want {
+		t.Errorf("chart-mirror.sh was called with %q (%v), want %q", calls, err, want)
+	}
+
+	failing := newGateTree(t, gateUnitPasses).withChartFetch().commit()
+	failing.job("infra-docker", "FIXTURE_DAEMON=1", gateDaemon(t), "FIXTURE_FETCH_FAILS=1")
+	fails, err := os.ReadFile(filepath.Join(failing.dir, "infra-docker.fails"))
+	if err != nil || !strings.Contains(string(fails), "chart-mirror.sh fetch") {
+		t.Errorf("a failed fetch is not among the Docker job's failures (%v):\n%s", err, fails)
+	}
+}
+
 // The unit shards read no chart, and fetch none.
 func TestTheGateFetchesNoChartForTheUnitTests(t *testing.T) {
 	g := newGateTree(t, gateUnitPasses).commit()

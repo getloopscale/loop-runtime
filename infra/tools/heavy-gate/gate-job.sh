@@ -86,17 +86,22 @@ docker_tests() {
   go run ./internal/dockertest/list "./$1" || { echo "GATE-BLIND: the Docker tests of $1 cannot be listed" >&2; return 2; }
 }
 
+# fetch_charts: ci.yml's "Fetch the locked third-party charts", into LOOP_RUNTIME_CHART_CACHE: the
+# chart tests download no chart (#2006). Both sides run this script, and a base older than the
+# fetch command downloads its charts in the tests themselves, as its own CI did.
+fetch_charts() {
+  grep -q '^  fetch) ' "$root/infra/staging/chart-mirror.sh" 2> /dev/null || return 0
+  (cd "$root" && bash infra/staging/chart-mirror.sh fetch "$LOOP_RUNTIME_CHART_CACHE") < /dev/null ||
+    { echo "--- FAIL: chart-mirror.sh fetch"; return 1; }
+}
+
 # infra [<package> <shard>]: every shard of unit and charts, or that one shard.
 infra() {
   local pkg shard tests docker r=0 pkgs=${1:-unit charts} only=${2:-}
   cd infra/tests || return 2
   export LOOP_RUNTIME_CHART_CACHE=$root/.chart-cache
-  # ci.yml's "Fetch the locked third-party charts": the chart tests download no chart (#2006).
-  # Both sides run this script, and a base older than the fetch command downloads its charts
-  # in the tests themselves, as its own CI did.
-  if [[ " $pkgs " == *" charts "* ]] && grep -q '^  fetch) ' "$root/infra/staging/chart-mirror.sh" 2> /dev/null; then
-    (cd "$root" && bash infra/staging/chart-mirror.sh fetch "$LOOP_RUNTIME_CHART_CACHE") < /dev/null ||
-      { echo "--- FAIL: chart-mirror.sh fetch"; return 1; }
+  if [[ " $pkgs " == *" charts "* ]]; then
+    fetch_charts || return 1
   fi
   for pkg in $pkgs; do
     docker=$(docker_tests "$pkg") || return 2
@@ -225,9 +230,13 @@ infra_docker() {
   local pkg docker r=0
   docker info > /dev/null 2>&1 || { echo "GATE-BLIND: no Docker daemon answers in this job; it needs HEAVY_RUN_DOCKER=1"; return 2; }
   cd infra/tests || return 2
+  export LOOP_RUNTIME_CHART_CACHE=$root/.chart-cache
   for pkg in unit charts; do
     docker=$(docker_tests "$pkg") || return 2
     [ -n "$docker" ] || continue
+    if [ "$pkg" = charts ]; then
+      fetch_charts || return 1
+    fi
     echo "=== docker $pkg $docker"
     go test -count=1 -v -run "$docker" "./$pkg/" || { r=1; echo "--- FAIL: docker $pkg"; }
   done

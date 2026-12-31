@@ -15,7 +15,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -36,7 +35,7 @@ import (
 // `infra/staging/chart-mirror.sh fetch` wrote to the directory chartCacheEnv names, checked
 // against the sha256 thirdPartyChartLock records; a chart of ours that wraps one (velero,
 // opencost) carries it vendored under charts/, checked against infra/helm/third-party-charts.sha256.
-// helmfile runs with a proxy that refuses every connection. A chart that is missing is a
+// helmfile runs behind chartRegistryProxy, which reaches no network. A chart that is missing is a
 // failure, never a skip: a skipped render reads like a chart that accepts our values.
 
 // chartCacheEnv names the directory chart-mirror.sh fetch filled. CI sets it.
@@ -136,16 +135,6 @@ func TestAPackageThatWritesOutsideItsDirectoryIsRefused(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(dest), "escaped")); err == nil {
 		t.Error("the package wrote outside its directory")
-	}
-}
-
-// The render runs helmfile with offlineEnv: a chart that is downloaded fails the test.
-func TestTheThirdPartyRenderCannotReachTheNetwork(t *testing.T) {
-	cmd := exec.Command("helm", "show", "chart", "metrics-server", "--repo", "https://kubernetes-sigs.github.io/metrics-server")
-	cmd.Env = append(os.Environ(), offlineEnv(t)...)
-	out, err := cmd.CombinedOutput()
-	if err == nil || !strings.Contains(string(out), "proxyconnect") {
-		t.Fatalf("helm reached a chart repository under offlineEnv (err %v):\n%s", err, out)
 	}
 }
 
@@ -279,30 +268,13 @@ func renderThirdPartyRelease(t *testing.T, helmfile, env, release string, extraE
 	} else {
 		chartDir = fetchedChart(t, helmfile, r)
 	}
-	out, stderr, err := helmfileRunResult(t, slices.Concat(extraEnv, offlineEnv(t)),
+	out, stderr, err := helmfileRunResult(t, extraEnv,
 		"-f", "infra/helmfile/"+helmfile, "-e", env, "--selector", "name="+release, "--chart", chartDir, "template")
 	if err != nil {
 		// Helm's own message comes last, after the command line helmfile repeats.
 		t.Fatalf("helm refuses %s %s with our %s values: %v\n%s", r.Chart, r.Version, env, err, stderr[max(0, len(stderr)-3000):])
 	}
 	return out
-}
-
-// offlineEnv points every HTTP client helm and helmfile make at a proxy that refuses the
-// connection, and gives helm empty homes, so no repository index or chart is read from a
-// cache it did not fill here either.
-func offlineEnv(t *testing.T) []string {
-	t.Helper()
-	home := t.TempDir()
-	const deadProxy = "http://127.0.0.1:1"
-	return []string{
-		"HTTPS_PROXY=" + deadProxy, "https_proxy=" + deadProxy,
-		"HTTP_PROXY=" + deadProxy, "http_proxy=" + deadProxy,
-		"NO_PROXY=", "no_proxy=",
-		"HELM_CACHE_HOME=" + filepath.Join(home, "cache"),
-		"HELM_CONFIG_HOME=" + filepath.Join(home, "config"),
-		"HELM_DATA_HOME=" + filepath.Join(home, "data"),
-	}
 }
 
 // chartVersion drops the digest a preprod release appends to its version. The digest names

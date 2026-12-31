@@ -649,4 +649,7 @@
 1	TestAChartTheLockDoesNotRecordIsRefused	0.01
 1	TestAPackageThatDiffersFromTheLockIsRefused	0.01
 1	TestAPackageThatWritesOutsideItsDirectoryIsRefused	0.01
-1	TestTheThirdPartyRenderCannotReachTheNetwork	0.01
+1	TestTheChartRegistryServesARecordedChartByTagAndByDigest	0.30
+1	TestTheChartRegistryRefusesAReferenceThatWasNotFetched	0.30
+1	TestTheChartRegistryReachesNoOtherHost	0.30
+1	TestEveryHelmfileOfTheChartTestsGoesThroughTheProxy	0.50

@@ -449,6 +449,71 @@ fetch() {
     fetched=$((fetched + 1))
   done <<<"$charts"
   log "$fetched fetched, $kept already in $dest"
+  # The OCI references the helmfiles name, which helmfile build and template pull: staging's
+  # mirror by tag, the copies by tag and by source digest, our own charts by source digest.
+  local recorded=0
+  while read -r url oci chart version; do
+    [ -n "$chart" ] || continue
+    want=$(awk -v c="$chart" -v v="$version" '$1 == c && $2 == v { print $3 }' "$lock")
+    src=$(awk -v c="$chart" -v v="$version" '$1 == c && $2 == v { print $4 }' "$lock")
+    [ -n "$want" ] || fail "$chart $version is not in $lock: run CHART_MIRROR_ENV=preprod chart-mirror.sh lock and review the change"
+    case "$url" in
+      ghcr.io/getloopscale/*)
+        [ -n "$src" ] || continue
+        record_oci "$dest" "$url/$chart" "$src" "$want" ;;
+      *)
+        # Staging's mirror holds the charts staging installs; one only preprod installs is not there.
+        if registry_read "$source/$chart" "manifests/$version" /dev/null 2>/dev/null; then
+          record_oci "$dest" "$source/$chart" "$version" "$want"
+        fi
+        if [ "$oci" = true ]; then
+          record_oci "$dest" "$copies/$chart" "$src" "$want"
+          record_oci "$dest" "$copies/$chart" "$version" "$want"
+        fi ;;
+    esac
+    recorded=$((recorded + 1))
+  done <<<"$charts"
+  log "recorded the OCI references of $recorded charts under $dest/oci"
+}
+
+# registry_read <repository> <manifests/<ref> or blobs/<digest>> <file>: one anonymous read of the
+# OCI distribution API of the repository's registry (GHCR), with the pull token it hands out to
+# anyone for a public package. curl only: the job image of the heavy gate has no oras.
+registry_read() {
+  local host=${1%%/*} name=${1#*/} token
+  token=$(curl -fsS "https://$host/token?scope=repository:$name:pull" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["token"])') || return 1
+  curl -fsSL -o "$3" -H "Authorization: Bearer $token" \
+    -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json" \
+    "https://$host/v2/$name/$2"
+}
+
+# record_oci <dir> <repository> <tag or sha256:digest> <sha256>: writes the manifest of the
+# reference to <dir>/oci/<repository without its host>/manifests/, under the reference and under
+# its digest, and its config and chart layer to <dir>/oci/blobs/<hex>, which the chart tests
+# serve as the registry (chart_registry_proxy_test.go). The chart layer must be the package the
+# lock records.
+record_oci() {
+  local dir=$1 repo=$2 ref=$3 want=$4 path manifest digest config layer blob
+  path="$dir/oci/${repo#*/}/manifests"
+  mkdir -p "$path" "$dir/oci/blobs"
+  manifest=$(mktemp -p "$dir")
+  registry_read "$repo" "manifests/$ref" "$manifest" || fail "the manifest of $repo $ref cannot be read"
+  read -r config layer < <(python3 -I -c '
+import json, sys
+m = json.load(open(sys.argv[1]))
+layers = [l["digest"] for l in m.get("layers", []) if l.get("mediaType") == "application/vnd.cncf.helm.chart.content.v1.tar+gzip"]
+print(m["config"]["digest"], layers[0] if len(layers) == 1 else "-")
+' "$manifest") || fail "the manifest of $repo $ref cannot be decoded"
+  [ "$layer" = "sha256:$want" ] || fail "$repo $ref holds the chart layer $layer, but the lock records sha256:$want; nothing of it was recorded"
+  digest="sha256:$(sha256sum "$manifest" | awk '{ print $1 }')"
+  [[ "$ref" != sha256:* ]] || [ "$digest" = "$ref" ] || fail "$repo answered $ref with a manifest whose digest is $digest"
+  for blob in "$layer" "$config"; do
+    [ -f "$dir/oci/blobs/${blob#sha256:}" ] && continue
+    registry_read "$repo" "blobs/$blob" "$dir/oci/blobs/${blob#sha256:}" || fail "the blob $blob of $repo $ref cannot be read"
+    [ "sha256:$(sha256sum "$dir/oci/blobs/${blob#sha256:}" | awk '{ print $1 }')" = "$blob" ] || fail "the blob $blob of $repo $ref is not what its digest names"
+  done
+  cp "$manifest" "$path/$digest"
+  mv "$manifest" "$path/$ref"
 }
 
 # oras_login_ecr <mirror>: logs oras in to an ECR mirror with the caller's own AWS identity.
