@@ -164,6 +164,10 @@ func (w *Writer) FinishCondemned(ctx context.Context) ([]Condemned, error) {
 	for _, uid := range r.CondemnedUIDs() {
 		c := r.Condemned[uid]
 		gone, err := w.finish(ctx, c)
+		if errors.Is(err, ErrNotDependent) {
+			// No longer the root's: finish released it, and nothing of ours is left to wait for.
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -176,7 +180,11 @@ func (w *Writer) FinishCondemned(ctx context.Context) ([]Condemned, error) {
 
 // finish lists c at its exact resource: absent, or another UID under the name, clears it;
 // present and not terminating takes the DELETE again, on that read, and is listed once more.
-// It reports whether c is gone.
+// It reports whether c is gone. An object that no longer names c's owner as its controller is
+// released from the record, with ErrNotDependent: another actor took it, the DELETE of any read
+// before cannot land on its resourceVersion, and no apply keeps an object another owner
+// controls, so a condemnation that waited for it would hold every write of the environment for
+// good.
 func (w *Writer) finish(ctx context.Context, c Condemned) (bool, error) {
 	for try := 0; ; try++ {
 		live, err := w.condemnedLive(ctx, c)
@@ -185,6 +193,12 @@ func (w *Writer) finish(ctx context.Context, c Condemned) (bool, error) {
 		}
 		if live == nil {
 			return true, w.Record.clear(ctx, w.Environment, c.UID)
+		}
+		if !controlledBy(live, c.Owner) {
+			if err := w.Record.clear(ctx, w.Environment, c.UID); err != nil {
+				return false, err
+			}
+			return false, fmt.Errorf("%w: %s %s/%s no longer names %s as its controller; released from the record", ErrNotDependent, c.Resource, c.Namespace, c.Name, c.Owner)
 		}
 		if live.GetDeletionTimestamp() != nil || try > 0 {
 			return false, nil
@@ -215,16 +229,13 @@ func (w *Writer) condemnedLive(ctx context.Context, c Condemned) (*unstructured.
 	return live, nil
 }
 
-// sendDelete sends the DELETE of c on the read live: only if live still names c's owner as its
-// controller, and on condition of live's UID and resourceVersion, so the object removed is the
-// one checked. A precondition that fails (the object moved) or a 404 is no error: the next
+// sendDelete sends the DELETE of c on the read live, which its caller checked names c's owner
+// as its controller, on condition of live's UID and resourceVersion, so the object removed is
+// the one checked. A precondition that fails (the object moved) or a 404 is no error: the next
 // listing decides.
 func (w *Writer) sendDelete(ctx context.Context, c Condemned, live *unstructured.Unstructured) error {
 	if live.GetUID() != c.UID {
 		return fmt.Errorf("barrier: the DELETE of UID %s was read on UID %s", c.UID, live.GetUID())
-	}
-	if !controlledBy(live, c.Owner) {
-		return fmt.Errorf("%w: %s %s/%s no longer names %s as its controller", ErrNotDependent, c.Resource, c.Namespace, c.Name, c.Owner)
 	}
 	uid, rv := live.GetUID(), live.GetResourceVersion()
 	opts := []client.DeleteOption{client.Preconditions{UID: &uid, ResourceVersion: &rv}}
