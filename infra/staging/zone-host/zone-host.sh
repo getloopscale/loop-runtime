@@ -20,10 +20,12 @@
 #   zone-host.sh link <staging|zone> <peer-public-key> <peer-public-address> <vpc-cidr> <vpc-network-mtu>
 #       This host's end of the tunnel (staging 10.78.0.1, zone 10.78.0.2). Accepts WireGuard
 #       from the peer's public address only and VXLAN from the peer's tunnel address only.
-#       Local processes not running as root may not send into the tunnel: the sandboxes'
-#       rootless Docker on the staging host has no business on the other host. The match
-#       names the other users, since `! --uid-owner 0` also matches the kernel's own
-#       packets (ICMP replies, the VXLAN's outer packets), which have no owner. The VXLAN
+#       Local processes not running as root may not open a connection into the tunnel: the
+#       sandboxes' rootless Docker on the staging host has no business on the other host. The
+#       match names the other users, since `! --uid-owner 0` also matches the kernel's own
+#       packets (ICMP replies, the VXLAN's outer packets), which have no owner, and only new
+#       connections, so a service of another user that the peer connects to (the node
+#       exporter) still answers. The VXLAN
 #       socket listens on every address, so its port is dropped on every interface but the
 #       tunnel: a frame from anywhere else would land on the VPC's bridge.
 #   zone-host.sh attach
@@ -173,9 +175,9 @@ Address = $self/30
 ListenPort = $PORT
 MTU = $WG_MTU
 PostUp = wg set %i private-key $KEY
-PostUp = iptables -I OUTPUT -o %i -m owner --uid-owner 1-4294967294 -j REJECT
+PostUp = iptables -I OUTPUT -o %i -m conntrack --ctstate NEW -m owner --uid-owner 1-4294967294 -j REJECT
 PostUp = iptables -I INPUT -p udp --dport $VXLAN_PORT ! -i %i -j DROP
-PostDown = iptables -D OUTPUT -o %i -m owner --uid-owner 1-4294967294 -j REJECT
+PostDown = iptables -D OUTPUT -o %i -m conntrack --ctstate NEW -m owner --uid-owner 1-4294967294 -j REJECT
 PostDown = iptables -D INPUT -p udp --dport $VXLAN_PORT ! -i %i -j DROP
 
 [Peer]
