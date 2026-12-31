@@ -162,14 +162,61 @@ type EnvironmentDeletions interface {
 // EnvironmentHandler provides HTTP handlers for environment operations.
 type EnvironmentHandler struct {
 	envMgr       EnvironmentManager
-	creator      EnvironmentCreator   // optional: nil creates through envMgr and answers without the cell
-	kpiLookup    EnvKPILookup         // optional — nil means "skip enrichment" (legacy + tests)
-	slotLookup   PreviewSlotLookup    // optional — nil → preview block omitted from List response
-	projectStore EnvProjectLookup     // M2: cross-tenant project gate (EC-1)
-	deletions    EnvironmentDeletions // records DELETE as a project deletion of the environment (#1031)
-	gitopsPaths  GitOpsPathPreparer   // optional: nil leaves the directory to the first release
-	readiness    EnvReadinessLookup   // optional: nil leaves replicas_ready out of List
-	emptiness    EnvEmptinessLookup   // optional: nil never answers an environment Empty
+	creator      EnvironmentCreator      // optional: nil creates through envMgr and answers without the cell
+	kpiLookup    EnvKPILookup            // optional — nil means "skip enrichment" (legacy + tests)
+	slotLookup   PreviewSlotLookup       // optional — nil → preview block omitted from List response
+	projectStore EnvProjectLookup        // M2: cross-tenant project gate (EC-1)
+	deletions    EnvironmentDeletions    // records DELETE as a project deletion of the environment (#1031)
+	gitopsPaths  GitOpsPathPreparer      // optional: nil leaves the directory to the first release
+	readiness    EnvReadinessLookup      // optional: nil leaves replicas_ready out of List
+	emptiness    EnvEmptinessLookup      // optional: nil never answers an environment Empty
+	health       EnvDeliveryHealthLookup // optional: nil lists no pause and no components
+}
+
+// EnvDeliveryHealthLookup reads, in one query, the pause and the components of every
+// environment of a tenant registered for delivery (store.PostgresDeliveryOutbox.EnvironmentsHealth).
+type EnvDeliveryHealthLookup interface {
+	EnvironmentsHealth(ctx context.Context, tenantID string) ([]ports.DeliveryEnvironmentHealth, error)
+}
+
+// WithDeliveryHealth makes List answer the pause and the components of each environment
+// registered for delivery.
+func (h *EnvironmentHandler) WithDeliveryHealth(l EnvDeliveryHealthLookup) *EnvironmentHandler {
+	h.health = l
+	return h
+}
+
+// addDeliveryHealth sets the pause and the components of each listed environment registered
+// for delivery. Unlike the KPI signals, a failed read fails the list: an environment listed
+// as running while it is paused would be a false answer, not a missing one.
+func (h *EnvironmentHandler) addDeliveryHealth(ctx context.Context, tenantID string, envs []EnvironmentEntry) error {
+	if h.health == nil {
+		return nil
+	}
+	healths, err := h.health.EnvironmentsHealth(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	byRef := make(map[EnvRef]ports.DeliveryEnvironmentHealth, len(healths))
+	for _, hl := range healths {
+		byRef[EnvRef{Project: hl.ProjectID, Name: hl.Environment}] = hl
+	}
+	for i := range envs {
+		hl, ok := byRef[EnvRef{Project: envs[i].Project, Name: envs[i].Name}]
+		if !ok {
+			continue
+		}
+		envs[i].Paused = hl.Pause.Requested
+		if !hl.ComponentsReported {
+			continue
+		}
+		components := make([]ports.EnvironmentComponent, 0, len(hl.Components))
+		for _, c := range hl.Components {
+			components = append(components, ports.EnvironmentComponent{Name: c.Name, State: c.State, Reason: c.Reason})
+		}
+		envs[i].Components = components
+	}
+	return nil
 }
 
 // EnvironmentStatusEmpty is the status of an environment whose last app was removed: it is
@@ -406,6 +453,12 @@ func (h *EnvironmentHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.addReadyReplicas(ctx, uc.TenantID, envs)
+	if err := h.addDeliveryHealth(ctx, uc.TenantID, envs); err != nil {
+		slog.Error("failed to read the pause and the components of the environments",
+			"tenant_id", uc.TenantID, "error", err.Error())
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+		return
+	}
 
 	// 2026-06-07 per-project preview model (migration 000028).
 	// Response shape when slot lookup is wired:
