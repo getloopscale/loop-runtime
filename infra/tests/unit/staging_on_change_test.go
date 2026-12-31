@@ -411,3 +411,94 @@ func TestAStepThatRanSevenHoursAgoDoesNotRunAgain(t *testing.T) {
 		t.Fatalf("a step that ran seven hours ago ran again (%d runs):\n%s", runs, out)
 	}
 }
+
+// A probe of what the step itself writes (a Secret's or a ConfigMap's resource version) changed
+// with every run, so the deploy after a run ran the step again: the record keeps the inputs as
+// the step left them.
+func TestAStepWhoseProbeReadsWhatItWroteDoesNotRunAgain(t *testing.T) {
+	h := newOnChangeHost(t)
+	writeStub(t, h.dir, "step", `echo run >>"`+h.dir+`/runs"; echo "resourceVersion $(wc -l <"`+h.dir+`/runs")" >"`+h.dir+`/probe.out"`)
+	h.run()
+	if runs, out := h.run(); runs != 1 {
+		t.Fatalf("the step ran again because its own write changed the probe (%d runs):\n%s", runs, out)
+	}
+}
+
+// A probe that cannot be read until the step creates what it reads (the ConfigMaps of a rebuilt
+// cluster) is recorded once the step made it readable.
+func TestAStepThatMakesItsProbeReadableIsRecorded(t *testing.T) {
+	h := newOnChangeHost(t)
+	if err := os.Remove(filepath.Join(h.dir, "probe.out")); err != nil {
+		t.Fatal(err)
+	}
+	writeStub(t, h.dir, "step", `echo run >>"`+h.dir+`/runs"; echo created >"`+h.dir+`/probe.out"`)
+	if runs, out := h.run(); runs != 1 || !strings.Contains(out, "an input cannot be read; running") {
+		t.Fatalf("an unreadable probe: the step ran %d times, want 1:\n%s", runs, out)
+	}
+	if runs, out := h.run(); runs != 1 {
+		t.Fatalf("the step made its probe readable, but the next deploy ran it again (%d runs):\n%s", runs, out)
+	}
+}
+
+// The idempotent steps that only write what their inputs say run again only when one of those
+// inputs changed: the files they read, the values they render, the cluster and what it holds.
+func TestTheStagingDeploySkipsTheWriteStepsWhoseInputsAreUnchanged(t *testing.T) {
+	task := readRepoFile(t, "taskfiles", "staging.yml")
+	steps := map[string][]string{
+		"host-secrets": {
+			"--file infra/staging/host-secrets.sh",
+			"--file /etc/loop-runtime-staging/ghcr-pull.json", "--file /etc/loop-runtime-staging/resend.json",
+			"--file /etc/loop-runtime-staging/stripe.json", "--file /etc/loop-runtime-staging/github-app.json",
+			"--probe 'bash infra/staging/host-secrets.sh versions'",
+			"-- bash infra/staging/host-secrets.sh\n",
+		},
+		"db-certificate": {
+			"--file infra/staging/edge/db-certificate-secret.sh",
+			"--file /var/lib/loop-runtime-edge-certificate/certificates/db.staging.getloopscale.app.crt",
+			"--file /var/lib/loop-runtime-edge-certificate/certificates/db.staging.getloopscale.app.key",
+			"--env EDGE_DB_HOST --env EDGE_LEGO_DIR --env DB_CERT_CONTEXT --env DB_CERT_NAMESPACE --env DB_CERT_SECRET --env DB_CERT_POOLER",
+			"--context core",
+			"--probe 'bash infra/staging/edge/db-certificate-secret.sh versions'",
+			"-- bash infra/staging/edge/db-certificate-secret.sh\n",
+		},
+		"emulator-ca": {
+			`--file infra/staging/emulator-ca.sh --file "$AWS_CA_BUNDLE"`,
+			"--context core --probe 'bash infra/staging/emulator-ca.sh versions core'",
+			`-- bash infra/staging/emulator-ca.sh core "$AWS_CA_BUNDLE"`,
+		},
+		"cell-middlewares": {
+			"--file infra/staging/cell-middlewares.sh",
+			"--context cell-0 --context cell-1",
+			"--probe 'bash infra/helm/traefik/render-middlewares.sh infra/helmfile/environments/staging.yaml'",
+			"--probe 'bash infra/staging/cell-middlewares.sh versions cell-0 cell-1'",
+			"-- bash infra/staging/cell-middlewares.sh infra/helmfile/environments/staging.yaml cell-0 cell-1",
+		},
+	}
+	for step, inputs := range steps {
+		at := strings.Index(task, "bash infra/staging/on-change.sh "+step+" ")
+		if at < 0 || strings.Count(task, "bash infra/staging/on-change.sh "+step+" ") != 1 {
+			t.Errorf("taskfiles/staging.yml does not run the %s step through on-change.sh exactly once", step)
+			continue
+		}
+		end := strings.Index(task[at:], "\n        bash ")
+		if end < 0 {
+			end = len(task) - at
+		}
+		call := strings.ReplaceAll(task[at:at+end+1], "\\\n          ", "")
+		for _, input := range inputs {
+			if !strings.Contains(call, input) {
+				t.Errorf("the %s step's on-change.sh call lacks %q:\n%s", step, input, call)
+			}
+		}
+	}
+	for _, ungated := range []string{
+		"\n        bash infra/staging/cell-middlewares.sh ",
+		"\n          bash infra/staging/edge/db-certificate-secret.sh\n",
+		"create configmap loopdatabases-proxy-emulator-ca",
+		"for name in ghcr-pull resend stripe github-app",
+	} {
+		if strings.Contains(task, ungated) {
+			t.Errorf("taskfiles/staging.yml still runs a gated step on every deploy: %q", strings.TrimSpace(ungated))
+		}
+	}
+}

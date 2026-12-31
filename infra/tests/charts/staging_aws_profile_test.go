@@ -622,7 +622,12 @@ func TestStagingGitHubAppReachesTheAPIFromItsOwnSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`for name in [^;\n]*\bgithub-app\b`).Match(taskfile) {
+	script, err := os.ReadFile("../../../infra/staging/host-secrets.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(taskfile), "-- bash infra/staging/host-secrets.sh\n") ||
+		!regexp.MustCompile(`(?m)^names=\([^)\n]*\bgithub-app\b`).Match(script) {
 		t.Error("staging:platform does not seed loop-runtime/staging/github-app from the host")
 	}
 }

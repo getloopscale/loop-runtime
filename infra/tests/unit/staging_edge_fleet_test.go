@@ -74,7 +74,14 @@ func TestStagingPlatformWritesTheStoreAuthorityForTheDatabaseProxy(t *testing.T)
 		t.Fatal(err)
 	}
 	text := string(data)
-	ca := strings.Index(text, "-n loop-runtime-tenant-databases create configmap loopdatabases-proxy-emulator-ca")
+	script, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "staging", "emulator-ca.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(script), "loop-runtime-tenant-databases/loopdatabases-proxy-emulator-ca") {
+		t.Fatal("infra/staging/emulator-ca.sh does not write loopdatabases-proxy-emulator-ca in loop-runtime-tenant-databases")
+	}
+	ca := strings.Index(text, `-- bash infra/staging/emulator-ca.sh core "$AWS_CA_BUNDLE"`)
 	sync := strings.Index(text, "helmfile --selector 'name!=promtail,name!=loop-edge' -f infra/helmfile/core.helmfile.yaml.gotmpl")
 	if ca < 0 || sync < 0 || ca > sync {
 		t.Fatalf("taskfiles/staging.yml must write loopdatabases-proxy-emulator-ca in loop-runtime-tenant-databases before the core sync (configmap at %d, sync at %d)", ca, sync)
@@ -90,7 +97,14 @@ func TestStagingPlatformWritesTheStoreAuthorityForTheAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	ca := strings.Index(text, "-n loop-runtime-system create configmap loop-runtime-api-store-emulator-ca")
+	script, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "staging", "emulator-ca.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(script), "loop-runtime-system/loop-runtime-api-store-emulator-ca") {
+		t.Fatal("infra/staging/emulator-ca.sh does not write loop-runtime-api-store-emulator-ca in loop-runtime-system")
+	}
+	ca := strings.Index(text, `-- bash infra/staging/emulator-ca.sh core "$AWS_CA_BUNDLE"`)
 	sync := strings.Index(text, "helmfile --selector 'name!=promtail,name!=loop-edge' -f infra/helmfile/core.helmfile.yaml.gotmpl")
 	if ca < 0 || sync < 0 || ca > sync {
 		t.Fatalf("taskfiles/staging.yml must write loop-runtime-api-store-emulator-ca in loop-runtime-system before the core sync (configmap at %d, sync at %d)", ca, sync)

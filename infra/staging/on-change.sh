@@ -22,8 +22,8 @@
 #   - it last ran more than STAGING_RELEASE_MAX_AGE seconds ago (24 hours by default, as in
 #     sync-changed.sh), so a change made outside the deploy lasts that long at most;
 #   - an input cannot be read (a cluster's UID, a probe that fails).
-# The record is written only after the command succeeds, and only the hash is written:
-# a probe may print what a secret holds.
+# The record is written only after the command succeeds, with the inputs read again after it,
+# and only the hash is written: a probe may print what a secret holds.
 #
 # STAGING_RELEASE_STATE names the directory sync-changed.sh records releases in; the steps
 # go under its steps/. Unset, the step always runs and nothing is recorded: the 06:00
@@ -106,7 +106,14 @@ fi
 
 log "$reason; running"
 "$@"
-[[ "$reason" == "an input cannot be read" ]] && exit 0
+# The record holds the inputs as the step left them: a probe of what the step itself writes (a
+# Secret's version, a ConfigMap's) reads the same on the next deploy, which then skips the step.
+# An input still unreadable after the run records nothing, so the next deploy runs it again.
+if ! inputs="$(fingerprint)"; then
+  log "an input cannot be read after the run; not recorded"
+  exit 0
+fi
+hash="$(printf '%s\n' "$inputs" | sha256sum | cut -d' ' -f1)"
 mkdir -p "$state/steps"
 jq -n --arg h "$hash" --argjson t "$now" '{hash: $h, ran_at: $t}' >"$record.tmp"
 mv "$record.tmp" "$record"

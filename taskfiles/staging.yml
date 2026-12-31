@@ -405,29 +405,15 @@ tasks:
         # key names and values; without the file the placeholders stay.
         bash infra/staging/platform-issued-keys.sh loop-runtime/staging/platform
         bash infra/helmfile/scripts/seed-aws-cosign-key.sh loop-runtime/staging/cosign-signing-key
-        # Secrets no script can generate, kept on the host only (mode 0600), and written
-        # into the emulator's Secrets Manager again after every rebuild empties it.
-        #   ghcr-pull.json: {"username", "password"}, a classic token with read:packages for
-        #   the console's private images (aws.imagePullSecret).
-        #   resend.json: {"api-key"}, the Resend key Kratos's courier sends with
-        #   (aws.resendSecret).
-        #   stripe.json: {"api-key", "webhook-secret", "price-starter", "price-pro",
-        #   "price-team"}, Stripe test-mode keys and plan prices for
-        #   loop-console (aws.stripeSecret).
-        #   github-app.json: {"app-id", "private-key", "webhook-secret", "client-id",
-        #   "client-secret"}, the staging GitHub App loop-runtime-api deploys from
-        #   (aws.githubAppSecret).
+        # Secrets no script can generate, kept on the host only (mode 0600), written into the
+        # emulator's Secrets Manager again after every rebuild empties it (infra/staging/host-secrets.sh).
+        # Again only when a kept file, the script or the secrets' versions changed.
         bash infra/staging/step-time.sh "$steps" host-secrets
-        for name in ghcr-pull resend stripe github-app; do
-          kept=/etc/loop-runtime-staging/$name.json
-          [ -f "$kept" ] || { echo "warning: no $kept, loop-runtime/staging/$name is not seeded" >&2; continue; }
-          if aws secretsmanager describe-secret --secret-id "loop-runtime/staging/$name" >/dev/null 2>&1; then
-            aws secretsmanager put-secret-value --secret-id "loop-runtime/staging/$name" --secret-string "file://$kept" >/dev/null
-          else
-            aws secretsmanager create-secret --name "loop-runtime/staging/$name" --kms-key-id alias/loop-runtime-staging \
-              --secret-string "file://$kept" >/dev/null
-          fi
-        done
+        bash infra/staging/on-change.sh host-secrets --file infra/staging/host-secrets.sh \
+          --file /etc/loop-runtime-staging/ghcr-pull.json --file /etc/loop-runtime-staging/resend.json \
+          --file /etc/loop-runtime-staging/stripe.json --file /etc/loop-runtime-staging/github-app.json \
+          --probe 'bash infra/staging/host-secrets.sh versions' \
+          -- bash infra/staging/host-secrets.sh
         # The App's OAuth client id is public, and loop-console takes it as plain
         # configuration (values/staging/loop-console.yaml.gotmpl). Nothing else is read
         # from the file here; without the file the console's connect flow stays off.
@@ -485,21 +471,25 @@ tasks:
         # and the proxy the core sync installs never becomes ready until it exists. The values
         # match infra/staging/systemd/loop-runtime-db-certificate.service, which renews it.
         bash infra/staging/step-time.sh "$steps" db-certificate
+        # Again only when the certificate, the script, its settings, the cluster or what the cluster
+        # holds changed: the probe fails until the pooler exists, so the rebuilt cluster runs it.
         EDGE_DB_HOST=db.staging.getloopscale.app EDGE_LEGO_DIR=/var/lib/loop-runtime-edge-certificate \
           DB_CERT_CONTEXT=core DB_CERT_NAMESPACE=loop-runtime-tenant-databases \
           DB_CERT_SECRET=tenant-postgres-public-tls DB_CERT_POOLER=tenant-postgres-1-pooler \
-          bash infra/staging/edge/db-certificate-secret.sh
-        # Staging only: the emulator's Valkey presents a certificate of the emulator's authority,
-        # which the database proxy needs in its namespace to share its count of sessions per
-        # database (loop-runtime#354). Written on every deploy, before the core sync.
+          bash infra/staging/on-change.sh db-certificate --file infra/staging/edge/db-certificate-secret.sh \
+          --file /var/lib/loop-runtime-edge-certificate/certificates/db.staging.getloopscale.app.crt \
+          --file /var/lib/loop-runtime-edge-certificate/certificates/db.staging.getloopscale.app.key \
+          --env EDGE_DB_HOST --env EDGE_LEGO_DIR --env DB_CERT_CONTEXT --env DB_CERT_NAMESPACE --env DB_CERT_SECRET --env DB_CERT_POOLER \
+          --context core \
+          --probe 'bash infra/staging/edge/db-certificate-secret.sh versions' \
+          -- bash infra/staging/edge/db-certificate-secret.sh
+        # Staging only: the emulator's authority for the database proxy and loop-runtime-api, before
+        # the core sync (infra/staging/emulator-ca.sh). Again only when the authority, the script,
+        # the cluster or the ConfigMaps changed.
         bash infra/staging/step-time.sh "$steps" emulator-ca
-        kubectl --context core create namespace loop-runtime-tenant-databases --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
-        kubectl --context core -n loop-runtime-tenant-databases create configmap loopdatabases-proxy-emulator-ca \
-          --from-file=ca.pem="$AWS_CA_BUNDLE" --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
-        # The same authority for loop-runtime-api, whose replicas share their rate limit counts
-        # in that Valkey (loop-runtime#430).
-        kubectl --context core -n loop-runtime-system create configmap loop-runtime-api-store-emulator-ca \
-          --from-file=ca.pem="$AWS_CA_BUNDLE" --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
+        bash infra/staging/on-change.sh emulator-ca --file infra/staging/emulator-ca.sh --file "$AWS_CA_BUNDLE" \
+          --context core --probe 'bash infra/staging/emulator-ca.sh versions core' \
+          -- bash infra/staging/emulator-ca.sh core "$AWS_CA_BUNDLE"
         # Gitea's volume on EBS (#530): the snapshot controller before the driver's chart, and
         # the class of the claim a deploy finds, which cannot change until the next rebuild.
         bash infra/staging/step-time.sh "$steps" gitea-volume
@@ -532,7 +522,12 @@ tasks:
         # The cells' rate limit before their Traefik, whose websecure entry point puts it in
         # front of every route: a missing middleware disables them all (#1324).
         bash infra/staging/step-time.sh "$steps" cell-middlewares
-        bash infra/staging/cell-middlewares.sh infra/helmfile/environments/staging.yaml cell-0 cell-1
+        # Again only when the rendered middlewares, the script, a cell or what the cells hold changed.
+        bash infra/staging/on-change.sh cell-middlewares --file infra/staging/cell-middlewares.sh \
+          --context cell-0 --context cell-1 \
+          --probe 'bash infra/helm/traefik/render-middlewares.sh infra/helmfile/environments/staging.yaml' \
+          --probe 'bash infra/staging/cell-middlewares.sh versions cell-0 cell-1' \
+          -- bash infra/staging/cell-middlewares.sh infra/helmfile/environments/staging.yaml cell-0 cell-1
         # Every tenant host that answers, and every tenant router each cell's Traefik replica
         # serves, before the deploy touches the API or the cells: a change to either that stops
         # serving routes stops the deploy after the cells' sync (#1324).
