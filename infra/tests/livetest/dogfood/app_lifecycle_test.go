@@ -922,3 +922,56 @@ func TestLogStreamLookback_StartsJustBeforeTheMarkedRequest(t *testing.T) {
 		}
 	}
 }
+
+// An answer the edge gave in the app's place, such as Traefik's 503 "no available server" in the
+// instant after a release went active, is not the app's answer: only one that carries the
+// probe app's mark is (fixtures/env-probe/server.js).
+func TestAppAnswerTellsTheAppFromTheEdge(t *testing.T) {
+	edge := true
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if edge {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, "no available server\n")
+			return
+		}
+		w.Header().Set(EnvProbeHeader, "answered")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"error":"not found"}`)
+	}))
+	defer server.Close()
+	answer, err := AppAnswer(context.Background(), server.Client(), server.URL, "/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.Status != http.StatusServiceUnavailable || answer.FromApp {
+		t.Errorf("the edge's answer = %+v, want status 503 not from the app", answer)
+	}
+	if got := answer.String(); got != "HTTP 503 from the edge: no available server" {
+		t.Errorf("the edge's answer reads %q", got)
+	}
+	edge = false
+	answer, err = AppAnswer(context.Background(), server.Client(), server.URL, "/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.Status != http.StatusNotFound || !answer.FromApp {
+		t.Errorf("the app's answer = %+v, want status 404 from the app", answer)
+	}
+	if got := answer.String(); got != `HTTP 404 from the app: {"error":"not found"}` {
+		t.Errorf("the app's answer reads %q", got)
+	}
+}
+
+// An edge answer a journey waits through is logged on a line of its own, so the rate of
+// 503s after a release went active is measured instead of hidden (#2022).
+func TestEdgeAnswerLineNamesTheStatusAndTheTime(t *testing.T) {
+	at := time.Date(2026, 12, 31, 12, 39, 28, 771000000, time.UTC)
+	got := EdgeAnswerLine(at, "/health", AppReply{Status: http.StatusServiceUnavailable, Body: "no available server\n"})
+	want := "EDGE-503-AFTER-ACTIVE at 2026-12-31T12:39:28.771Z GET /health: HTTP 503 from the edge: no available server"
+	if got != want {
+		t.Errorf("EdgeAnswerLine = %q, want %q", got, want)
+	}
+	if got := EdgeAnswerLine(at, "/health", AppReply{Status: http.StatusBadGateway}); !strings.HasPrefix(got, "EDGE-502-AFTER-ACTIVE at ") {
+		t.Errorf("a 502 reads %q", got)
+	}
+}
