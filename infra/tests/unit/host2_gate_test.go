@@ -29,6 +29,12 @@ if [[ $url == *metrics ]]; then
     printf "node_time_seconds %d\nnode_pressure_cpu_waiting_seconds_total %.3f\nnode_pressure_memory_waiting_seconds_total %.3f\n", n * 10, n * c / 10, n * m / 10 }'
   exit 0
 fi
+if [[ -f $STUB/prod-seq ]]; then
+  # One answer per request, in turn.
+  k=$(( $(cat "$STUB/k" 2>/dev/null || echo 0) + 1 )); echo "$k" >"$STUB/k"
+  sed -n "$(( (k - 1) % $(wc -l <"$STUB/prod-seq") + 1 ))p" "$STUB/prod-seq"
+  exit 0
+fi
 cat "$STUB/prod"`,
 	"kubectl": `echo "kubectl $*" >>"$STUB/calls"
 case "$*" in
@@ -249,5 +255,31 @@ func TestTheHost2GateReleaseUncordonsAndOpens(t *testing.T) {
 	}
 	if out, open := g.run("check"); !open {
 		t.Errorf("the gate was not open after release:\n%s", out)
+	}
+}
+
+// Production's answers vary by a few tens of milliseconds at rest: the gate compares the slowest
+// of a reading with the tail of the baseline, not with its median, or a quiet production would
+// hold the groups.
+func TestTheHost2GateBaselineKeepsTheTailOfProductionsAnswers(t *testing.T) {
+	g := newHost2Gate(t)
+	// Nine answers of 20 to 28 ms and one of 50 ms: the median is 24, the tail 50.
+	g.set("prod-seq", "200 0.010 0.030\n200 0.010 0.031\n200 0.010 0.032\n200 0.010 0.033\n200 0.010 0.034\n"+
+		"200 0.010 0.035\n200 0.010 0.036\n200 0.010 0.037\n200 0.010 0.038\n200 0.010 0.060\n")
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra/staging/host2-gate.sh"), "baseline")
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(g.stub.dir, "bin")+":"+os.Getenv("PATH"), "STUB="+g.stub.dir,
+		"HOST2_GATE_STATE_DIR="+g.state, "HOST2_GATE_BASELINE_PROBES=10")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("baseline: %v\n%s", err, out)
+	}
+	if got := strings.TrimSpace(readFile(t, filepath.Join(g.state, "baseline-ms"))); got != "50" {
+		t.Fatalf("baseline is %q ms, want the tail of the answers, 50", got)
+	}
+	if err := os.Remove(filepath.Join(g.stub.dir, "prod-seq")); err != nil {
+		t.Fatal(err)
+	}
+	g.set("prod", "200 0.010 0.100")
+	if out, open := g.run("check"); !open {
+		t.Errorf("a 90 ms answer held the groups, under twice the 50 ms tail:\n%s", out)
 	}
 }

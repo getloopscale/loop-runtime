@@ -14,7 +14,7 @@
 #       some task on the zone host waited for CPU is above HOST2_GATE_MAX_CPU_PRESSURE percent,
 #       or for memory above HOST2_GATE_MAX_MEMORY_PRESSURE (its node exporter, zone-host.sh
 #       exporter); when the slowest of HOST2_GATE_PROD_PROBES requests to production took
-#       longer than HOST2_GATE_PROD_MAX_MS, or more than twice the baseline, from the request
+#       longer than HOST2_GATE_PROD_MAX_MS, or more than twice the baseline's tail, from the request
 #       sent to its first byte, or answered a 5xx; or when any of these cannot be read: a gate
 #       that cannot see production must not let staging in.
 #       The first reading under pressure cordons the zone's nodes in every cluster of
@@ -28,8 +28,10 @@
 #       alarm says why. After HOST2_GATE_CLEAR_AFTER readings in a row without pressure the
 #       containers get their CPUs back, the nodes are uncordoned and the gate opens again.
 #   host2-gate.sh baseline
-#       HOST2_GATE_BASELINE_PROBES requests to production, the median kept as the baseline in
-#       HOST2_GATE_STATE_DIR. Run it with no validate running.
+#       HOST2_GATE_BASELINE_PROBES requests to production, their 99th percentile kept as the
+#       baseline in HOST2_GATE_STATE_DIR: a reading's slowest answer is set against the slow
+#       end of production at rest, which ran 47 ms against a median of 25 ms on 2026-12-31.
+#       Run it with no validate running on the zone host.
 #   host2-gate.sh release
 #       Uncordons the zone's nodes and opens the gate.
 #
@@ -46,7 +48,7 @@ max_cpu=${HOST2_GATE_MAX_CPU_PRESSURE:-20}
 max_memory=${HOST2_GATE_MAX_MEMORY_PRESSURE:-2}
 prod_url=${HOST2_GATE_PROD_URL:-https://app.getloopscale.com/sessions/whoami}
 probes=${HOST2_GATE_PROD_PROBES:-10}
-baseline_probes=${HOST2_GATE_BASELINE_PROBES:-30}
+baseline_probes=${HOST2_GATE_BASELINE_PROBES:-60}
 prod_max_ms=${HOST2_GATE_PROD_MAX_MS:-800}
 zone=${HOST2_GATE_ZONE:-us-east-1c}
 read -r -a contexts <<<"${HOST2_GATE_CONTEXTS:-build cell-0 cell-1}"
@@ -125,7 +127,7 @@ latency_reasons() {
   if (( slowest > ${prod_max_ms%.*} )); then echo "production's slowest answer took ${slowest} ms, above ${prod_max_ms} ms"; fi
   if [[ -s "$state_dir/baseline-ms" ]]; then read -r baseline <"$state_dir/baseline-ms"; fi
   if [[ "$baseline" =~ ^[0-9]+$ ]] && (( baseline > 0 && slowest > 2 * baseline )); then
-    echo "production's slowest answer took ${slowest} ms, more than twice its ${baseline} ms baseline"
+    echo "production's slowest answer took ${slowest} ms, more than twice its ${baseline} ms baseline tail"
   fi
 }
 
@@ -210,11 +212,12 @@ check() {
 }
 
 baseline() {
-  local median
-  median=$(probe "$baseline_probes" | awk '$1 != "000" && $1 < 500 { print $2 }' | sort -n | awk '{ v[NR] = $1 } END { if (NR) print v[int((NR + 1) / 2)] }')
-  [[ "$median" =~ ^[0-9]+$ ]] || fail "production gave no good answer at $prod_url to take a baseline from"
-  echo "$median" >"$state_dir/baseline-ms"
-  echo "host2-gate: production's baseline is $median ms ($baseline_probes requests to $prod_url)"
+  local tail
+  tail=$(probe "$baseline_probes" | awk '$1 != "000" && $1 < 500 { print $2 }' | sort -n |
+    awk '{ v[NR] = $1 } END { if (NR) { i = int(NR * 0.99); if (i < NR * 0.99) i++; print v[i] } }')
+  [[ "$tail" =~ ^[0-9]+$ ]] || fail "production gave no good answer at $prod_url to take a baseline from"
+  echo "$tail" >"$state_dir/baseline-ms"
+  echo "host2-gate: production's baseline tail (99th percentile) is $tail ms ($baseline_probes requests to $prod_url)"
 }
 
 # release_zone: the node containers' CPUs back where they were held, then the nodes uncordoned.
