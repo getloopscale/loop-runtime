@@ -256,8 +256,10 @@ type BuildSummary struct {
 
 // BuildApp is one app of a build. ImageReused says the build delivered the image
 // an earlier build of the same commit had built, so it ran no install or image step.
+// Image is the reference, by digest, of the image the build's release recorded.
 type BuildApp struct {
 	Name        string `json:"name"`
+	Image       string `json:"image"`
 	ImageReused bool   `json:"image_reused"`
 }
 

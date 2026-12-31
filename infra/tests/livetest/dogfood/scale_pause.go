@@ -530,3 +530,27 @@ func AllPaused(p EnvironmentPause) (bool, string) {
 	}
 	return true, state
 }
+
+// RedeployedTheSameImage checks that second, a build of the same source as first, delivered
+// app from the image first built: the API reused it by digest, so second ran no image step.
+// The redeploy is a release of its own with nothing to build, which is what the scale journey
+// needs from its second deploy.
+func RedeployedTheSameImage(first, second Build, app string) error {
+	built := first.AppImage(app)
+	if built == "" {
+		return fmt.Errorf("the first build names no image for app %s", app)
+	}
+	for _, a := range second.Apps {
+		if a.Name != app {
+			continue
+		}
+		if !a.ImageReused {
+			return fmt.Errorf("the redeploy built app %s again instead of reusing %s", app, built)
+		}
+		if a.Image != built {
+			return fmt.Errorf("the redeploy delivered app %s from %q, want %s, the image the first build made", app, a.Image, built)
+		}
+		return nil
+	}
+	return fmt.Errorf("the redeploy lists no app %s", app)
+}

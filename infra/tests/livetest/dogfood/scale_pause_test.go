@@ -620,3 +620,35 @@ func TestAllPausedNeedsTheEnvironmentAndEveryComponentPaused(t *testing.T) {
 		})
 	}
 }
+
+func redeployBuild(app, image string, reused bool) Build {
+	var b Build
+	b.Status = "SUCCEEDED"
+	b.Apps = append(b.Apps, BuildApp{Name: app, Image: image, ImageReused: reused})
+	return b
+}
+
+func TestRedeployedTheSameImageAcceptsAReusedImageOfTheSameDigest(t *testing.T) {
+	first := redeployBuild("web", "registry/t/p/web@sha256:aaa", false)
+	second := redeployBuild("web", "registry/t/p/web@sha256:aaa", true)
+	if err := RedeployedTheSameImage(first, second, "web"); err != nil {
+		t.Fatalf("a reused image of the same digest: %v", err)
+	}
+}
+
+func TestRedeployedTheSameImageRefusesARebuildAnotherDigestAndAMissingApp(t *testing.T) {
+	first := redeployBuild("web", "registry/t/p/web@sha256:aaa", false)
+	for name, second := range map[string]Build{
+		"built again":    redeployBuild("web", "registry/t/p/web@sha256:aaa", false),
+		"another digest": redeployBuild("web", "registry/t/p/web@sha256:bbb", true),
+		"no image named": redeployBuild("web", "", true),
+		"another app":    redeployBuild("api", "registry/t/p/web@sha256:aaa", true),
+	} {
+		if err := RedeployedTheSameImage(first, second, "web"); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if err := RedeployedTheSameImage(redeployBuild("web", "", false), redeployBuild("web", "", true), "web"); err == nil {
+		t.Error("a first build that names no image: accepted")
+	}
+}
