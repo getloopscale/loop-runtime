@@ -48,6 +48,10 @@ type Condemned struct {
 	// Foreground deletes it in the foreground: it stays, with a deletionTimestamp, until the
 	// garbage collector removed its own dependents (the HPA of a ScaledObject).
 	Foreground bool `json:"foreground,omitempty"`
+	// Untrusted is a condemnation an operator from before condemnations may have overridden
+	// by keeping the object (Store.Advance): its DELETE is never sent again, and it waits only
+	// for a deletion already under way (a deletionTimestamp) to end.
+	Untrusted bool `json:"untrusted,omitempty"`
 }
 
 // GVR is the exact resource the object was read at.
@@ -80,7 +84,7 @@ func (s *Store) Condemn(ctx context.Context, environment string, generation int6
 		if !slices.Contains(r.Namespaces, c.Namespace) {
 			return false, fmt.Errorf("%w: %q is not a namespace of %s", ErrOutsideEnvironment, c.Namespace, environment)
 		}
-		if prev, ok := r.Condemned[c.UID]; ok {
+		if prev, ok := r.Condemned[c.UID]; ok && !prev.Untrusted {
 			if prev != c {
 				return false, fmt.Errorf("barrier: UID %s is condemned on record as %+v, not %+v", c.UID, prev, c)
 			}
@@ -90,6 +94,7 @@ func (s *Store) Condemn(ctx context.Context, environment string, generation int6
 			r.Condemned = map[types.UID]Condemned{}
 		}
 		r.Condemned[c.UID] = c
+		r.CondemnedGeneration = generation
 		return true, nil
 	})
 }
@@ -155,10 +160,17 @@ func (w *Writer) Delete(ctx context.Context, live *unstructured.Unstructured, ow
 // generation or of an older one: a UID a listing proves gone leaves the record, and an object
 // still there takes its DELETE again, on the read of the listing. It returns the objects still
 // there. A caller writes nothing on a root while one of its dependents is condemned and there.
+// Only the current generation finishes (ErrStaleGeneration): a later leader may be an operator
+// from before condemnations that kept the object, and its successor marks them untrusted
+// (Advance). The generation is read once, before the DELETEs: a leader paused after that read
+// can still send one, which lands if that operator kept the object unchanged.
 func (w *Writer) FinishCondemned(ctx context.Context) ([]Condemned, error) {
 	r, err := w.Record.Get(ctx, w.Environment)
 	if err != nil {
 		return nil, err
+	}
+	if r.Generation != w.Generation {
+		return nil, fmt.Errorf("%w: generation %d finishes no condemnation under generation %d", ErrStaleGeneration, w.Generation, r.Generation)
 	}
 	var left []Condemned
 	for _, uid := range r.CondemnedUIDs() {
@@ -180,7 +192,8 @@ func (w *Writer) FinishCondemned(ctx context.Context) ([]Condemned, error) {
 
 // finish lists c at its exact resource: absent, or another UID under the name, clears it;
 // present and not terminating takes the DELETE again, on that read, and is listed once more.
-// It reports whether c is gone. An object that no longer names c's owner as its controller is
+// It reports whether nothing of c is left to wait for: the object gone, or an untrusted
+// condemnation of an object no deletion is under way for, released. An object that no longer names c's owner as its controller is
 // released from the record, with ErrNotDependent: another actor took it, the DELETE of any read
 // before cannot land on its resourceVersion, and no apply keeps an object another owner
 // controls, so a condemnation that waited for it would hold every write of the environment for
@@ -202,6 +215,12 @@ func (w *Writer) finish(ctx context.Context, c Condemned) (bool, error) {
 		}
 		if live.GetDeletionTimestamp() != nil || try > 0 {
 			return false, nil
+		}
+		if c.Untrusted {
+			// An operator from before condemnations may have kept it: a deletion not yet under
+			// way is no longer decided, nothing of it is left to wait for, and a prune that
+			// finds the object undeclared decides again.
+			return true, w.Record.clear(ctx, w.Environment, c.UID)
 		}
 		if err := w.sendDelete(ctx, c, live); err != nil {
 			return false, err
