@@ -603,6 +603,16 @@ releases:
             image:
               registry: {{ required "platformImages.registry is not set" .Values.platformImages.registry | trimSuffix "/" | quote }}
               tag: {{ required "platformImages.tags.loopruntime-cell-operator is not set" (index .Values.platformImages.tags "loopruntime-cell-operator") | quote }}
+      # The operator pauses an app by pointing its routes at the ExternalName Service `paused`
+      # of its namespace, which resolves to this responder: it answers 503 with
+      # X-Loopscale-State: paused, so no request reaches a workload it could wake. From the
+      # same build of the cell operator, at the platform's priority.
+      - pausedResponder:
+          enabled: true
+          priorityClassName: {{ $platformPriorityClass }}
+          image:
+            registry: {{ required "platformImages.registry is not set" .Values.platformImages.registry | trimSuffix "/" | quote }}
+            tag: {{ required "platformImages.tags.loopruntime-cell-operator is not set" (index .Values.platformImages.tags "loopruntime-cell-operator") | quote }}
 {{- end }}
 {{- if eq (.Values | get "clusterTopology" "single-cluster") "multi-cluster" }}
       # B64 (end-to-end-deploy-validation-plan T2.3) — standalone-multi uses
