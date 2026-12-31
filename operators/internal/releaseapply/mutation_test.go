@@ -267,6 +267,14 @@ var mutants = []mutationtest.Mutant{
 		{File: "restore.go", From: "\tif end, err := a.dryRunObjects(ctx, release, scaled, written, owners); err != nil || end.stall != \"\" {", To: "\tif end, err := (passEnd{}), error(nil); err != nil || end.stall != \"\" {"}},
 		CaughtBy: []string{"TestARestoreWhoseSharedObjectCannotBeWrittenWritesNothing"},
 		Cause:    "it wrote before the dry run refused"},
+	{Name: "a pass writes while a condemned object is still there", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif left, err := w.FinishCondemned(ctx); err != nil {\n\t\treturn reconcile.Result{}, err\n\t} else if len(left) > 0 {", To: "\tif left, err := w.FinishCondemned(ctx); err != nil {\n\t\treturn reconcile.Result{}, err\n\t} else if len(left) > 0 && false {"}},
+		CaughtBy: []string{"TestAPassWaitsForACondemnedObjectItsRevisionDeclares"},
+		Cause:    "want a requeue and no error"},
+	{Name: "a pass whose prune met a taken object goes on", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif errors.Is(err, barrier.ErrNotDependent) {\n\t\treturn a.stall(ctx, release, ReasonObjectNotOwned, err)", To: "\tif false {\n\t\treturn a.stall(ctx, release, ReasonObjectNotOwned, err)"}},
+		CaughtBy: []string{"TestAPruneLeavesAnObjectTakenOverBeforeItsDelete"},
+		Cause:    "the pass whose prune meets the takeover"},
 	{Name: "a pass prunes nothing", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tn, err := a.pruneRoots(ctx, w, ns, owners, objects, holdRouteObjects)\n", To: "\tn, err := 0, error(nil)\n"}},
 		CaughtBy: []string{"TestACandidateDeletesTheScaledObjectItDropsBeforeItCertifies", "TestAConfirmationDeletesWhatTheRevisionDropsOnASharedRoot"},
