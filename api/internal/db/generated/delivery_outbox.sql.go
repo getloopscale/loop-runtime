@@ -195,6 +195,7 @@ SELECT e.tenant_id::text AS tenant_id, r.snapshot::bytea AS snapshot
 FROM delivery_environments e
 JOIN delivery_revisions r ON r.environment_uid = e.environment_uid AND r.revision = e.last_revision
 WHERE e.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM delivery_deletions d WHERE d.environment_uid = e.environment_uid)
 ORDER BY e.tenant_id, e.environment_uid
 `
 
@@ -205,7 +206,9 @@ type ListDeliveryRouteSnapshotsRow struct {
 
 // tenantpredicate:exempt
 // Worker pool: the snapshot of the latest revision of every live environment, across tenants,
-// for the edge's host-to-cell index. Its policy shows the worker every row.
+// for the edge's host-to-cell index. Its policy shows the worker every row. An environment
+// whose deletion is recorded serves nothing, so it leaves the index before its cells
+// confirm; its latest revision is the deletion's, whose snapshot is no render.
 func (q *Queries) ListDeliveryRouteSnapshots(ctx context.Context, db DBTX) ([]ListDeliveryRouteSnapshotsRow, error) {
 	rows, err := db.Query(ctx, listDeliveryRouteSnapshots)
 	if err != nil {

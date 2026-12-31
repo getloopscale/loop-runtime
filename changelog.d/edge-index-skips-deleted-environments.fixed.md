@@ -1,0 +1,1 @@
+A new app gets its route at the edge while another environment's deletion waits for its cells. Before, the edge index read the deleted environment's last revision, which holds no render, and every refresh failed until the cells confirmed, so a new app of any team answered 404 (#2025)
