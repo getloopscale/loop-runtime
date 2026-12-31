@@ -85,7 +85,7 @@ list_checks=${FORMAL_LIST_CHECKS:-false}
 # a job of their own.
 group_of() {
   case "$1" in
-    ChildWrites|AckAttempt|FinalizerRelease|RouteHysteresis|FirstRoute|PreviewRoute|PendingConfiguration|CandidateOutcome) echo delivery ;;
+    ChildWrites|DependentDelete|AckAttempt|FinalizerRelease|RouteHysteresis|FirstRoute|PreviewRoute|PendingConfiguration|CandidateOutcome) echo delivery ;;
     # The slowest checks of the delivery models each lead a group of their own, so no job
     # carries two of them (measured times in formal.yml).
     DeliveryProtocol)
@@ -259,6 +259,24 @@ check child-without-stamp ChildWrites invariant:LiveChildIntact 10
 check child-without-precondition ChildWrites invariant:LiveChildIntact 10
 check child-without-tomb ChildWrites invariant:NoResurrection 10
 check child-without-owner-check ChildWrites invariant:NoForeignTouched 10
+
+# The fenced DELETE of a root's dependent (#1710): the condemnation on record, the passes and the
+# restore on a root a candidate shares with the confirmed revision.
+check dependent-delete DependentDelete pass 10
+check dependent-delete-prune-first DependentDelete pass 10
+check dependent-delete-finish-first-alone DependentDelete pass 10
+check dependent-delete-without-record DependentDelete invariant:NoLiveChildDeleted 10
+check dependent-delete-without-generation DependentDelete invariant:NoLiveChildDeleted 10
+check dependent-delete-without-precondition DependentDelete invariant:NoForeignMutation 10
+check dependent-delete-without-owner-check DependentDelete invariant:NoForeignMutation 10
+check dependent-delete-apply-keeps-condemned DependentDelete invariant:NoLiveChildDeleted 10
+check dependent-delete-without-finish-first DependentDelete invariant:CertifiedHasCapacity 10
+check dependent-delete-without-foreground DependentDelete invariant:CertifiedHasCapacity 10
+check dependent-delete-certify-on-prune DependentDelete invariant:CertifiedHasCapacity 10
+check dependent-delete-without-routers-first DependentDelete invariant:HostServed 10
+check dependent-delete-abandon-before-prune DependentDelete invariant:RestoreLeavesNoCandidateObject 10
+check dependent-delete-witness-restore DependentDelete invariant:RestoreNeverEnds 10
+check dependent-delete-witness-certified DependentDelete invariant:NeverCertified 10
 
 # The candidate's outcome: the one slot of the release between the agent and the operator.
 check candidate-outcome CandidateOutcome pass 10
