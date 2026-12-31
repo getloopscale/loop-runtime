@@ -117,9 +117,11 @@ func decodeSnapshot(t *testing.T, raw []byte) decodedSnapshot {
 	return s
 }
 
+// mustSnapshot renders in's snapshot, an app at zero included: the shape of the snapshot is
+// tested apart from its refusal on an operator cell (snapshot_scale_to_zero_test.go).
 func mustSnapshot(t *testing.T, in RenderInput) []byte {
 	t.Helper()
-	raw, err := RenderSnapshot(in)
+	raw, err := renderSnapshot(in)
 	if err != nil {
 		t.Fatalf("RenderSnapshot: %v", err)
 	}

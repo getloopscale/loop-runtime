@@ -9,10 +9,10 @@ import (
 	"testing"
 )
 
-// snapshotOf renders the modality of the cell delivery fixtures named.
+// snapshotOf renders the modality of the cell delivery fixtures named, an app at zero included.
 func snapshotOf(t *testing.T, modality string) snapshot {
 	t.Helper()
-	raw, err := RenderSnapshot(snapshotInputs()[modality])
+	raw, err := renderSnapshot(snapshotInputs()[modality])
 	if err != nil {
 		t.Fatal(err)
 	}
