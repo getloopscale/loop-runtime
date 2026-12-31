@@ -1,0 +1,53 @@
+# prod-host overlay for infra/helm/data-plane-service: loopguardrails, which classifies the
+# conversations an application sends it against the guardrails of its workspace, behind the
+# console's Guardrails screen and /v1/trust.
+#
+# The image is private on GHCR: its publish copies every promoted build by digest into this
+# environment's ECR (privateImages in environments/prod-host.yaml), and the pod pulls it with
+# the ecr-pull Secret registry-credentials.sh renews in loop-runtime-data-plane. Its Secret
+# `loopguardrails` and the role Secret platform-postgres reads are written before the sync by
+# infra/prod-host/prod-host.sh secrets (infra/prod-host/secrets.json): there is no secret
+# store, so no ExternalSecret. Its admin bootstrap is single use: `prod-host.sh
+# data-plane-keys` spends it on the console's platform-admin key, loopguardrails-platform-admin.
+# It is given no OpenAI key: without one it classifies by rule.
+image:
+  repository: {{ required "privateImages.registry is not set" (.Values | get "privateImages.registry" "") }}loopguardrails
+  tag: {{ required "platformImages.tags.loopguardrails is not set" (index .Values.platformImages.tags "loopguardrails") | quote }}
+
+imagePullSecrets:
+  - name: {{ required "privateImages.pullSecret is not set" (.Values | get "privateImages.pullSecret" "") }}
+
+port: 8080
+healthPath: /v1/health
+runAsUser: 1000
+
+# One replica and no autoscaler: the service applies its migrations when it starts, with
+# no lock between replicas, and two pods starting together would race on the schema.
+replicaCount: 1
+autoscaling:
+  enabled: false
+
+# Staging over seven days: 155 MiB at most and 11m of CPU. No CPU limit, so a burst is not throttled on a node with room.
+resources:
+  requests: { cpu: 25m, memory: 192Mi }
+  limits: { memory: 512Mi }
+
+existingSecret: loopguardrails
+env:
+  PORT: "8080"
+  NODE_ENV: production
+secretEnv:
+  - { name: TRUST_BOOTSTRAP_TOKEN, key: admin-bootstrap-token }
+
+postgres:
+  # The init container that waits for the database; the service's database is external.
+  image: mirror.gcr.io/library/postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+  database: loopguardrails
+  user: loopguardrails
+  uriEnv: LOOPGUARDRAILS_PG_URI
+  external:
+    host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local
+    port: 5432
+    # The server's certificate is cert-manager's (platformPostgres.verifiedClientNamespaces):
+    # its Secret carries the authority.
+    caSecret: platform-postgres-server-tls

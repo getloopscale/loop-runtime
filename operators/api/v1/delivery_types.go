@@ -66,6 +66,11 @@ type EnvironmentTombstone struct {
 	// DeletedUpToEpoch is the highest epoch the deletion covers.
 	// +kubebuilder:validation:Minimum=1
 	DeletedUpToEpoch int64 `json:"deletedUpToEpoch"`
+	// DeletedAtRevision is the revision of the deletion in the delivery outbox. With
+	// DeletedUpToEpoch it is the deletion's key.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	DeletedAtRevision int64 `json:"deletedAtRevision,omitempty"`
 }
 
 // ExecutionProfile is how the environment's pods run on the cell.
@@ -110,7 +115,7 @@ type AuthorizedReferences struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:printcolumn:name="Epoch",type=integer,JSONPath=`.spec.epoch`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=3"
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=4"
 type EnvironmentRegistration struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -127,8 +132,11 @@ type EnvironmentRegistrationSpec struct {
 	// the API raises it.
 	// +kubebuilder:validation:Minimum=1
 	Epoch int64 `json:"epoch"`
-	// +kubebuilder:validation:MinItems=1
-	Namespaces []AuthorizedNamespace `json:"namespaces"`
+	// Namespaces are the namespaces the registration authorizes. A registration written only
+	// to hold a deletion's tombstone, in a cell that never had the environment, names none, and
+	// a registration that names none authorizes nothing.
+	// +optional
+	Namespaces []AuthorizedNamespace `json:"namespaces,omitempty"`
 	// +optional
 	Hosts            []string             `json:"hosts,omitempty"`
 	ExecutionProfile ExecutionProfile     `json:"executionProfile"`

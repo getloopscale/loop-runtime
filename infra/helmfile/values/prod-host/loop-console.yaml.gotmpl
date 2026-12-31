@@ -1,10 +1,10 @@
 # prod-host overlay for loop-console: the console of the factory and the operator, with
 # LoopTrace as its one data-plane service. Its Secrets are written before the sync by
 # infra/prod-host/prod-host.sh secrets (infra/prod-host/secrets.json).
-# The console's image is private: it comes from the environment's ECR (consoleImages in
+# The console's image is private: it comes from the environment's ECR (privateImages in
 # environments/prod-host.yaml) with the pull Secret registry-credentials.sh renews.
 global:
-  registry: {{ required "consoleImages.registry is not set" (.Values | get "consoleImages.registry" "") | trimSuffix "/" }}
+  registry: {{ required "privateImages.registry is not set" (.Values | get "privateImages.registry" "") | trimSuffix "/" }}
 
 image:
   repository: loopconsole
@@ -12,7 +12,7 @@ image:
   pullPolicy: IfNotPresent
 
 imagePullSecrets:
-  - name: {{ required "consoleImages.pullSecret is not set" (.Values | get "consoleImages.pullSecret" "") }}
+  - name: {{ required "privateImages.pullSecret is not set" (.Values | get "privateImages.pullSecret" "") }}
 
 existingSecret: loop-console-secrets
 

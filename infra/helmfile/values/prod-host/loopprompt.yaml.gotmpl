@@ -1,0 +1,59 @@
+# prod-host overlay for infra/helm/data-plane-service: loopprompt, the store of versioned
+# prompts behind the console's Prompts screen and /v1/promptly.
+#
+# The image is private on GHCR: its publish copies every promoted build by digest into this
+# environment's ECR (privateImages in environments/prod-host.yaml), and the pod pulls it with
+# the ecr-pull Secret registry-credentials.sh renews in loop-runtime-data-plane. Its Secret
+# `loopprompt` and the role Secret platform-postgres reads are written before the sync by
+# infra/prod-host/prod-host.sh secrets (infra/prod-host/secrets.json): there is no secret
+# store, so no ExternalSecret. Its admin bootstrap is single use: `prod-host.sh
+# data-plane-keys` spends it on the console's platform-admin key, loopprompt-platform-admin.
+image:
+  repository: {{ required "privateImages.registry is not set" (.Values | get "privateImages.registry" "") }}loopprompt
+  tag: {{ required "platformImages.tags.loopprompt is not set" (index .Values.platformImages.tags "loopprompt") | quote }}
+
+imagePullSecrets:
+  - name: {{ required "privateImages.pullSecret is not set" (.Values | get "privateImages.pullSecret" "") }}
+
+port: 3000
+healthPath: /health
+runAsUser: 65532
+
+# One replica and no autoscaler: the service applies its migrations when it starts, with
+# no lock between replicas, and two pods starting together would race on the schema.
+replicaCount: 1
+autoscaling:
+  enabled: false
+
+# Staging over seven days: 131 MiB at most and 14m of CPU. No CPU limit, so a burst is not throttled on a node with room.
+resources:
+  requests: { cpu: 25m, memory: 160Mi }
+  limits: { memory: 384Mi }
+
+existingSecret: loopprompt
+env:
+  PORT: "3000"
+  NODE_ENV: production
+secretEnv:
+  - { name: LOOPPROMPT_ADMIN_BOOTSTRAP_TOKEN, key: admin-bootstrap-token }
+  # looptrace's OTLP address and an observability:mint-write key, with which loopprompt mints a
+  # short-lived write key per workspace, so each tenant's prompt spans land in its own
+  # workspace (loop-prompt#67). `prod-host.sh data-plane-keys` writes both with `seed
+  # loopprompt-span-export` and rolls loopprompt. Until then neither is set and tracing is off;
+  # loopprompt refuses to start with the address and no key, which is why both come from one
+  # Secret.
+  - { name: LOOPPROMPT_OTLP_ENDPOINT, secret: loopprompt-span-export, key: otlp-endpoint, optional: true }
+  - { name: LOOPPROMPT_LOOPTRACE_MINT_KEY, secret: loopprompt-span-export, key: mint-key, optional: true }
+
+postgres:
+  # The init container that waits for the database; the service's database is external.
+  image: mirror.gcr.io/library/postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+  database: loopprompt
+  user: loopprompt
+  uriEnv: LOOPPROMPT_PG_URI
+  external:
+    host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local
+    port: 5432
+    # The server's certificate is cert-manager's (platformPostgres.verifiedClientNamespaces):
+    # its Secret carries the authority.
+    caSecret: platform-postgres-server-tls

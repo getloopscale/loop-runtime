@@ -4,7 +4,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.16.5
-    runtime.getloopscale.com/schema-generation: "3"
+    runtime.getloopscale.com/schema-generation: "4"
   name: environmentregistrations.runtime.getloopscale.com
 spec:
   group: runtime.getloopscale.com
@@ -146,6 +146,10 @@ spec:
                 - maxReplicas
                 type: object
               namespaces:
+                description: |-
+                  Namespaces are the namespaces the registration authorizes. A registration written only
+                  to hold a deletion's tombstone, in a cell that never had the environment, names none, and
+                  a registration that names none authorizes nothing.
                 items:
                   description: |-
                     AuthorizedNamespace is one namespace a registration authorizes, pinned to
@@ -169,7 +173,6 @@ spec:
                   - role
                   - uid
                   type: object
-                minItems: 1
                 type: array
               references:
                 description: |-
@@ -201,6 +204,13 @@ spec:
                   EnvironmentTombstone records that an environment was deleted, so nothing
                   at or below the epoch it names is applied again.
                 properties:
+                  deletedAtRevision:
+                    description: |-
+                      DeletedAtRevision is the revision of the deletion in the delivery outbox. With
+                      DeletedUpToEpoch it is the deletion's key.
+                    format: int64
+                    minimum: 1
+                    type: integer
                   deletedUpToEpoch:
                     description: DeletedUpToEpoch is the highest epoch the deletion
                       covers.
@@ -216,7 +226,6 @@ spec:
             - executionProfile
             - identity
             - limits
-            - namespaces
             - references
             type: object
         required:

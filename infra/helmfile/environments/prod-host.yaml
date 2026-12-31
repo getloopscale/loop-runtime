@@ -33,12 +33,13 @@ resources:
       memory: 512Mi
 
 # The images, ours and the services', in the public registry, which answers an anonymous
-# pull, except the console's two: they are private on GHCR, so loop-console's publish
-# workflow copies each promoted build by digest into this environment's ECR (infra-live
-# prod/us-east-1/prod-host/registry/console-images), and the host pulls them from there with
-# the ecr-pull Secret infra/prod-host/registry-credentials.sh renews every 6 hours. Each pin
-# names one build and its digest, the same digest on GHCR and on ECR.
-consoleImages:
+# pull, except the private ones: the console's two, loopprompt and loopguardrails. Each one's
+# publish workflow copies every promoted build by digest into this environment's ECR
+# (infra-live prod/us-east-1/prod-host/registry/console-images and service-images), and the
+# host pulls them from there with the ecr-pull Secret infra/prod-host/registry-credentials.sh
+# renews every 6 hours in the namespaces that pull them. Each pin names one build and its
+# digest, the same digest on GHCR and on ECR.
+privateImages:
   registry: "303316376572.dkr.ecr.us-east-1.amazonaws.com/loop-runtime-prod-host/"
   pullSecret: ecr-pull
 
@@ -59,6 +60,8 @@ platformImages:
     looptrace: "develop-fff0776@sha256:a84e2f28fc1afa513e29f4a688ef1c49a8834c98fb33bf649d86983587dc8af8"
     # develop 5c14bdd: the seed infra/prod-host/data-plane-keys.yaml runs (data-plane-admin-keys).
     loopruntime-ops: "develop-5c14bdd@sha256:06d2b471d58a50e75ff71d5d0cc8d553b6f6b9e78fc7f1195ee0f21b3d8269e7"
+    loopprompt: "develop-bd13c3d@sha256:1db25a633c3fde056d0c3bfb795b67772152d6031a9b816118902d44359df1b7"
+    loopguardrails: "develop-dce7c7e@sha256:553c20f5b2037d6e021f352a53235a4a95cc4bb408f5132accce6753336c2aeb"
 
 # The Stripe price of each plan the console sells (#1972). Price ids are not secret: Checkout
 # hands them to the browser. Until launch they are the test mode prices of the Stripe sandbox
@@ -112,6 +115,15 @@ platformPostgres:
       passwordSecret: looptrace-postgres-role
       roles:
         - { name: looptrace_worker, passwordSecret: looptrace-worker-postgres-role, inRoles: [looptrace] }
+    # Prompts and Guardrails, each the owner of its database. loopguardrails keeps the
+    # embeddings of its semantic validators in pgvector.
+    - name: loopprompt
+      owner: loopprompt
+      passwordSecret: loopprompt-postgres-role
+    - name: loopguardrails
+      owner: loopguardrails
+      passwordSecret: loopguardrails-postgres-role
+      extensions: [vector]
   # The clients outside loop-runtime-data-plane verify the server (sslmode=verify-full):
   # cert-manager issues its certificate from the authority platform-postgres-trust keeps,
   # and trust-manager copies that authority into these namespaces.
@@ -140,9 +152,12 @@ databaseBootstrap:
 
 dataPlane:
   services:
-    # LoopTrace alone: the console runs without loopmem (its /v1/memory routes exist only
-    # where LOOPMEM_BASE_URL is set), and the factory reads traces, not memories.
+    # The console runs without loopmem (its /v1/memory routes exist only where
+    # LOOPMEM_BASE_URL is set). LoopTrace holds the factory's traces; loopprompt and
+    # loopguardrails serve the console's Prompts and Guardrails screens.
     - looptrace
+    - loopprompt
+    - loopguardrails
 
 inClusterPostgres: false
 underlyingStorageClass: ""

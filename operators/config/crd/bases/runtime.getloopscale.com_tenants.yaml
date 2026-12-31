@@ -4,7 +4,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.16.5
-    runtime.getloopscale.com/schema-generation: "2"
+    runtime.getloopscale.com/schema-generation: "3"
   name: tenants.runtime.getloopscale.com
 spec:
   group: runtime.getloopscale.com
@@ -112,6 +112,40 @@ spec:
                             in.
                           pattern: ^cell-[a-z0-9-]+$
                           type: string
+                        deletion:
+                          description: |-
+                            Deletion is the API's record that the environment is being deleted. Once it is set, the
+                            tenant controller provisions nothing more for the environment and writes a tombstone at
+                            the deletion's epoch on the registration of every cell it names, creating a registration
+                            that holds only the tombstone where a cell has none. The API removes the environment's
+                            entry only after every one of those cells confirmed its retirement.
+                          properties:
+                            cells:
+                              description: |-
+                                Cells are the cells that may hold the environment: the deletion's retirement goes to
+                                each of them.
+                              items:
+                                type: string
+                              minItems: 1
+                              type: array
+                              x-kubernetes-list-type: set
+                            epoch:
+                              description: 'Epoch is the placement epoch of the deletion:
+                                the tombstone covers it.'
+                              format: int64
+                              minimum: 1
+                              type: integer
+                            revision:
+                              description: Revision is the deletion's revision of
+                                the environment.
+                              format: int64
+                              minimum: 1
+                              type: integer
+                          required:
+                          - cells
+                          - epoch
+                          - revision
+                          type: object
                         executionProfile:
                           description: ExecutionProfile is how the environment's pods
                             run on the cell.

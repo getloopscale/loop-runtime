@@ -421,7 +421,7 @@ data_plane_keys() {
     [[ " $conditions " == *" Complete "* || " $conditions " == *" Failed "* ]] && break
     sleep 2
   done
-  k3s kubectl -n "$SEED_NAMESPACE" logs "job/$SEED_JOB" | sed 's/^/prod-host.sh: seed: /'
+  k3s kubectl -n "$SEED_NAMESPACE" logs "job/$SEED_JOB" --all-containers=true | sed 's/^/prod-host.sh: seed: /'
   [[ " $conditions " == *" Complete "* ]] ||
     fail "the data-plane admin keys seed did not complete (job/$SEED_JOB in $SEED_NAMESPACE)"
 }

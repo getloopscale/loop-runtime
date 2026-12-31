@@ -45,7 +45,7 @@ const (
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Plan",type=string,JSONPath=`.spec.plan`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=2"
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=3"
 type Tenant struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -170,6 +170,29 @@ type EnvironmentDelivery struct {
 	ExecutionProfile ExecutionProfile     `json:"executionProfile"`
 	Limits           EnvironmentLimits    `json:"limits"`
 	References       AuthorizedReferences `json:"references"`
+	// Deletion is the API's record that the environment is being deleted. Once it is set, the
+	// tenant controller provisions nothing more for the environment and writes a tombstone at
+	// the deletion's epoch on the registration of every cell it names, creating a registration
+	// that holds only the tombstone where a cell has none. The API removes the environment's
+	// entry only after every one of those cells confirmed its retirement.
+	// +optional
+	Deletion *EnvironmentDeletion `json:"deletion,omitempty"`
+}
+
+// EnvironmentDeletion is the key of an environment's deletion in the delivery outbox and the
+// cells it waits for.
+type EnvironmentDeletion struct {
+	// Epoch is the placement epoch of the deletion: the tombstone covers it.
+	// +kubebuilder:validation:Minimum=1
+	Epoch int64 `json:"epoch"`
+	// Revision is the deletion's revision of the environment.
+	// +kubebuilder:validation:Minimum=1
+	Revision int64 `json:"revision"`
+	// Cells are the cells that may hold the environment: the deletion's retirement goes to
+	// each of them.
+	// +kubebuilder:validation:MinItems=1
+	// +listType=set
+	Cells []string `json:"cells"`
 }
 
 // GitOpsSpec configures the tenant's GitOps repository in Gitea.

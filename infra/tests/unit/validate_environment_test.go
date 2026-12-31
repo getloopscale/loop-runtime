@@ -267,7 +267,11 @@ func TestStagingLeavesNoJourneyOut(t *testing.T) {
 	}
 	// cell-operator-rollback waits for slice 1, the second deploy and the rollback through the
 	// cell operator: it joins a group once each of its steps passes on staging.
-	nowhere := []string{"cell-operator-rollback","dp-lens", "dp-memory", "dp-rag", "j26"}
+	// environment-deletion needs what the API does not offer yet: the removal of an app, the
+	// ENVIRONMENT_DELETED status, the environment.deleted event and the end of a team's deletion
+	// after its grace period. The change that adds them puts the journey in JOURNEYS with its
+	// measured duration.
+	nowhere := []string{"cell-operator-rollback", "dp-lens", "dp-memory", "dp-rag", "environment-deletion", "j26"}
 	var want []string
 	specs, err := filepath.Glob(filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/*_live_test.go"))
 	if err != nil {
