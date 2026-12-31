@@ -879,15 +879,39 @@ func LeaveReplicasToTheAutoscaler(obj *unstructured.Unstructured, root string, s
 	if obj.GroupVersionKind() != deploymentGVK || scaled[root] != obj.GetName() || live == nil {
 		return
 	}
-	for _, e := range live.ManagedFields {
-		if e.Operation == metav1.ManagedFieldsOperationUpdate && !barrier.AttemptManager(e.Manager) && ownsReplicas(e) {
-			unstructured.RemoveNestedField(obj.Object, "spec", "replicas")
-			return
-		}
+	if scaledByAnother(live) {
+		unstructured.RemoveNestedField(obj.Object, "spec", "replicas")
+		return
 	}
 	if _, declared, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "replicas"); !declared && live.Spec.Replicas != nil {
 		_ = unstructured.SetNestedField(obj.Object, int64(*live.Spec.Replicas), "spec", "replicas")
 	}
+}
+
+// ErrReplicasMoved is a Deployment whose replicas changed after an apply decided to keep them
+// (LeaveReplicasToTheAutoscaler): the apply must read and decide again.
+var ErrReplicasMoved = errors.New("the replicas of the deployment moved since the apply decided to keep them")
+
+// KeepsReplicas checks, on the read an apply is conditional on, that the replicas an apply
+// keeps (LeaveReplicasToTheAutoscaler, on an earlier read) are still the Deployment's: no
+// other writer set them through an update since, and live holds replicas. An apply that kept
+// an older count would take back a scale the autoscaler wrote in between.
+func KeepsReplicas(live *appsv1.Deployment, replicas int64) error {
+	if scaledByAnother(live) || live.Spec.Replicas == nil || int64(*live.Spec.Replicas) != replicas {
+		return fmt.Errorf("%w: deployment %s/%s holds %v replicas, the apply keeps %d", ErrReplicasMoved, live.Namespace, live.Name, live.Spec.Replicas, replicas)
+	}
+	return nil
+}
+
+// scaledByAnother reports whether a writer other than the operator set live's replicas through
+// an update: the HPA KEDA derives, through /scale.
+func scaledByAnother(live *appsv1.Deployment) bool {
+	for _, e := range live.ManagedFields {
+		if e.Operation == metav1.ManagedFieldsOperationUpdate && !barrier.AttemptManager(e.Manager) && ownsReplicas(e) {
+			return true
+		}
+	}
+	return false
 }
 
 // ownsReplicas tells whether a managedFields entry holds spec.replicas.
