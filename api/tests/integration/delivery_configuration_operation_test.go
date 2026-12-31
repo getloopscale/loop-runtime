@@ -60,9 +60,18 @@ func (f deliveryOutboxFixture) ask(t *testing.T, in ports.DeliveryOperationReque
 func change(env ports.DeliveryEnvironment, kind ports.DeliveryOperationKind, operationID string, value int) ports.DeliveryOperationRequest {
 	rev := deliveryRequest(doutTenant, env, operationID, fmt.Sprintf("%s-%d", kind, value))
 	rev.OperationKind, rev.Snapshot = kind, nil
-	configuration := fmt.Sprintf(`{"value":%d}`, value)
-	if kind == ports.DeliveryOperationDomain {
+	// Each kind's canonical configuration (ports.CheckOperationConfiguration): a pause and a
+	// resume have one each, so value tells them apart only in the request digest.
+	var configuration string
+	switch kind {
+	case ports.DeliveryOperationDomain:
 		configuration = fmt.Sprintf(`{"domains":[{"app":"web","host":"shop-%d.example.com","certificate_source":"cert_manager"}]}`, value)
+	case ports.DeliveryOperationPause:
+		configuration = `{"paused":true}`
+	case ports.DeliveryOperationResume:
+		configuration = `{"paused":false}`
+	default:
+		configuration = fmt.Sprintf(`{"app":"web","replicas":%d}`, value)
 	}
 	return ports.DeliveryOperationRequest{DeliveryRevisionRequest: rev,
 		Configuration: json.RawMessage(configuration), CorrelationID: "corr-" + operationID}
@@ -291,7 +300,7 @@ func TestDeliveryAChangeStartsAndIsRenderedOnTheServedRelease(t *testing.T) {
 	if outcome != ports.DeliveryRenderRendered || revision != 2 || in.ReleaseID != releaseOf(env, "v1") {
 		t.Fatalf("render: %s at %d on %q, want rendered at 2 on the deploy's release", outcome, revision, in.ReleaseID)
 	}
-	if len(in.Configurations) != 1 || in.Configurations[0].OperationID != scale || string(in.Configurations[0].Configuration) != `{"value": 2}` {
+	if len(in.Configurations) != 1 || in.Configurations[0].OperationID != scale || string(in.Configurations[0].Configuration) != `{"app": "web", "replicas": 2}` {
 		t.Fatalf("configurations = %+v, want the scale alone", in.Configurations)
 	}
 	row := f.wantState(t, env, scale, "in_flight")
