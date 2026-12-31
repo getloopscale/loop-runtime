@@ -43,54 +43,14 @@ type DeliveryEnvironments interface {
 	RequestOperation(ctx context.Context, tx *db.PgxTxAdapter, in ports.DeliveryOperationRequest) (ports.DeliveryRequestAnswer, error)
 	ReleaseHasDeliveryOperation(ctx context.Context, tenantID, releaseID string) (bool, error)
 	LastActiveRelease(ctx context.Context, q db.DBTX, tenantID, environmentUID string) (string, bool, error)
-	PauseState(ctx context.Context, q db.DBTX, tenantID, environmentUID, operationID string) (ports.DeliveryPauseState, error)
 }
 
-// pausedSnapshot renders a snapshot paused or not. A deploy or a rollback renders it when it
-// is asked for, so it renders the environment paused when its last pause or resume that
-// succeeded was a pause: a deploy never resumes an environment in silence.
-type pausedSnapshot func(paused bool) ([]byte, error)
-
-// renderedPaused is the pausedSnapshot of a render input.
-func renderedPaused(input manifests.RenderInput) pausedSnapshot {
-	return func(paused bool) ([]byte, error) {
-		input.Paused = paused
-		return manifests.RenderSnapshot(input)
-	}
-}
-
-// errSnapshotCannotPause refuses the deploy of a paused environment whose build result
-// renders its snapshot from something other than a render input.
-var errSnapshotCannotPause = errors.New("the build's result renders no render input, so it cannot render the environment paused")
-
-// sourcePaused is the pausedSnapshot of a build result's snapshot source.
-func sourcePaused(source deploycontracts.SnapshotSource) pausedSnapshot {
-	return func(paused bool) ([]byte, error) {
-		if !paused {
-			return source.Snapshot()
-		}
-		of, ok := source.(manifests.SnapshotOf)
-		if !ok {
-			return nil, fmt.Errorf("%w (%T)", errSnapshotCannotPause, source)
-		}
-		return renderedPaused(of.Input)(true)
-	}
-}
-
-// snapshotForPause is the snapshot of the operation operationID in the environment env as it
-// is paused now, read in tx under the environment's lock: unpaused when the environment is
-// not, and render(true) when it is.
-func snapshotForPause(ctx context.Context, outbox DeliveryEnvironments, tx db.DBTX, tenantID string,
-	env ports.DeliveryEnvironment, operationID string, unpaused []byte, render pausedSnapshot) ([]byte, error) {
-	state, err := outbox.PauseState(ctx, tx, tenantID, env.UID, operationID)
-	if err != nil {
-		return nil, fmt.Errorf("read the pause of environment %s: %w", env.UID, err)
-	}
-	if !state.Effective {
-		return unpaused, nil
-	}
-	return render(true)
-}
+// A deploy or a rollback asks with the release's snapshot unpaused and at configuration
+// version 0. An environment that was ever paused, scaled or resumed through the outbox has a
+// configuration version above 0, so the outbox drops that snapshot and the decision worker
+// renders the operation when it starts (OperatorRender), paused when the environment's last
+// pause or resume that succeeded was a pause, and with every change of configuration still
+// wanted: a deploy never resumes an environment, nor undoes a scale, in silence.
 
 // OperatorDeployDeps holds the dependencies of OperatorDeploy.
 type OperatorDeployDeps struct {
@@ -176,9 +136,12 @@ func (d *OperatorDeploy) Deploy(ctx context.Context, build deploycontracts.Activ
 	if result.Snapshot == nil {
 		return DeployAnswer{}, fmt.Errorf("deploy build %s: the build's result carries no render input to make the snapshot from", build.ID)
 	}
-	render := sourcePaused(result.Snapshot)
+	snapshot, err := result.Snapshot.Snapshot()
+	if err != nil {
+		return DeployAnswer{}, fmt.Errorf("deploy build %s: render the snapshot: %w", build.ID, err)
+	}
 	releaseID := id.GenerateReleaseID()
-	return d.request(ctx, build, render, releaseID, func(tx db.DBTX) error {
+	return d.request(ctx, build, snapshot, releaseID, func(tx db.DBTX) error {
 		_, err := recordRelease(ctx, tx, d.deps.Releases, d.deps.Attestations, releaseID, build, result)
 		return err
 	})
@@ -190,20 +153,19 @@ func (d *OperatorDeploy) Request(ctx context.Context, req DeployRequest) (Deploy
 	if req.ReleaseID == "" {
 		return DeployAnswer{}, fmt.Errorf("deploy build %s: a request names its release", req.Build.ID)
 	}
-	return d.request(ctx, req.Build, renderedPaused(req.Render), req.ReleaseID, func(db.DBTX) error { return nil })
+	snapshot, err := manifests.RenderSnapshot(req.Render)
+	if err != nil {
+		return DeployAnswer{}, fmt.Errorf("deploy build %s: render the snapshot: %w", req.Build.ID, err)
+	}
+	return d.request(ctx, req.Build, snapshot, req.ReleaseID, func(db.DBTX) error { return nil })
 }
 
-// request asks for the deploy of the build's render in a transaction under the environment's
-// lock, paused when the environment is, then runs after in the same transaction. The request
-// digest is the build's render before the pause, so the deploy asked again after a pause or
-// a resume is the same request.
-func (d *OperatorDeploy) request(ctx context.Context, build deploycontracts.ActivationBuild, render pausedSnapshot,
+// request asks for the deploy of the build's unpaused snapshot in a transaction under the
+// environment's lock, then runs after in the same transaction. The request digest is that
+// snapshot's, so the deploy asked again after a pause or a resume is the same request.
+func (d *OperatorDeploy) request(ctx context.Context, build deploycontracts.ActivationBuild, snapshot []byte,
 	releaseID string, after func(tx db.DBTX) error) (DeployAnswer, error) {
-	unpaused, err := render(false)
-	if err != nil {
-		return DeployAnswer{}, fmt.Errorf("deploy build %s: render the snapshot: %w", build.ID, err)
-	}
-	digest, err := deployRequestDigest(build.ID, store.SnapshotDigest(unpaused))
+	digest, err := deployRequestDigest(build.ID, store.SnapshotDigest(snapshot))
 	if err != nil {
 		return DeployAnswer{}, err
 	}
@@ -220,10 +182,6 @@ func (d *OperatorDeploy) request(ctx context.Context, build deploycontracts.Acti
 		if !registered {
 			return DeployAnswer{}, fmt.Errorf("deploy build %s: %s/%s is no longer registered for delivery: %w",
 				build.ID, build.ProjectID, build.Environment, ports.ErrDeliveryEnvironmentNotFound)
-		}
-		snapshot, err := snapshotForPause(ctx, d.deps.Outbox, tx, build.TenantID, env, operationID, unpaused, render)
-		if err != nil {
-			return DeployAnswer{}, fmt.Errorf("deploy build %s: %w", build.ID, err)
 		}
 		got, err := d.deps.Outbox.RequestOperation(ctx, tx, ports.DeliveryOperationRequest{
 			DeliveryRevisionRequest: ports.DeliveryRevisionRequest{

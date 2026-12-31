@@ -164,13 +164,9 @@ func (r *OperatorRollback) Rollback(ctx context.Context, req RollbackRequest) (O
 		if err != nil {
 			return OperatorRollbackAnswer{}, fmt.Errorf("rollback: render release %s: %w", target.ID, err)
 		}
-		unpaused, err := manifests.RenderSnapshot(input)
+		snapshot, err := manifests.RenderSnapshot(input)
 		if err != nil {
 			return OperatorRollbackAnswer{}, fmt.Errorf("rollback: render the snapshot of release %s: %w", target.ID, err)
-		}
-		snapshot, err := snapshotForPause(ctx, r.deps.Outbox, tx, req.TenantID, env, operationID, unpaused, renderedPaused(input))
-		if err != nil {
-			return OperatorRollbackAnswer{}, fmt.Errorf("rollback: %w", err)
 		}
 		digest, err := rollbackRequestDigest(target.ID, store.SnapshotDigest(snapshot))
 		if err != nil {
