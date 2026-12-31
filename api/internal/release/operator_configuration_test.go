@@ -117,3 +117,26 @@ func TestTheConfigurationDigestNamesTheKindAndTheConfiguration(t *testing.T) {
 		t.Fatalf("digests %s, %s, %s: want three different hex SHA-256", a, b, c)
 	}
 }
+
+// A scale whose floor is 0 is refused on an environment registered for delivery: its cell's
+// operator does not serve an app at zero yet (#2027). Every other scale, pause and resume
+// passes the rule.
+func TestTheScaleRuleRefusesAFloorOfZero(t *testing.T) {
+	for configuration, refused := range map[string]bool{
+		`{"app":"web","min_replicas":0,"max_replicas":3}`: true,
+		`{"app":"web","min_replicas":1,"max_replicas":3}`: false,
+		`{"app":"web","replicas":2}`:                      false,
+	} {
+		err := admitScaleChange(ports.DeliveryOperationScale, []byte(configuration))
+		var lre *loopruntimeerrors.LoopRuntimeError
+		if refused != (errors.As(err, &lre) && lre.Code == "SCALE_TO_ZERO_UNAVAILABLE") {
+			t.Errorf("%s: %v, want refused %v", configuration, err, refused)
+		}
+	}
+	for _, kind := range []ports.DeliveryOperationKind{ports.DeliveryOperationPause, ports.DeliveryOperationResume} {
+		configuration, _ := ports.CanonicalPauseConfiguration(kind)
+		if err := admitScaleChange(kind, configuration); err != nil {
+			t.Errorf("%s: %v, want admitted", kind, err)
+		}
+	}
+}

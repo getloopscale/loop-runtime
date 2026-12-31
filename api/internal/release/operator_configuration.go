@@ -18,6 +18,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/lock"
+	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 )
@@ -146,6 +147,23 @@ func admitPauseChange(kind ports.DeliveryOperationKind, state ports.DeliveryPaus
 	return nil
 }
 
+// admitScaleChange is the rule of a scale on an operator cell: a floor of 0 is refused until
+// the cell serves an app at zero (#2027), before anything is saved or asked for. Every other
+// kind passes. The configuration is canonical (ports.CheckOperationConfiguration ran).
+func admitScaleChange(kind ports.DeliveryOperationKind, configuration json.RawMessage) error {
+	if kind != ports.DeliveryOperationScale {
+		return nil
+	}
+	var c ports.ScaleConfiguration
+	if err := json.Unmarshal(configuration, &c); err != nil {
+		return fmt.Errorf("operator configuration: read the scale: %v: %w", err, ports.ErrDeliveryInvalidRequest)
+	}
+	if c.MinReplicas != nil && *c.MinReplicas == 0 {
+		return manifests.ScaleToZeroUnavailableOnOperatorCell(c.App)
+	}
+	return nil
+}
+
 var configurationKinds = map[ports.DeliveryOperationKind]bool{
 	ports.DeliveryOperationScale: true, ports.DeliveryOperationPause: true, ports.DeliveryOperationResume: true,
 }
@@ -189,6 +207,9 @@ func (r *OperatorConfiguration) Request(ctx context.Context, req ConfigurationRe
 			return ConfigurationAnswer{}, err
 		}
 		if err := admitPauseChange(req.Kind, state); err != nil {
+			return ConfigurationAnswer{}, err
+		}
+		if err := admitScaleChange(req.Kind, req.Configuration); err != nil {
 			return ConfigurationAnswer{}, err
 		}
 		got, err := r.deps.Outbox.RequestOperation(ctx, tx, ports.DeliveryOperationRequest{

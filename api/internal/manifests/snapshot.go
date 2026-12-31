@@ -229,8 +229,20 @@ func EmptySnapshot() []byte {
 
 // RenderSnapshot renders the input as the snapshot version 1 of a delivery revision: the
 // bytes the outbox records, whose SHA-256 is the revision's snapshot digest. One input gives
-// one sequence of bytes, whatever the order of its apps and domains.
+// one sequence of bytes, whatever the order of its apps and domains. An app that scales to
+// zero is refused (ScaleToZeroUnavailableOnOperatorCell): every deploy, rollback and change of
+// configuration of an operator cell renders here, so none reaches the cell.
 func RenderSnapshot(input RenderInput) ([]byte, error) {
+	if err := refuseScaleToZero(input); err != nil {
+		return nil, err
+	}
+	return renderSnapshot(input)
+}
+
+// renderSnapshot is RenderSnapshot without the refusal of scale to zero: the snapshot an
+// operator cell reads once it serves an app at zero (#2027). The fixtures of that shape, which
+// the cell's tests read, are rendered here.
+func renderSnapshot(input RenderInput) ([]byte, error) {
 	if len(input.Apps) == 0 {
 		return nil, fmt.Errorf("%w: a render without apps has no units", ErrSnapshotInvalid)
 	}
