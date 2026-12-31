@@ -66,6 +66,14 @@ func FieldManager(generation int64, attempt string) string {
 	return fieldManagerPrefix + strconv.FormatInt(generation, 10) + "/" + attempt
 }
 
+// AttemptManager reports whether manager is the field manager of a write of the operator
+// (FieldManager): an entry under it is one of the operator's own, which its next apply hands
+// back to the stable manager, never another writer's.
+func AttemptManager(manager string) bool {
+	_, _, err := parseFieldManager(manager)
+	return err == nil
+}
+
 func parseFieldManager(manager string) (int64, string, error) {
 	rest, ok := strings.CutPrefix(manager, fieldManagerPrefix)
 	if !ok {

@@ -22,6 +22,7 @@ import (
 	utiljson "k8s.io/apimachinery/pkg/util/json"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 	"github.com/getloopscale/loop-runtime/operators/internal/scalebounds"
 	"github.com/getloopscale/loop-runtime/operators/internal/typematrix"
 	"github.com/getloopscale/loop-runtime/pkg/cellapi"
@@ -108,9 +109,9 @@ const (
 	// DirectCellLevel: the environment runs canaries and this cell's operator does not
 	// (OperatorLevel): a server with a floor is then delivered directly.
 	DirectCellLevel = "cellLevel"
-	// DirectPaused: the environment runs canaries and the revision pauses it: a paused server
-	// has no canary to promote, so a server with a floor is delivered directly, at the floor
-	// it resumes to.
+	// DirectPaused: the revision pauses the environment: every workload is delivered
+	// directly, at the floor it resumes to, its canonical ScaledObject at the paused count
+	// of zero, and no canary runs beside it.
 	DirectPaused = cellapi.DirectReasonPaused
 )
 
@@ -511,7 +512,7 @@ func (s Snapshot) validateUnits(known map[string]SnapshotRoot) error {
 	}
 	// An environment runs canaries or not as a whole: either every workload is delivered
 	// directly because of the environment, or none is.
-	environment, other, cellLevel, paused := "", "", "", ""
+	environment, other, cellLevel, paused, running := "", "", "", "", ""
 	for _, r := range s.Roots {
 		if r.Unit != loopruntimev1.OwnershipUnitWorkload {
 			continue
@@ -531,6 +532,8 @@ func (s Snapshot) validateUnits(known map[string]SnapshotRoot) error {
 		}
 		if r.DirectReason == DirectPaused {
 			paused = r.Name
+		} else {
+			running = r.Name
 		}
 	}
 	if environment != "" && other != "" {
@@ -540,9 +543,10 @@ func (s Snapshot) validateUnits(known map[string]SnapshotRoot) error {
 	if cellLevel != "" && len(canaryOf) > 0 {
 		return invalid("workload %s is delivered directly because its cell runs no canary, and the snapshot holds a canary", cellLevel)
 	}
-	// A revision pauses the environment as a whole: no canary runs beside a paused server.
-	if paused != "" && len(canaryOf) > 0 {
-		return invalid("workload %s is delivered directly because the revision pauses it, and the snapshot holds a canary", paused)
+	// A revision pauses the environment as a whole: every workload. No canary runs beside
+	// them, since a canary weighs a progressive workload only.
+	if paused != "" && running != "" {
+		return invalid("workload %s is delivered directly because the revision pauses it, and workload %s is not paused", paused, running)
 	}
 	return nil
 }
@@ -572,10 +576,7 @@ func validateWorkload(r SnapshotRoot) error {
 					r.Name, r.Role, *r.MinReplicas)
 			}
 		case DirectPaused:
-			if *r.MinReplicas == 0 || r.Role != RoleServer {
-				return invalid("workload %s: delivered directly because the revision pauses it, as a %s with a floor of %d: only a server that serves would have a canary",
-					r.Name, r.Role, *r.MinReplicas)
-			}
+			// Any workload: the revision pauses the environment as a whole.
 		default:
 			return invalid("workload %s: directReason %q is not %s, %s, %s, %s or %s", r.Name, r.DirectReason,
 				DirectEnvironment, DirectScaleToZero, DirectWorker, DirectCellLevel, DirectPaused)
@@ -691,8 +692,25 @@ func (s Snapshot) validateFloors() error {
 			if err != nil || !ok {
 				return invalid("workload %s: the bounds of ScaledObject %s: %v", r.Name, so.GetName(), err)
 			}
+			// A paused workload keeps its floor, the one it resumes to: the paused count holds it
+			// at zero, and a floor of zero would be a workload that scales to zero.
+			if b.Paused != (r.DirectReason == DirectPaused) {
+				return invalid("workload %s: ScaledObject %s is paused: %t, and the workload is delivered as paused: %t", r.Name, so.GetName(), b.Paused, r.DirectReason == DirectPaused)
+			}
+			if b.Paused {
+				resumed := so.DeepCopy()
+				annotations := resumed.GetAnnotations()
+				delete(annotations, scalebounds.PausedReplicasAnnotation)
+				resumed.SetAnnotations(annotations)
+				if b, ok, err = scalebounds.BoundsOf(resumed); err != nil || !ok {
+					return invalid("workload %s: the bounds of ScaledObject %s once resumed: %v", r.Name, so.GetName(), err)
+				}
+			}
 			floor = int64(b.Min)
 		} else {
+			if r.DirectReason == DirectPaused {
+				return invalid("workload %s is delivered as paused and no ScaledObject holds its Deployment at zero", r.Name)
+			}
 			replicas, ok, err := unstructured.NestedInt64(deployment.Object, "spec", "replicas")
 			if err != nil || !ok {
 				return invalid("workload %s: Deployment %s has neither replicas nor a ScaledObject", r.Name, deployment.GetName())
@@ -849,15 +867,26 @@ func (s Snapshot) ScaledDeployments() map[string]string {
 // Deployment back to the rendered floor. Until then the apply keeps declaring the floor: a
 // Deployment it creates starts there, and a field the apply owns alone and stops declaring
 // would fall back to the API server's default of one replica.
+//
+// An entry of the operator's own writes (barrier.AttemptManager) is not the autoscaler's: the
+// CREATE of a root (scalebounds.Chain.CreateRoot) sets the replicas it starts with, at zero
+// while the environment is paused, and the next apply hands that entry to the apply's
+// manager. An apply that does not declare the replicas, as the render of a scaled workload
+// does not, then keeps the ones the Deployment holds until the autoscaler writes them: one
+// that dropped a field its manager owned alone would take the Deployment to one replica, which
+// the scale guard refuses while the pause holds it at zero.
 func LeaveReplicasToTheAutoscaler(obj *unstructured.Unstructured, root string, scaled map[string]string, live *appsv1.Deployment) {
 	if obj.GroupVersionKind() != deploymentGVK || scaled[root] != obj.GetName() || live == nil {
 		return
 	}
 	for _, e := range live.ManagedFields {
-		if e.Operation == metav1.ManagedFieldsOperationUpdate && ownsReplicas(e) {
+		if e.Operation == metav1.ManagedFieldsOperationUpdate && !barrier.AttemptManager(e.Manager) && ownsReplicas(e) {
 			unstructured.RemoveNestedField(obj.Object, "spec", "replicas")
 			return
 		}
+	}
+	if _, declared, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "replicas"); !declared && live.Spec.Replicas != nil {
+		_ = unstructured.SetNestedField(obj.Object, int64(*live.Spec.Replicas), "spec", "replicas")
 	}
 }
 
