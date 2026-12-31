@@ -65,7 +65,7 @@ func TestTheDecisionJudgesEachRevisionAgainstTheStateItWants(t *testing.T) {
 		worker string
 		want   ports.DeliveryDecisionOutcome
 	}{
-		"a paused revision with every component Paused": {true, paused, paused, ports.DeliveryDecisionActivated},
+		"a paused revision with every component Paused":  {true, paused, paused, ports.DeliveryDecisionActivated},
 		"a paused revision with a component still Ready": {true, paused, ready, ports.DeliveryDecisionNegative},
 		"a paused revision with every component Ready":   {true, ready, ready, ports.DeliveryDecisionNegative},
 		"a running revision with a component Paused":     {false, ready, paused, ports.DeliveryDecisionNegative},
@@ -93,7 +93,7 @@ func TestTheProgressDeadlineJudgesAPausedRevisionOnItsComponentsPaused(t *testin
 		state string
 		want  ports.DeliveryDecisionOutcome
 	}{
-		"every component Paused": {cellapi.ComponentStatePaused, ports.DeliveryDecisionReady},
+		"every component Paused":  {cellapi.ComponentStatePaused, ports.DeliveryDecisionReady},
 		"a component still Ready": {"Ready", ports.DeliveryDecisionFailed},
 	} {
 		t.Run(name, func(t *testing.T) {
