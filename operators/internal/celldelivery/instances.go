@@ -142,6 +142,11 @@ func Rewrite(s Snapshot, p Placement) ([]SnapshotObject, error) {
 		unit := rw.units[o.Root].Unit
 		perRoot, held := instanceKinds[unit][key.kind]
 		switch {
+		case key.kind == kindService && PlatformService(key.name):
+			// A route reaches these by name (ingressRoute), so one of the snapshot would be
+			// reached in their place.
+			return nil, invalid("Service %s: the cell keeps the platform Services %s and %s in every namespace, and no snapshot holds one",
+				key.name, cellapi.PausedServiceName, cellapi.InterceptorServiceName)
 		case unit == loopruntimev1.OwnershipUnitComponent:
 		case !held:
 			return nil, invalid("%s %s: a %s root holds no %s", key.kind.Kind, key.name, unit, key.kind.Kind)
