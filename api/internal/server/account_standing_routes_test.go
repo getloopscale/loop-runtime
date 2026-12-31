@@ -73,6 +73,7 @@ func TestSuspendedAccountIsRefusedOnEveryRouteThatChangesWhatRuns(t *testing.T) 
 		{http.MethodPost, "/api/v1/projects/p/scale", `{}`},
 		{http.MethodPost, "/api/v1/projects/p/rollback", `{}`},
 		{http.MethodPost, "/api/v1/projects/p/promote", `{}`},
+		{http.MethodPost, "/api/v1/projects/p/resume", `{"environment":"production"}`},
 		{http.MethodPost, "/api/v1/environments", `{"project":"p"}`},
 		{http.MethodPost, "/api/v1/domains", `{}`},
 		{http.MethodPost, "/api/v1/projects/p/previews", `{}`},

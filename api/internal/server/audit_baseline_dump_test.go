@@ -20,6 +20,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/domains/domainshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/environments/environmentshttp"
+	"github.com/getloopscale/loop-runtime/api/internal/environments/pausehttp"
 	"github.com/getloopscale/loop-runtime/api/internal/integrations/integrationshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/logs/logshttp"
 	mwaudit "github.com/getloopscale/loop-runtime/api/internal/middleware/audit"
@@ -101,6 +102,7 @@ func TestAuditBaselineDumpIsReproducible(t *testing.T) {
 		RollbackHandler:           &rollbackhttp.RollbackHandler{},
 		PromoteHandler:            &promotehttp.PromoteHandler{},
 		AppRemovalHandler:         &releasehttp.AppRemovalHandler{},
+		PauseHandler:              &pausehttp.Handler{},
 		StatusHandler:             &statushttp.StatusHandler{},
 		ScaleHandler:              &scalinghttp.ScaleHandler{},
 		BuildListHandler:          &buildshttp.BuildListHandler{},
