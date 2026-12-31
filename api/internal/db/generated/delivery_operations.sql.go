@@ -200,6 +200,50 @@ func (q *Queries) DeliveryOperationsOfEnvironment(ctx context.Context, db DBTX, 
 	return items, nil
 }
 
+const deliveryPauseState = `-- name: DeliveryPauseState :one
+SELECT
+    COALESCE((
+        SELECT o.operation_kind = 'pause' FROM delivery_operations o
+        WHERE o.tenant_id = $1 AND o.environment_uid = $2::uuid
+          AND o.operation_kind IN ('pause', 'resume')
+          AND o.state IN ('pending', 'starting', 'in_flight', 'succeeded')
+        ORDER BY o.configuration_seq DESC LIMIT 1), false)::boolean AS requested,
+    COALESCE((
+        SELECT o.operation_kind = 'pause' FROM delivery_operations o
+        WHERE o.tenant_id = $1 AND o.environment_uid = $2::uuid
+          AND o.operation_kind IN ('pause', 'resume') AND o.state = 'succeeded'
+        ORDER BY o.configuration_seq DESC LIMIT 1), false)::boolean AS effective,
+    EXISTS (
+        SELECT 1 FROM delivery_operations o
+        WHERE o.tenant_id = $1 AND o.operation_id = $3::uuid
+    )::boolean AS operation_recorded
+`
+
+type DeliveryPauseStateParams struct {
+	TenantID       string      `json:"tenant_id"`
+	EnvironmentUid pgtype.UUID `json:"environment_uid"`
+	OperationID    pgtype.UUID `json:"operation_id"`
+}
+
+type DeliveryPauseStateRow struct {
+	Requested         bool `json:"requested"`
+	Effective         bool `json:"effective"`
+	OperationRecorded bool `json:"operation_recorded"`
+}
+
+// The pause of an environment registered for delivery, from its pause and resume operations,
+// the only record of it (ports.DeliveryPauseState). A pause and a resume take configuration
+// numbers from one sequence per environment, so the newest by configuration_seq is the last
+// one asked for. requested: the newest that has not failed, been cancelled or superseded is a
+// pause. effective: the newest that succeeded is a pause. operation_recorded: the operation
+// the caller is about to ask for is already recorded.
+func (q *Queries) DeliveryPauseState(ctx context.Context, db DBTX, arg DeliveryPauseStateParams) (DeliveryPauseStateRow, error) {
+	row := db.QueryRow(ctx, deliveryPauseState, arg.TenantID, arg.EnvironmentUid, arg.OperationID)
+	var i DeliveryPauseStateRow
+	err := row.Scan(&i.Requested, &i.Effective, &i.OperationRecorded)
+	return i, err
+}
+
 const lastActiveDeliveryRelease = `-- name: LastActiveDeliveryRelease :one
 SELECT r.id AS release_id FROM delivery_operations o
 JOIN releases r ON r.tenant_id = o.tenant_id AND r.id = o.release_id

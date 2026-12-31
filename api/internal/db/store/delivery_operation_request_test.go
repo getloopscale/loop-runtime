@@ -20,6 +20,10 @@ func requestOf(kind ports.DeliveryOperationKind) ports.DeliveryOperationRequest 
 	switch {
 	case kind == ports.DeliveryOperationDomain:
 		in.Configuration = []byte(`{"domains":[{"app":"web","host":"shop.example.com","certificate_source":"cert_manager"}]}`)
+	case kind == ports.DeliveryOperationScale:
+		in.Configuration = []byte(`{"app":"web","replicas":2}`)
+	case kind == ports.DeliveryOperationResume:
+		in.Configuration = []byte(`{"paused":false}`)
 	case ports.DeliveryConfigurationKinds[kind]:
 		in.Configuration = []byte(`{"paused":true}`)
 	default:
@@ -71,11 +75,16 @@ func TestARequestCarriesWhatItsKindCarries(t *testing.T) {
 	notObject.Configuration = []byte(`["a"]`)
 	empty := requestOf(ports.DeliveryOperationDomain)
 	empty.Configuration = []byte(`{}`)
+	unordered := requestOf(ports.DeliveryOperationScale)
+	unordered.Configuration = []byte(`{"replicas":2,"app":"web"}`)
+	pauseAsResume := requestOf(ports.DeliveryOperationResume)
+	pauseAsResume.Configuration = []byte(`{"paused":true}`)
 	configuredDeploy := requestOf(ports.DeliveryOperationDeploy)
 	configuredDeploy.Configuration = []byte(`{"paused":true}`)
 	for name, in := range map[string]ports.DeliveryOperationRequest{
 		"scale with a release": withRelease, "domain not an object": notObject, "domain empty": empty,
-		"deploy with a configuration": configuredDeploy,
+		"deploy with a configuration": configuredDeploy, "scale not canonical": unordered,
+		"resume that pauses": pauseAsResume,
 	} {
 		if _, _, _, err := wired.validateRequest("request", in); !errors.Is(err, ports.ErrDeliveryInvalidRequest) {
 			t.Errorf("%s: %v, want ErrDeliveryInvalidRequest", name, err)
