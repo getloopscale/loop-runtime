@@ -317,7 +317,7 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if err != nil {
 		return reconcile.Result{}, err
 	}
-	certified, err := a.certify(ctx, release, long)
+	certified, err := a.certify(ctx, release, long, len(snap.Roots) == 0)
 	if err != nil {
 		return certified, err
 	}

@@ -79,7 +79,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestARoleWithNoRuleIsReadAgainSlowly"},
 		Cause:    "want 30s"},
 	{Name: "the effects never certify the components they applied", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\tcertified, err := a.certify(ctx, release, long)", To: "\t_ = long\n\tcertified, err := reconcile.Result{}, error(nil)"}},
+		{File: "effects.go", From: "\tcertified, err := a.certify(ctx, release, long, len(snap.Roots) == 0)", To: "\t_ = long\n\tcertified, err := reconcile.Result{}, error(nil)"}},
 		CaughtBy: []string{"TestAWorkerIsReadyOnlyOnceItsReplicasAre"},
 		Cause:    "no pass recorded the health of the components"},
 	{Name: "a Deployment another root controls is taken for the component's", Edits: []mutationtest.Edit{
@@ -996,6 +996,16 @@ var mutants = []mutationtest.Mutant{
 	{Name: "a twin of another instance is proven", Edits: []mutationtest.Edit{
 		{File: "served_routes.go", From: "\t\t\tif preview && instance != celldelivery.InstanceID(p.Roots[workload]) {", To: "\t\t\tif false {"}},
 		CaughtBy: []string{"TestATwinOfAnotherInstanceIsNotProvable"}, Cause: "want ErrRouteNotProvable"},
+	{Name: "a revision with no root is never certified", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "a.certify(ctx, release, long, len(snap.Roots) == 0)", To: "a.certify(ctx, release, long, false)"}},
+		CaughtBy: []string{"TestAnEmptyRevisionWithoutActivationRetiresNothing", "TestAConfirmedEmptyRevisionRetiresEveryRootOfTheOneBefore"},
+		Cause:    "want True/Empty"},
+	{Name: "an empty revision is Empty with a component observed", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "\tif len(st.Components) > 0 {\n", To: "\tif false {\n"}},
+		CaughtBy: []string{"TestAnEmptyRevisionIsReadyAsEmpty"}, Cause: "want False/ComponentsNotReady"},
+	{Name: "an empty revision is Empty on a status of another intent", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "func emptyCertification(r *loopruntimev1.EnvironmentRelease, st *loopruntimev1.EnvironmentReleaseStatus) (metav1.ConditionStatus, string, string) {\n\tif status, reason, message, current := intentCurrent(r, st); !current {", To: "func emptyCertification(r *loopruntimev1.EnvironmentRelease, st *loopruntimev1.EnvironmentReleaseStatus) (metav1.ConditionStatus, string, string) {\n\tif status, reason, message, current := intentCurrent(r, st); false && !current {"}},
+		CaughtBy: []string{"TestAnEmptyRevisionIsReadyAsEmpty"}, Cause: "want False/"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

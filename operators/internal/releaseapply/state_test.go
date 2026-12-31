@@ -403,3 +403,48 @@ func TestADeferredRefusalOutranksAComponentNotReady(t *testing.T) {
 		t.Fatalf("Ready with a component progressing and the deferred objects refused = %+v, want False, %s", c, ReasonDeferredWriteRefused)
 	}
 }
+
+// A revision with no root at all, the removal of the environment's last app, is Ready as
+// Empty once the status is the intent's: there is nothing of it to bring up. It is held to
+// the same intent as any other revision, and an observation left from a revision that had
+// components is not one of it.
+func TestAnEmptyRevisionIsReadyAsEmpty(t *testing.T) {
+	stale := loopruntimev1.ComponentStatus{Name: "web", Role: "server-direct", Epoch: 1, Revision: 2, Generation: 1, State: loopruntimev1.ComponentReady, Reason: "Ready"}
+	for _, tc := range []struct {
+		name       string
+		mutate     func(r *loopruntimev1.EnvironmentRelease)
+		want       metav1.ConditionStatus
+		reason     string
+		reconciles metav1.ConditionStatus
+	}{
+		{"the intent's status", func(*loopruntimev1.EnvironmentRelease) {}, metav1.ConditionTrue, ReasonEmpty, metav1.ConditionFalse},
+		{"a status of an older generation", func(r *loopruntimev1.EnvironmentRelease) { r.Generation = 2 }, metav1.ConditionFalse, ReasonGenerationChanged, metav1.ConditionTrue},
+		{"a component left from the revision before", func(r *loopruntimev1.EnvironmentRelease) {
+			r.Status.Components = []loopruntimev1.ComponentStatus{stale}
+		}, metav1.ConditionFalse, ReasonComponentsNotReady, metav1.ConditionTrue},
+		{"a release being deleted", func(r *loopruntimev1.EnvironmentRelease) { r.Status.Phase = loopruntimev1.ReleaseDeleting }, metav1.ConditionFalse, ReasonDeleting, metav1.ConditionTrue},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := accepted(t, release(1, 3, 1, "snapshot-3"))
+			tc.mutate(r)
+			CertifyEmpty(r, &r.Status)
+			c := condition(r.Status, loopruntimev1.TypeReady)
+			if c == nil || c.Status != tc.want || c.Reason != tc.reason || c.ObservedGeneration != r.Generation {
+				t.Fatalf("Ready %+v, want %s/%s at generation %d", c, tc.want, tc.reason, r.Generation)
+			}
+			if rc := condition(r.Status, loopruntimev1.TypeReconciling); rc == nil || rc.Status != tc.reconciles {
+				t.Fatalf("Reconciling %+v, want %s", rc, tc.reconciles)
+			}
+		})
+	}
+}
+
+// A revision with roots but no long-running component is not Empty: it keeps definitions
+// (DefinitionReady, §6.3), which this operator does not certify yet.
+func TestARevisionWithoutComponentsIsNotEmpty(t *testing.T) {
+	r := accepted(t, release(1, 3, 1, "snapshot-3"))
+	Certify(r, &r.Status, nil, "")
+	if c := condition(r.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonNoComponents {
+		t.Fatalf("Ready %+v, want False/%s", c, ReasonNoComponents)
+	}
+}

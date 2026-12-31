@@ -50,6 +50,9 @@ const (
 	ReasonNoComponents = "NoComponents"
 	// ReasonAllComponentsReady: every declared component is Ready for the revision.
 	ReasonAllComponentsReady = "AllComponentsReady"
+	// ReasonEmpty: the revision holds no root at all (the removal of the environment's last
+	// app), and the status is its intent's: there is nothing of it to bring up.
+	ReasonEmpty = "Empty"
 	// ReasonDeleting: the release is being deleted.
 	ReasonDeleting = "Deleting"
 	// ReasonDeferredWriteRefused: the objects the revision defers on a root it shares with the
@@ -172,6 +175,33 @@ func refuse(r *loopruntimev1.EnvironmentRelease, st loopruntimev1.EnvironmentRel
 // changed.
 func Certify(r *loopruntimev1.EnvironmentRelease, st *loopruntimev1.EnvironmentReleaseStatus, declared []string, deferred string) bool {
 	status, reason, message := certification(r, st, declared, deferred)
+	return setReady(r, st, status, reason, message)
+}
+
+// CertifyEmpty sets the Ready condition of a revision that holds no root at all: True as
+// Empty on the same terms as Certify, the release not being deleted and the status the
+// intent's, with no component observed. The cell does not decide that an empty revision may
+// be activated: the core activates one only for the removal of the last app
+// (delivery_decide), and until then the confirmed revision keeps running. It returns
+// whether the status changed.
+func CertifyEmpty(r *loopruntimev1.EnvironmentRelease, st *loopruntimev1.EnvironmentReleaseStatus) bool {
+	status, reason, message := emptyCertification(r, st)
+	return setReady(r, st, status, reason, message)
+}
+
+func emptyCertification(r *loopruntimev1.EnvironmentRelease, st *loopruntimev1.EnvironmentReleaseStatus) (metav1.ConditionStatus, string, string) {
+	if status, reason, message, current := intentCurrent(r, st); !current {
+		return status, reason, message
+	}
+	if len(st.Components) > 0 {
+		return metav1.ConditionFalse, ReasonComponentsNotReady,
+			fmt.Sprintf("component %s is observed but revision %d holds no root", st.Components[0].Name, st.Intent.Revision)
+	}
+	return metav1.ConditionTrue, ReasonEmpty, fmt.Sprintf("revision %d holds no root", st.Intent.Revision)
+}
+
+// setReady writes the Ready condition and Reconciling, its opposite.
+func setReady(r *loopruntimev1.EnvironmentRelease, st *loopruntimev1.EnvironmentReleaseStatus, status metav1.ConditionStatus, reason, message string) bool {
 	reconciling := metav1.ConditionTrue
 	if status == metav1.ConditionTrue {
 		reconciling = metav1.ConditionFalse
@@ -180,15 +210,25 @@ func Certify(r *loopruntimev1.EnvironmentRelease, st *loopruntimev1.EnvironmentR
 	return setCondition(st, r.Generation, loopruntimev1.TypeReconciling, reconciling, reason, message) || changed
 }
 
-func certification(r *loopruntimev1.EnvironmentRelease, st *loopruntimev1.EnvironmentReleaseStatus, declared []string, deferred string) (metav1.ConditionStatus, string, string) {
+// intentCurrent reports whether the status may certify anything: the release is not being
+// deleted, and the status was computed from its current generation and the spec's intent.
+// When it may not, it returns the Ready condition that says why.
+func intentCurrent(r *loopruntimev1.EnvironmentRelease, st *loopruntimev1.EnvironmentReleaseStatus) (metav1.ConditionStatus, string, string, bool) {
 	if r.DeletionTimestamp != nil || st.Phase == loopruntimev1.ReleaseDeleting {
-		return metav1.ConditionFalse, ReasonDeleting, "the release is being deleted"
+		return metav1.ConditionFalse, ReasonDeleting, "the release is being deleted", false
 	}
 	if want, err := IntentOf(r); err != nil || st.ObservedGeneration != r.Generation || st.Intent == nil || *st.Intent != want ||
 		st.ObservedRevision != st.Intent.Revision {
 		return metav1.ConditionFalse, ReasonGenerationChanged,
 			fmt.Sprintf("the status was computed from generation %d and revision %d, the release is at generation %d and revision %d",
-				st.ObservedGeneration, st.ObservedRevision, r.Generation, r.Spec.Revision)
+				st.ObservedGeneration, st.ObservedRevision, r.Generation, r.Spec.Revision), false
+	}
+	return "", "", "", true
+}
+
+func certification(r *loopruntimev1.EnvironmentRelease, st *loopruntimev1.EnvironmentReleaseStatus, declared []string, deferred string) (metav1.ConditionStatus, string, string) {
+	if status, reason, message, current := intentCurrent(r, st); !current {
+		return status, reason, message
 	}
 	// A refused deferred write comes before the components: a component that is not Ready
 	// yet can heal by itself, the refusal waits on another owner, and the status keeps

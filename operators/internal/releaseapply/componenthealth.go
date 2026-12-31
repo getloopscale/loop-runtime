@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
 	"github.com/getloopscale/loop-runtime/operators/internal/health"
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
@@ -411,9 +412,13 @@ const (
 
 // certify decides the health of every long-running component of the revision on this pass,
 // records it in status.components with the Ready condition Certify sets from it, through the
-// barrier like every status write, and schedules the next read. A revision with no
-// long-running component is not certified here: it has states of its own (§6.3).
-func (a *Applier) certify(ctx context.Context, release *loopruntimev1.EnvironmentRelease, components []Component) (reconcile.Result, error) {
+// barrier like every status write, and schedules the next read. A revision that holds no root
+// at all (empty) is Empty (certifyEmpty). A revision with roots and no long-running component
+// is not certified here: it keeps definitions, which have states of their own (§6.3).
+func (a *Applier) certify(ctx context.Context, release *loopruntimev1.EnvironmentRelease, components []Component, empty bool) (reconcile.Result, error) {
+	if empty {
+		return a.certifyEmpty(ctx, release)
+	}
 	if len(components) == 0 {
 		return a.restateAfter(ctx, release)
 	}
@@ -475,6 +480,28 @@ func (a *Applier) certify(ctx context.Context, release *loopruntimev1.Environmen
 		return reconcile.Result{RequeueAfter: nextStep}, nil
 	}
 	return reconcile.Result{RequeueAfter: a.nextRead(st.Components)}, nil
+}
+
+// certifyEmpty records an empty revision as Empty (CertifyEmpty), with no component. The pass
+// that calls it prepared the revision first (rootsOf), so the record names it, as the
+// candidate or as the confirmed one, and the same write restates the record.
+func (a *Applier) certifyEmpty(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (reconcile.Result, error) {
+	st := *release.Status.DeepCopy()
+	st.Components = nil
+	CertifyEmpty(release, &st)
+	if _, err := a.restate(ctx, release, &st); err != nil {
+		return reconcile.Result{}, err
+	}
+	if equality.Semantic.DeepEqual(st, release.Status) {
+		return reconcile.Result{RequeueAfter: healthRecheck}, nil
+	}
+	switch err := a.RecordStatus(ctx, release, st); {
+	case errors.Is(err, barrier.ErrApplyConflict):
+		return reconcile.Result{RequeueAfter: nextStep}, nil
+	case err != nil:
+		return reconcile.Result{}, err
+	}
+	return reconcile.Result{RequeueAfter: nextStep}, nil
 }
 
 // ReasonHealthUnreadable is the reason of a component whose health the operator could not

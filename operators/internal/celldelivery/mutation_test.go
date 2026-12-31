@@ -58,9 +58,9 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "null objects are read", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "if s.Objects == nil {", To: "if s.Objects == nil && false {"}},
 			CaughtBy: []string{"TestSnapshotThatBreaksTheFormatIsRefused"}, Cause: "objects_null"},
-		{Name: "a snapshot without roots is read", Edits: []mutationtest.Edit{
-			{File: "snapshot.go", From: "if len(s.Roots) == 0 {", To: "if len(s.Roots) == 0 && false {"}},
-			CaughtBy: []string{"TestSnapshotThatBreaksTheFormatIsRefused"}, Cause: "no_roots"},
+		{Name: "a snapshot whose roots are null is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if s.Roots == nil {", To: "if s.Roots == nil && false {"}},
+			CaughtBy: []string{"TestSnapshotThatBreaksTheFormatIsRefused"}, Cause: "roots_null"},
 		{Name: "a root name that is not a label is read", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "if !rootNamePattern.MatchString(r.Name) || len(r.Name) > 63 {", To: "if len(r.Name) > 63 {"}},
 			CaughtBy: []string{"TestSnapshotThatBreaksTheFormatIsRefused"}, Cause: "root_name_not_a_label"},
