@@ -133,6 +133,25 @@ func (r *DeliveryReader) LiveDeliveryEnvironments(ctx context.Context, cell stri
 	return n, nil
 }
 
+// LiveEnvironmentUID returns the UUID of the one environment of tenantID's project that the
+// outbox holds live under that name. A deleted one keeps its row, so a journey reads the UUID
+// before it deletes the environment and the State of that UUID after.
+func (r *DeliveryReader) LiveEnvironmentUID(ctx context.Context, tenantID, project, environment string) (string, error) {
+	rows, err := r.conn.Query(ctx, `SELECT environment_uid::text FROM delivery_environments
+		WHERE tenant_id = $1 AND project_id = $2 AND environment = $3 AND deleted_at IS NULL`, tenantID, project, environment)
+	if err != nil {
+		return "", fmt.Errorf("read the delivery environment %s/%s of %s: %s", project, environment, tenantID, redactPostgresError(err))
+	}
+	uids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return "", fmt.Errorf("read the delivery environment %s/%s of %s: %s", project, environment, tenantID, redactPostgresError(err))
+	}
+	if len(uids) != 1 {
+		return "", fmt.Errorf("the outbox holds %d live delivery environments %s/%s of %s, want 1: %v", len(uids), project, environment, tenantID, uids)
+	}
+	return uids[0], nil
+}
+
 // DeliveryEnvironment is a row of delivery_environments.
 type DeliveryEnvironment struct {
 	UID            string

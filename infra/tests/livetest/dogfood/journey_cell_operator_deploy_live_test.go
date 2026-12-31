@@ -39,11 +39,13 @@
 // The outbox, the operations and the events are read as the platform's background role, in
 // read-only transactions (OpenDeliveryReader): no API route serves them to a tenant.
 //
-// What it leaves: the delivery through the operator deletes nothing until slice 2, so the
-// project, the team and their environment stay on the cell until the 06:00 UTC rebuild. The
-// journey deletes only its identity. It counts the live delivery environments of the cell
-// before it creates one and fails above liveDeliveryEnvironmentsCeiling, so an accumulation
-// is seen instead of filling the cell; it never deletes anything outside the protocol.
+// What it leaves: nothing past the team's grace period. Its clean up asks for the deletion of
+// the team (DELETE /api/v1/tenants/{id}), the customer's path, and deletes its identity; it
+// does not wait for the grace period to run out, because the environment-deletion journey
+// follows a team's deletion to its end. It counts the live delivery environments of the cell
+// before it creates one and fails above liveDeliveryEnvironmentsCeiling, so deletions that do
+// not end are seen as an accumulation instead of filling the cell; it never deletes anything
+// outside the protocol.
 //
 // Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -args -ginkgo.label-filter=cell-operator-deploy
 package dogfood
@@ -72,10 +74,12 @@ const (
 	cellOperatorDeployBudget = 15 * time.Minute
 
 	// liveDeliveryEnvironmentsCeiling is how many live delivery environments the operator's
-	// cell may hold when the journey starts. Until slice 2 nothing deletes one, so each round
-	// leaves one until the 06:00 UTC rebuild: the most validation rounds of one day between
-	// 2026-12-16 and 2026-12-27 was 28 (the dated *.validate.log files of the staging host).
-	// Above the ceiling something else creates them, or the rebuild did not clear them.
+	// cell may hold when the journey starts. Each round asks for its team's deletion, so a
+	// round's environment lives until the grace period runs out. The ceiling still holds if no
+	// deletion ended for a whole day: the most validation rounds of one day between 2026-12-16
+	// and 2026-12-27 was 28 (the dated *.validate.log files of the staging host). Above it,
+	// deletions are not ending, something else creates environments, or the rebuild did not
+	// clear them.
 	liveDeliveryEnvironmentsCeiling = 30
 
 	// deliveredTimeout is how long the outbox is given to show the acknowledged command and
@@ -154,7 +158,7 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 		live, err := reader.LiveDeliveryEnvironments(ctx, cell)
 		must("set up: count the live delivery environments", err)
 		Expect(live).To(BeNumerically("<", liveDeliveryEnvironmentsCeiling),
-			"set up: %s holds %d live delivery environments, the ceiling is %d: nothing deletes them before slice 2 and the 06:00 UTC rebuild clears them, so something else creates them or the rebuild did not run",
+			"set up: %s holds %d live delivery environments, the ceiling is %d: each round asks for its team's deletion, so deletions are not ending, something else creates environments or the rebuild did not run",
 			cell, live, liveDeliveryEnvironmentsCeiling)
 		By(fmt.Sprintf("%s holds %d live delivery environments (ceiling %d)", cell, live, liveDeliveryEnvironmentsCeiling))
 
@@ -208,6 +212,13 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 		if reader != nil {
 			if err := reader.Close(cleanup); err != nil {
 				failures = append(failures, fmt.Errorf("close the outbox read: %w", err))
+			}
+		}
+		// The team goes the customer's way, before its owner: the deletion runs out its grace
+		// period after the journey, and the environment-deletion journey proves where it ends.
+		if engine != nil && tenantID != "" {
+			if _, err := engine.RequestTenantDeletion(cleanup, tenantID); err != nil {
+				failures = append(failures, fmt.Errorf("ask for the deletion of team %s: %w", tenantID, err))
 			}
 		}
 		if identityID != "" {

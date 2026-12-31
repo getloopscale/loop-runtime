@@ -18,7 +18,9 @@
 //  3. removes that environment's only app, twice: both answers name one remove_app operation,
 //     and the environment becomes empty, with no apps;
 //  4. deletes the environment and follows the deletion until the API reports it done. Its status
-//     then answers 404 ENVIRONMENT_DELETED, none of its namespaces is left on cell-1, and no
+//     then answers 404 ENVIRONMENT_DELETED; the outbox, read as the platform's background role
+//     in a read-only transaction, keeps the environment marked deleted with no active revision
+//     and one environment.deleted event; none of its namespaces is left on cell-1, and no
 //     object of any listable type carries its labels on any cell of the run;
 //  5. finds exactly one environment.deleted event at the receiver. loop-console sends a receiver
 //     neither the event's platform_events id nor its idempotency key (its Idempotency-Key header
@@ -101,6 +103,7 @@ var _ = Describe("Environment deletion on the cell operator", Label("live", "dog
 		namespace     string
 		selector      string
 		namespaces    []string
+		reader        *DeliveryReader
 	)
 
 	// deployProbe deploys the probe app to an environment of the project and returns its URL
@@ -174,6 +177,8 @@ var _ = Describe("Environment deletion on the cell operator", Label("live", "dog
 		var err error
 		operator, err = AdminServiceSecret(ctx, HostKubectl, core)
 		Expect(err).ToNot(HaveOccurred())
+		reader, err = OpenDeliveryReader(ctx, HostKubectl, core)
+		Expect(err).ToNot(HaveOccurred(), "open the outbox read")
 		marker = "env-deletion-" + randomToken(8)
 	})
 
@@ -200,6 +205,11 @@ var _ = Describe("Environment deletion on the cell operator", Label("live", "dog
 						failures = append(failures, fmt.Errorf("ask for the deletion of team %s: %w", tenantID, err))
 					}
 				}
+			}
+		}
+		if reader != nil {
+			if err := reader.Close(cleanup); err != nil {
+				failures = append(failures, fmt.Errorf("close the outbox read: %w", err))
 			}
 		}
 		if identityID != "" {
@@ -298,8 +308,16 @@ var _ = Describe("Environment deletion on the cell operator", Label("live", "dog
 	It("deletes the environment and the cell keeps nothing of it", func() {
 		deletion, stop := context.WithTimeout(ctx, environmentDeletionTimeout)
 		defer stop()
+		environmentUID, err := reader.LiveEnvironmentUID(ctx, tenantID, environmentDeletionProject, environmentDeletionTarget)
+		Expect(err).ToNot(HaveOccurred())
 		Expect(engine.DeleteEnvironment(deletion, environmentDeletionProject, environmentDeletionTarget)).To(Succeed())
 		Expect(engine.DeletedEnvironment(ctx, environmentDeletionProject, environmentDeletionTarget)).To(Succeed())
+
+		// The public route answers 404 above; the outbox is where the pointer it served the
+		// environment by was cleared, and where the deletion's one event was written.
+		state, err := reader.State(ctx, environmentUID)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(OutboxDeletionProblems(state)).To(BeEmpty(), "the outbox after the deletion of %s", environmentUID)
 
 		// The API reports the deletion done only after the cell confirmed the absence, so the
 		// cell is read once, with no wait: anything left now is left for good.

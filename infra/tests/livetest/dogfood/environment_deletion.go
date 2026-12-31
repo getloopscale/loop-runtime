@@ -430,3 +430,31 @@ func DistinctEnvironmentEvents(received []ReceivedWebhook, marker, eventType str
 	})
 	return events, nil
 }
+
+// OutboxDeletionProblems says what the outbox still lacks for a deleted environment, from a
+// DeliveryReader's State: the environment kept and marked deleted, its active revision cleared
+// (the pointer the API serves it by), and exactly one environment.deleted event. None is a
+// deletion the outbox finished.
+func OutboxDeletionProblems(state DeliveryState) []string {
+	if state.Environment == nil {
+		return []string{"the outbox has no delivery environment to read the deletion from"}
+	}
+	var problems []string
+	e := state.Environment
+	if !e.Deleted {
+		problems = append(problems, "delivery environment "+e.UID+" is not marked deleted")
+	}
+	if e.ActiveRevision != nil {
+		problems = append(problems, fmt.Sprintf("delivery environment %s still has active revision %d", e.UID, *e.ActiveRevision))
+	}
+	var deleted []string
+	for _, ev := range state.Events {
+		if ev.Type == "environment.deleted" {
+			deleted = append(deleted, ev.Key)
+		}
+	}
+	if len(deleted) != 1 {
+		problems = append(problems, fmt.Sprintf("%d environment.deleted events for %s, want 1: %v", len(deleted), e.UID, deleted))
+	}
+	return problems
+}

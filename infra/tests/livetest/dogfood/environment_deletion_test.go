@@ -589,3 +589,56 @@ func TestLabelledObjectsOnCellsRefusesNoCell(t *testing.T) {
 		t.Fatalf("labelled objects %v on no cell, want an error", got)
 	}
 }
+
+func deletedState(events ...DeliveryEvent) DeliveryState {
+	return DeliveryState{
+		Environment: &DeliveryEnvironment{UID: "e1", Deleted: true},
+		Events:      events,
+	}
+}
+
+var deletedEvent = DeliveryEvent{Key: "delivery/e1/op1/deleted", Type: "environment.deleted"}
+
+func TestOutboxDeletionHoldsOnADeletedEnvironmentWithOneEvent(t *testing.T) {
+	state := deletedState(DeliveryEvent{Key: "delivery/e1/op0/succeeded", Type: "deploy.succeeded"}, deletedEvent)
+	if problems := OutboxDeletionProblems(state); len(problems) != 0 {
+		t.Errorf("problems %v, want none", problems)
+	}
+}
+
+func TestOutboxDeletionNamesAnEnvironmentStillLive(t *testing.T) {
+	state := deletedState(deletedEvent)
+	state.Environment.Deleted = false
+	if problems := OutboxDeletionProblems(state); len(problems) != 1 {
+		t.Errorf("problems %v, want the environment not marked deleted", problems)
+	}
+}
+
+// The active revision is the pointer the API serves the environment by: a deletion clears it.
+func TestOutboxDeletionNamesAnActiveRevisionLeft(t *testing.T) {
+	state := deletedState(deletedEvent)
+	revision := int64(2)
+	state.Environment.ActiveRevision = &revision
+	if problems := OutboxDeletionProblems(state); len(problems) != 1 {
+		t.Errorf("problems %v, want the active revision left", problems)
+	}
+}
+
+func TestOutboxDeletionNamesNoEventAndTwoEvents(t *testing.T) {
+	for name, state := range map[string]DeliveryState{
+		"none": deletedState(),
+		"two":  deletedState(deletedEvent, DeliveryEvent{Key: "delivery/e1/op2/deleted", Type: "environment.deleted"}),
+	} {
+		if problems := OutboxDeletionProblems(state); len(problems) != 1 {
+			t.Errorf("%s: problems %v, want one about the environment.deleted count", name, problems)
+		}
+	}
+}
+
+// The outbox keeps a deleted environment's row; no row at all means the read found nothing to
+// prove the deletion with.
+func TestOutboxDeletionNamesAMissingEnvironment(t *testing.T) {
+	if problems := OutboxDeletionProblems(DeliveryState{}); len(problems) != 1 {
+		t.Errorf("problems %v, want the environment missing", problems)
+	}
+}
