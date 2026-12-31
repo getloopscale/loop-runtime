@@ -155,6 +155,9 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "a snapshot holds a platform Service", Edits: []mutationtest.Edit{
 			{File: "instances.go", From: "\t\tcase key.kind == kindService && PlatformService(key.name):\n", To: "\t\tcase false:\n"}},
 			CaughtBy: []string{"TestASnapshotThatHoldsAPlatformServiceIsRefused"}, Cause: "want it refused as a platform Service"},
+		{Name: "a Deployment the revision does not scale takes its replicas back from the HPA", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "\tif scaledByAnother(live) {\n\t\tunstructured.RemoveNestedField", To: "\tif scaled[root] == obj.GetName() && scaledByAnother(live) {\n\t\tunstructured.RemoveNestedField"}},
+			CaughtBy: []string{"TestTheReplicasOfAnAutoscaledDeploymentGoToTheWriterThatScaledIt"}, Cause: "a_Deployment_without_ScaledObject_the_HPA_scaled"},
 		{Name: "a revision pauses part of the environment", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "if paused != \"\" && running != \"\" {", To: "if false {"}},
 			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_paused_workload_beside_one_that_runs"},
