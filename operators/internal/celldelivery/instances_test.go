@@ -15,6 +15,7 @@ import (
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
 	"github.com/getloopscale/loop-runtime/operators/internal/scalebounds"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
 
 // placementOf runs every root of s under <root>-r<revision>, and serves every workload from
@@ -132,7 +133,7 @@ func checkReferences(t *testing.T, s celldelivery.Snapshot, p celldelivery.Place
 					}
 					continue
 				}
-				if _, ok := got[gkService][target]; !ok {
+				if _, ok := got[gkService][target]; !ok && !celldelivery.PlatformService(target) {
 					t.Errorf("IngressRoute %s leads to Service %s, which the revision does not apply", name, target)
 				}
 			}
@@ -388,6 +389,16 @@ func TestRewriteRefusesWhatItCannotName(t *testing.T) {
 			})
 			return s, placementOf(s, "1", "1")
 		},
+		"a route to a Service that is neither in the snapshot nor the platform's": func(t *testing.T) (celldelivery.Snapshot, celldelivery.Placement) {
+			s := readShared(t, "direct-manual")
+			s = edited(t, s, gkIngressRoute, "shop-api", func(m map[string]any) { routeTo(m, "Service", cellapi.PausedServiceName+"x") })
+			return s, placementOf(s, "1", "1")
+		},
+		"a route to a TraefikService under a platform Service's name": func(t *testing.T) (celldelivery.Snapshot, celldelivery.Placement) {
+			s := readShared(t, "direct-manual")
+			s = edited(t, s, gkIngressRoute, "shop-api", func(m map[string]any) { routeTo(m, "TraefikService", cellapi.PausedServiceName) })
+			return s, placementOf(s, "1", "1")
+		},
 		"a workload with no serving instance": func(t *testing.T) (celldelivery.Snapshot, celldelivery.Placement) {
 			s := readShared(t, "direct-manual")
 			p := placementOf(s, "1", "1")
@@ -420,6 +431,48 @@ func TestRewriteRefusesWhatItCannotName(t *testing.T) {
 
 // The name of an instance depends only on its root: a revision that keeps a root keeps its
 // objects' names, and two roots never share one.
+// routeTo makes every route of an IngressRoute lead to the one service of kind and name given.
+func routeTo(m map[string]any, kind, name string) {
+	rs, _, _ := unstructured.NestedSlice(m, "spec", "routes")
+	for i := range rs {
+		rs[i].(map[string]any)["services"] = []any{map[string]any{"kind": kind, "name": name, "port": int64(cellapi.PausedServicePort)}}
+	}
+	_ = unstructured.SetNestedSlice(m, rs, "spec", "routes")
+}
+
+// A route reaches each platform Service the cell keeps in the namespace (the paused responder's
+// and the interceptor's) under the Service's own name, which no snapshot holds: the cell's
+// admission takes those ExternalName Services under no other name.
+func TestARouteReachesAPlatformServiceByItsName(t *testing.T) {
+	for _, platform := range []string{cellapi.PausedServiceName, cellapi.InterceptorServiceName} {
+		t.Run(platform, func(t *testing.T) {
+			s := readShared(t, "direct-manual")
+			s = edited(t, s, gkIngressRoute, "shop-api", func(m map[string]any) { routeTo(m, "Service", platform) })
+			objs, err := celldelivery.Rewrite(s, placementOf(s, "1", "1"))
+			if err != nil {
+				t.Fatalf("Rewrite: %v", err)
+			}
+			// The edited route is the one that names no instance; the custom domain's route
+			// still leads to the workload.
+			routes := 0
+			for _, m := range applied(objs)[gkIngressRoute] {
+				rs, _, _ := unstructured.NestedSlice(m, "spec", "routes")
+				for _, r := range rs {
+					services, _, _ := unstructured.NestedSlice(r.(map[string]any), "services")
+					for _, sv := range services {
+						if sv.(map[string]any)["name"] == platform {
+							routes++
+						}
+					}
+				}
+			}
+			if routes == 0 {
+				t.Fatalf("no route of the revision leads to %s once rewritten", platform)
+			}
+		})
+	}
+}
+
 func TestInstanceNamesFollowTheRoot(t *testing.T) {
 	if a, b := celldelivery.InstanceName("web", "web-workload-r1"), celldelivery.InstanceName("web", "web-workload-r1"); a != b {
 		t.Fatalf("one root, two names: %s and %s", a, b)
