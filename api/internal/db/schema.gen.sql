@@ -901,6 +901,7 @@ DECLARE
     obs public.delivery_cell_observations;
     now_ TIMESTAMPTZ;
     required TEXT[];
+    want TEXT;
     bad TEXT;
 BEGIN
     PERFORM public.delivery_worker_call_alone('delivery_decide');
@@ -991,11 +992,15 @@ BEGIN
         RETURN;
     END IF;
     required := public.delivery_required_components(rev.snapshot);
+    -- A paused revision's components are positive Paused, every other revision's Ready
+    -- (migration delivery_paused_revision): a component of a paused revision reported Ready
+    -- still runs, and one of a running revision reported Paused does not serve.
+    want := CASE WHEN public.delivery_snapshot_paused(rev.snapshot) THEN 'Paused' ELSE 'Ready' END;
     -- A component of the revision reported for its intent and not Ready is a negative
     -- observation: it holds the activation back whatever else is missing.
     SELECT format('component %s is %s: %s', c->>'name', c->>'state', c->>'reason') INTO bad
     FROM jsonb_array_elements(st.status_components) e(c)
-    WHERE c->>'name' = ANY (required) AND c->>'state' <> 'Ready'
+    WHERE c->>'name' = ANY (required) AND c->>'state' <> want
       AND (c->>'epoch')::bigint = rev.placement_epoch AND (c->>'revision')::bigint = rev.revision
       AND (c->>'generation')::bigint = st.status_generation
     ORDER BY c->>'name' LIMIT 1;
@@ -1277,6 +1282,7 @@ DECLARE
     now_ TIMESTAMPTZ;
     budget INTERVAL;
     required TEXT[];
+    want TEXT;
     bad  TEXT;
 BEGIN
     PERFORM public.delivery_worker_call_alone('delivery_fail_on_progress_deadline');
@@ -1357,9 +1363,13 @@ BEGIN
     -- The diagnosis the CLI shows: the first component of the revision the cell reported not
     -- Ready for it, as delivery_decide reads a negative observation.
     required := public.delivery_required_components(rev.snapshot);
+    -- A paused revision's components are positive Paused, every other revision's Ready
+    -- (migration delivery_paused_revision): a component of a paused revision reported Ready
+    -- still runs, and one of a running revision reported Paused does not serve.
+    want := CASE WHEN public.delivery_snapshot_paused(rev.snapshot) THEN 'Paused' ELSE 'Ready' END;
     SELECT format('component %s is %s: %s', c->>'name', c->>'state', c->>'reason') INTO bad
     FROM jsonb_array_elements(st.status_components) e(c)
-    WHERE c->>'name' = ANY (required) AND c->>'state' <> 'Ready'
+    WHERE c->>'name' = ANY (required) AND c->>'state' <> want
       AND (c->>'epoch')::bigint = rev.placement_epoch AND (c->>'revision')::bigint = rev.revision
       AND (c->>'generation')::bigint = st.status_generation
     ORDER BY c->>'name' LIMIT 1;
@@ -1374,7 +1384,7 @@ BEGIN
        AND st.status_ready AND st.status_observed_generation = st.status_generation
        AND NOT EXISTS (SELECT 1 FROM unnest(required) n
                        WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(st.status_components) e(c)
-                                         WHERE c->>'name' = n AND c->>'state' = 'Ready'
+                                         WHERE c->>'name' = n AND c->>'state' = want
                                            AND (c->>'epoch')::bigint = rev.placement_epoch
                                            AND (c->>'revision')::bigint = rev.revision
                                            AND (c->>'generation')::bigint = st.status_generation))
@@ -2925,6 +2935,18 @@ BEGIN
         WHERE e.environment_uid = env.environment_uid;
     END IF;
 END
+$$;
+
+-- Name: delivery_snapshot_paused(bytea); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_snapshot_paused(p_snapshot bytea) RETURNS boolean
+    LANGUAGE sql IMMUTABLE STRICT
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM jsonb_array_elements(convert_from(p_snapshot, 'UTF8')::jsonb -> 'objects') e(o)
+        WHERE o->'manifest'->>'kind' = 'ScaledObject'
+          AND o->'manifest'->'metadata'->'annotations' ? 'autoscaling.keda.sh/paused-replicas')
 $$;
 
 -- Name: delivery_start_operation(uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
