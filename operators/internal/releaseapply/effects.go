@@ -229,6 +229,14 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		// never end. Nothing goes until the evidence arrives.
 		return reconcile.Result{RequeueAfter: pendingRetry}, nil
 	}
+	// A dependent condemned on record, by this generation or an older one, goes before any
+	// write: no apply keeps its UID (barrier.ErrCondemned), and its autoscaler, if it is a
+	// ScaledObject, may write the replicas until it is gone.
+	if left, err := w.FinishCondemned(ctx); err != nil {
+		return reconcile.Result{}, err
+	} else if len(left) > 0 {
+		return reconcile.Result{RequeueAfter: pendingRetry}, nil
+	}
 	if why, err := a.ended(ctx, env, release); err != nil {
 		return reconcile.Result{}, err
 	} else if why != "" {
@@ -293,10 +301,6 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		}
 		objects = append(objects, twins...)
 	}
-	objects, running, err := a.deferredOnSharedRoots(ctx, release, names, objects)
-	if err != nil {
-		return reconcile.Result{}, err
-	}
 	// The Deployment each ScaledObject scales, by the instance names the cell applies them
 	// under: the snapshot's own names are not the ones in the cell.
 	scaled := celldelivery.Snapshot{Roots: snap.Roots, Objects: objects}.ScaledDeployments()
@@ -309,14 +313,16 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	case end.requeue > 0:
 		return reconcile.Result{RequeueAfter: end.requeue}, nil
 	}
-	// A deferred root runs the confirmed revision's objects, which the candidate's component
-	// is read from, written by nobody here.
-	for _, o := range running {
-		obj, err := a.prepared(release, o, owners)
-		if err != nil {
-			return a.stall(ctx, release, ReasonObjectInvalid, err)
-		}
-		applied[o.Root] = append(applied[o.Root], obj)
+	// What the revision does not declare under its roots goes now, after its own objects are
+	// written. A pass that deleted something certifies nothing: the next one applies again,
+	// once the deletions ended.
+	n, err := a.pruneRoots(ctx, w, ns, owners, objects, holdRouteObjects)
+	if errors.Is(err, barrier.ErrNotDependent) {
+		return a.stall(ctx, release, ReasonObjectNotOwned, err)
+	} else if err != nil {
+		return reconcile.Result{}, err
+	} else if n > 0 {
+		return reconcile.Result{RequeueAfter: pendingRetry}, nil
 	}
 	// Every object of the revision is written: a root it reuses references what its content
 	// refers to, and the record says so before anything is retired on it (roots.Store.Written).
@@ -643,9 +649,9 @@ func (a *Applier) Settle(ctx context.Context, release *loopruntimev1.Environment
 		return reconcile.Result{}, false, nil
 	}
 	if out := release.Status.CandidateOutcome; out != nil && out.Revision == candidate {
-		// Confirm writes the objects the candidate deferred on the roots it shares with the
-		// confirmed revision, and Abandon writes the confirmed revision's back there, before
-		// the record moves. A refused confirmation (ErrConfirmRefused, Stalled) is retried
+		// Confirm writes the candidate's objects on the roots it shares with the confirmed
+		// revision once more, and Abandon writes the confirmed revision's back there and
+		// deletes what only the candidate put there, before the record moves. A refused confirmation (ErrConfirmRefused, Stalled) is retried
 		// with the controller's backoff: the API activated the candidate, so it is never
 		// given up for it (ApplyDesign.tla NoAbandonedActivation).
 		if out.Outcome == loopruntimev1.CandidateSucceeded {

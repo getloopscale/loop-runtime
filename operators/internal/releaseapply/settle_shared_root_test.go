@@ -50,14 +50,14 @@ func TestASettledEndLeavesTheConfirmedReplicasOnASharedRoot(t *testing.T) {
 	}
 }
 
-// A candidate the API activated gets the objects it deferred on the shared root written.
-func TestASettledSuccessWritesTheDeferredObjects(t *testing.T) {
+// A candidate the API activated keeps the objects it wrote on the shared root.
+func TestASettledSuccessKeepsTheCandidatesObjectsOnASharedRoot(t *testing.T) {
 	f := sharedFixture(t, 2, faults{})
 	f.confirmFirst(t)
 	f.deliver(t, 2, scaledSnapshot(t, f.release.Namespace, 3, true))
 	f.pass(t, "the pass of revision 2")
-	if f.pdb(t) {
-		t.Fatal("the candidate wrote the PodDisruptionBudget it defers on the shared root")
+	if got := f.replicas(t); got != 3 || !f.pdb(t) {
+		t.Fatalf("the candidate runs %d replicas with a PodDisruptionBudget %v on the shared root, want its own 3 and one", got, f.pdb(t))
 	}
 	f.recordOutcome(t, loopruntimev1.CandidateSucceeded)
 	if !f.settle(t) {
@@ -116,10 +116,11 @@ func TestARefusedSettlementIsRetriedAndNeverGivesUpTheCandidate(t *testing.T) {
 	}
 }
 
-// The certification sees, before the API activates a candidate, that the objects it would
-// write on the root it shares with the confirmed revision have another owner: DeferredRefusal
-// names the conflict and writes nothing, and it is empty once the conflict is gone.
-func TestTheCertificationSeesADeferredObjectAnotherOwnerHolds(t *testing.T) {
+// The certification sees, before the API activates a candidate, that an object it writes on
+// the root it shares with the confirmed revision has another owner: DeferredRefusal names the
+// conflict and writes nothing, and it is empty once the conflict is gone. The candidate's pass
+// stalls on that object, as on one of any other root.
+func TestTheCertificationSeesASharedObjectAnotherOwnerHolds(t *testing.T) {
 	f := sharedFixture(t, 2, faults{})
 	ctx := context.Background()
 	f.confirmFirst(t)
@@ -140,8 +141,8 @@ func TestTheCertificationSeesADeferredObjectAnotherOwnerHolds(t *testing.T) {
 	if err != nil || !strings.Contains(refusal, releaseapply.ReasonObjectNotOwned) || !strings.Contains(refusal, "PodDisruptionBudget") {
 		t.Fatalf("the refusal over another owner's PodDisruptionBudget = %q, %v; want %s naming it", refusal, err, releaseapply.ReasonObjectNotOwned)
 	}
-	if got := f.replicas(t); got != 2 {
-		t.Fatalf("after the dry run the shared root runs %d replicas, want revision 1's 2: nothing written", got)
+	if c := meta.FindStatusCondition(read(t, f.key()).Status.Conditions, loopruntimev1.TypeStalled); c == nil || c.Reason != releaseapply.ReasonObjectNotOwned {
+		t.Fatalf("Stalled of revision 2 over another owner's PodDisruptionBudget = %+v, want %s", c, releaseapply.ReasonObjectNotOwned)
 	}
 	if rec := f.record(t); rec.Confirmed != 1 || rec.Candidate != 2 {
 		t.Fatalf("after the dry run the record confirms %d with candidate %d, want 1 and 2", rec.Confirmed, rec.Candidate)
@@ -153,22 +154,17 @@ func TestTheCertificationSeesADeferredObjectAnotherOwnerHolds(t *testing.T) {
 		t.Fatalf("the refusal once the PodDisruptionBudget is free = %q, %v; want none", refusal, err)
 	}
 	if f.pdb(t) {
-		t.Fatal("the dry run wrote the deferred PodDisruptionBudget")
+		t.Fatal("the dry run wrote the PodDisruptionBudget")
 	}
 }
 
-// A candidate that defers the root it shares with the confirmed revision writes nothing
-// there until it is confirmed, so that root runs the confirmed revision's objects. Its health
-// is read from those objects: a revision that cannot be certified would never be activated,
-// and its deferred objects never written.
-func TestACandidateWithADeferredRootIsReadFromTheObjectsThatRun(t *testing.T) {
+// A candidate's health on the root it shares with the confirmed revision is read from the
+// objects that run there, which its pass wrote.
+func TestACandidateOnASharedRootIsReadFromTheObjectsThatRun(t *testing.T) {
 	f := sharedFixture(t, 2, faults{})
 	f.confirmFirst(t)
 	f.deliver(t, 2, scaledSnapshot(t, f.release.Namespace, 3, true))
 	f.pass(t, "the pass of revision 2")
-	if f.pdb(t) {
-		t.Fatal("the candidate wrote the PodDisruptionBudget it defers on the shared root")
-	}
 	st := read(t, f.key()).Status
 	if len(st.Components) == 0 {
 		t.Fatal("the pass of revision 2 recorded no component")
@@ -184,7 +180,7 @@ func TestACandidateWithADeferredRootIsReadFromTheObjectsThatRun(t *testing.T) {
 }
 
 // autoscaledShared is scaledSnapshot at a floor of one with a ScaledObject that scales its
-// Deployment, and, when pdb, the PodDisruptionBudget a candidate defers on the shared root.
+// Deployment, and, when pdb, a PodDisruptionBudget.
 func autoscaledShared(t *testing.T, namespace string, pdb bool) []byte {
 	t.Helper()
 	snap, err := celldelivery.ParseSnapshot(scaledSnapshot(t, namespace, 1, pdb))
@@ -212,10 +208,11 @@ func autoscaledShared(t *testing.T, namespace string, pdb bool) []byte {
 	return b
 }
 
-// The write of a candidate's deferred objects on an autoscaled shared root, and its dry run,
-// leave the Deployment's replicas to its autoscaler: a dry run that declared them would meet
-// the HPA's field and refuse a confirmation the API already activated.
-func TestADeferredWriteOnAnAutoscaledRootLeavesTheReplicasToTheAutoscaler(t *testing.T) {
+// The write of a candidate's objects on an autoscaled shared root, in its pass and again in
+// its confirmation, and their dry run, leave the Deployment's replicas to its autoscaler: one
+// that declared them would meet the HPA's field and refuse a confirmation the API already
+// activated.
+func TestAWriteOnAnAutoscaledSharedRootLeavesTheReplicasToTheAutoscaler(t *testing.T) {
 	f := effectsFor(t, faults{snapshot: func(ns string) []byte { return autoscaledShared(t, ns, false) }})
 	ctx := context.Background()
 	f.confirmFirst(t)
@@ -231,8 +228,8 @@ func TestADeferredWriteOnAnAutoscaledRootLeavesTheReplicasToTheAutoscaler(t *tes
 	}
 	f.deliver(t, 2, autoscaledShared(t, f.release.Namespace, true))
 	f.pass(t, "the pass of revision 2")
-	if f.pdb(t) {
-		t.Fatal("the candidate wrote the PodDisruptionBudget it defers on the shared root")
+	if got := f.replicas(t); got != 3 || !f.pdb(t) {
+		t.Fatalf("the candidate runs %d replicas with a PodDisruptionBudget %v on the autoscaled shared root, want the autoscaler's 3 and one", got, f.pdb(t))
 	}
 	f.recordOutcome(t, loopruntimev1.CandidateSucceeded)
 	_, done, err := f.applier.Settle(ctx, read(t, f.key()))
