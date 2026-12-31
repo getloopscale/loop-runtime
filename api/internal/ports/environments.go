@@ -29,6 +29,21 @@ type EnvironmentEntry struct {
 	// for an environment it never observed; a pointer, so that zero is answered.
 	ReplicasReady   *int   `json:"replicas_ready,omitempty"`
 	ReplicasReadyAt string `json:"replicas_ready_at,omitempty"` // RFC 3339, UTC
+	// Paused is the pause its owner asked for: true from the request of a pause on, until a
+	// resume is asked for. Only an environment its cell's operator delivers can be paused.
+	Paused bool `json:"paused"`
+	// Components is the health of each component of the environment's active revision, as
+	// its cell's operator last reported it. Absent for an environment delivered through
+	// GitOps, and until the cell reports the active revision.
+	Components []EnvironmentComponent `json:"components,omitempty"`
+}
+
+// EnvironmentComponent is the health of one component of an environment, as its cell
+// reported it: its state (Ready, Paused, Progressing, Degraded, ...) and why.
+type EnvironmentComponent struct {
+	Name   string `json:"name"`
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // EnvironmentDetail is the detailed representation of an environment.

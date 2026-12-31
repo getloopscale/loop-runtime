@@ -93,3 +93,28 @@ SELECT
         SELECT 1 FROM delivery_operations o
         WHERE o.tenant_id = @tenant_id AND o.operation_id = @operation_id::uuid
     )::boolean AS operation_recorded;
+
+-- name: DeliveryEnvironmentsHealthOfTenant :many
+-- Every live environment of the tenant registered for delivery, with its pause read as
+-- DeliveryPauseState reads it, from its pause and resume operations, and the components of the
+-- last status its cell reported for its ACTIVE revision: NULL while the cell has reported none
+-- for it, as when the status it holds is a candidate's. The environments list answers it.
+SELECT e.project_id, e.environment,
+    COALESCE((
+        SELECT o.operation_kind = 'pause' FROM delivery_operations o
+        WHERE o.tenant_id = e.tenant_id AND o.environment_uid = e.environment_uid
+          AND o.operation_kind IN ('pause', 'resume')
+          AND o.state IN ('pending', 'starting', 'in_flight', 'succeeded')
+        ORDER BY o.configuration_seq DESC LIMIT 1), false)::boolean AS requested,
+    COALESCE((
+        SELECT o.operation_kind = 'pause' FROM delivery_operations o
+        WHERE o.tenant_id = e.tenant_id AND o.environment_uid = e.environment_uid
+          AND o.operation_kind IN ('pause', 'resume') AND o.state = 'succeeded'
+        ORDER BY o.configuration_seq DESC LIMIT 1), false)::boolean AS effective,
+    (SELECT s.status_components FROM delivery_cell_states s
+     WHERE s.tenant_id = e.tenant_id AND s.environment_uid = e.environment_uid AND s.cell_id = e.cell_id
+       AND s.status_revision IS NOT DISTINCT FROM e.active_revision AND e.active_revision IS NOT NULL
+    )::jsonb AS active_components
+FROM delivery_environments e
+WHERE e.tenant_id = @tenant_id AND e.deleted_at IS NULL
+ORDER BY e.project_id, e.environment;
