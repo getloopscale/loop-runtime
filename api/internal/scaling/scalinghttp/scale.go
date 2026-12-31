@@ -27,6 +27,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/getloopscale/loop-runtime/api/internal/correlation"
+	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/descriptor"
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
@@ -108,6 +110,15 @@ type ScaleDeliverer interface {
 	Deliver(ctx context.Context, tenantID, projectName, env string) (scaling.Delivery, error)
 }
 
+// ScaleOperator scales an environment registered for delivery (release.OperatorScale): the
+// config is saved and its change of scale asked for through the outbox, and the cell's operator
+// applies it as a revision. Such an environment has no GitOps Application to sync. An
+// environment that is not registered is scaling.ErrNotRegisteredForDelivery, read under the
+// environment's lock, and is scaled through GitOps.
+type ScaleOperator interface {
+	RequestScale(ctx context.Context, req scaling.OperatorScaleRequest) (scaling.OperatorScaleAnswer, error)
+}
+
 // ScaleHandler provides the HTTP handler for scaling operations.
 type ScaleHandler struct {
 	projects            ScaleProjectStore
@@ -119,6 +130,7 @@ type ScaleHandler struct {
 	podCostPerHour      float64                 // J-20 T1.1 EC-2 — server-authoritative cost rate
 	replicasChecker     ScaleReplicasChecker    // Red Team #101 — max-replica plan cap; nil disables
 	deliverer           ScaleDeliverer          // optional: nil stores the config for the next deploy
+	operator            ScaleOperator           // optional: nil scales every environment through GitOps
 	// Issue #137 — set by WaiveReplicaCapEnforcement so EnsureProductionWired
 	// can tell "deliberately without a cap" from "somebody dropped the wiring".
 	capEnforcementWaived bool
@@ -186,6 +198,12 @@ func (h *ScaleHandler) SetDeliverer(d ScaleDeliverer) {
 	h.deliverer = d
 }
 
+// SetOperator wires the scale of the environments registered for delivery. Without it a
+// scale of such an environment takes the GitOps path, which changes nothing in its cell.
+func (h *ScaleHandler) SetOperator(o ScaleOperator) {
+	h.operator = o
+}
+
 // EnsureProductionWired panics if the handler was constructed without a
 // non-nil ScaleApplyFunc. Call this from production boot (after wiring
 // everything) so a regression that drops the apply closure crashes the
@@ -247,8 +265,9 @@ type scaleResponse struct {
 	Replicas       *int              `json:"replicas,omitempty"`
 	Autoscaling    *scaleAutoscaling `json:"autoscaling,omitempty"`
 	Status         string            `json:"status"`
-	MonthlyCostUSD float64           `json:"monthly_cost_usd"` // J-20 v1.1 T1.1 EC-2 — server-authoritative
-	PlanTier       string            `json:"plan_tier"`        // J-20 v1.1 — surfaces resolved tier for dashboard CTA
+	OperationID    string            `json:"operation_id,omitempty"` // the outbox's operation, for an environment registered for delivery
+	MonthlyCostUSD float64           `json:"monthly_cost_usd"`       // J-20 v1.1 T1.1 EC-2 — server-authoritative
+	PlanTier       string            `json:"plan_tier"`              // J-20 v1.1 — surfaces resolved tier for dashboard CTA
 }
 
 type scaleAutoscaling struct {
@@ -330,7 +349,56 @@ func (h *ScaleHandler) Scale(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.operator != nil {
+		h.requestAndLog(w, r, &decision)
+		return
+	}
 	h.applyAndLog(w, r, &decision)
+}
+
+// requestAndLog saves the config and asks for its change of scale through the outbox, in one
+// transaction, and answers 202 with the operation: the cell's operator applies it as a new
+// revision, and the decision worker ends it. The same Idempotency-Key asks for the same
+// operation again. An environment that is not registered for delivery is scaled through
+// GitOps (applyAndLog), after the same admission.
+func (h *ScaleHandler) requestAndLog(w http.ResponseWriter, r *http.Request, d *scaleDecision) {
+	if refusal := h.admit(r.Context(), d); refusal != nil {
+		w.Header().Set("Retry-After", strconv.Itoa(int(placement.CapacityRetryAfter.Seconds())))
+		httpio.WriteLoopRuntimeError(w, refusal)
+		return
+	}
+	c := d.cfg
+	answer, err := h.operator.RequestScale(r.Context(), scaling.OperatorScaleRequest{
+		Config: store.ScalingConfig{
+			TenantID: c.TenantID, ProjectID: c.ProjectID, Environment: c.Environment, AppName: c.AppName,
+			MinReplicas: c.MinReplicas, MaxReplicas: c.MaxReplicas,
+			TargetCPUPct: c.TargetCPUPct, TargetMemoryPct: c.TargetMemoryPct, ScaleToZero: c.ScaleToZero,
+			UpdatedBy: c.UpdatedBy,
+		},
+		IdempotencyKey: r.Header.Get("Idempotency-Key"),
+		CorrelationID:  correlation.Read(r),
+	})
+	if errors.Is(err, scaling.ErrNotRegisteredForDelivery) {
+		h.saveAndDeliver(w, r, d)
+		return
+	}
+	if err != nil {
+		var te *loopruntimeerrors.LoopRuntimeError
+		if !errors.As(err, &te) {
+			slog.Error("scale: the operation of an environment registered for delivery was not asked for",
+				"tenant_id", c.TenantID, "project", c.ProjectID, "environment", c.Environment, "app", c.AppName, "error", err)
+			te = loopruntimeerrors.ErrInternalError
+		}
+		httpio.WriteLoopRuntimeError(w, te)
+		return
+	}
+	d.resp.Status, d.resp.OperationID = "pending", answer.OperationID
+	slog.Info("scale.requested",
+		"tenant_id", c.TenantID, "project", c.ProjectID, "environment", c.Environment, "app", c.AppName,
+		"plan_tier", string(d.planTier), "replicas", d.effectiveReplicas, "scale_to_zero", d.scaleToZero,
+		"monthly_cost_usd", d.resp.MonthlyCostUSD, "changed", answer.Changed, "operation_id", answer.OperationID,
+	)
+	httpio.WriteJSON(w, http.StatusAccepted, d.resp)
 }
 
 // checkDeclaredApp refuses an app the environment's active release does not
@@ -657,6 +725,11 @@ func (h *ScaleHandler) applyAndLog(w http.ResponseWriter, r *http.Request, d *sc
 		httpio.WriteLoopRuntimeError(w, refusal)
 		return
 	}
+	h.saveAndDeliver(w, r, d)
+}
+
+// saveAndDeliver is applyAndLog past the admission.
+func (h *ScaleHandler) saveAndDeliver(w http.ResponseWriter, r *http.Request, d *scaleDecision) {
 	changed, err := h.apply(r.Context(), d.cfg)
 	if err != nil {
 		var te *loopruntimeerrors.LoopRuntimeError

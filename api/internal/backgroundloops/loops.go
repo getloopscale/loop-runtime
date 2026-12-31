@@ -155,21 +155,15 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 		loops = append(loops, Loop{"domain-work-listener",
 			domainwork.NewWorkListener(d.WorkerPool.Pool, provisioner.Wake, logger).Start})
 		// The decision that ends each delivery operation (#1094): the outbox decides only on
-		// the worker pool itself, in transactions of its own. No renderer is wired yet, so a
-		// starting operation fails with MANIFEST_RENDER_FAILED. Until a renderer is wired here
-		// and the request role's outbox sets RendersStartingOperations, the request role refuses
-		// every change of configuration and every deploy with no snapshot; a deploy whose
-		// snapshot carries a stale configuration version still starts, and fails.
+		// the worker pool itself, in transactions of its own. The worker renders each starting
+		// operation (a scale, a pause, a resume, or a deploy whose configuration moved) with
+		// the operator's render, which is why every request role's outbox sets
+		// RendersStartingOperations (RequestOutbox).
 		// An activation points the environment target at its release and writes deploy.live
 		// and deploy.completed in the decision's transaction, and queues its metrics and
 		// callback for the effects consumer (#1664).
 		effects := &store.PostgresDeliveryActivationEffects{DB: d.WorkerPool}
-		loops = append(loops, Loop{"delivery-decision", (&deliverydecision.Worker{
-			Store: &store.PostgresDeliveryOutbox{DB: d.WorkerPool, Announcer: release.DeliveryActivation{
-				EnvTargets: d.EnvTargetStore, Effects: effects,
-				BaseDomain: cfg.BaseDomain, PublicDomain: cfg.PublicDomain,
-			}}, Logger: logger,
-		}).Start})
+		loops = append(loops, Loop{"delivery-decision", newDecisionWorker(cfg, d, effects, logger).Start})
 		loops = append(loops, Loop{"delivery-activation-effects",
 			(&release.DeliveryActivationEffects{Queue: effects, Logger: logger}).Start})
 		// A rollback through the outbox ends in the database, where no Go code counts it
@@ -363,6 +357,59 @@ func newConvergenceLoop(cfg config.Config, d Deps, logger *slog.Logger) *release
 		loop.WithBuildApps(d.BuildStore)
 	}
 	return loop
+}
+
+// newDecisionWorker is the decision worker, with the operator's render: every request role's
+// outbox leaves the render of a starting operation to it (RequestOutbox).
+func newDecisionWorker(cfg config.Config, d Deps, effects *store.PostgresDeliveryActivationEffects, logger *slog.Logger) *deliverydecision.Worker {
+	return &deliverydecision.Worker{
+		Store: &store.PostgresDeliveryOutbox{DB: d.WorkerPool, Announcer: release.DeliveryActivation{
+			EnvTargets: d.EnvTargetStore, Effects: effects,
+			BaseDomain: cfg.BaseDomain, PublicDomain: cfg.PublicDomain,
+		}},
+		Renderer: NewDeliveryRenderer(cfg, d),
+		Logger:   logger,
+	}
+}
+
+// NewDeliveryRenderer is the render of the decision worker's starting operations, on the worker
+// pool: the release's render input as a rollback renders it (the saved scaling, the active
+// domains and the tenant's plan, with the platform's render settings), the environment's
+// pause, and the changes the operation carries.
+func NewDeliveryRenderer(cfg config.Config, d Deps) *release.OperatorRender {
+	inputs := &scaling.ReleaseScaler{
+		Releases: d.ReleaseStore,
+		Builds:   d.BuildStore,
+		Configs:  store.NewPostgresScalingStore(d.WorkerPool),
+		Plans:    store.NewPlanLimitsStore(d.WorkerPool, cfg.BillingStanding),
+		Render: scaling.RenderSettings{
+			RegistryURL:           cfg.RegistryURL,
+			BaseDomain:            cfg.BaseDomain,
+			ClusterIssuer:         cfg.ClusterIssuer,
+			CustomDomainTLSAtEdge: cfg.CustomDomainTLSAtEdge(),
+			PrometheusAddress:     cfg.PrometheusAddress,
+			ProgressiveDelivery:   cfg.ProgressiveDelivery,
+			LeanResources:         cfg.LeanResources,
+			CanaryPausePercent:    cfg.CanaryPausePercent,
+		},
+	}
+	// A nil store in an interface field is not a nil field: leave it out.
+	if d.DomainStore != nil {
+		inputs.Domains = d.DomainStore
+	}
+	return &release.OperatorRender{
+		Releases: d.ReleaseStore,
+		Inputs:   inputs,
+		Pause:    &store.PostgresDeliveryOutbox{DB: d.WorkerPool},
+		Reader:   d.WorkerPool,
+	}
+}
+
+// RequestOutbox is the delivery outbox a request role asks for operations on: it renders
+// nothing itself and leaves every starting operation to the decision worker, which Build
+// wires with its renderer wherever there is a worker pool.
+func RequestOutbox(q db.DBTX) *store.PostgresDeliveryOutbox {
+	return &store.PostgresDeliveryOutbox{DB: q, RendersStartingOperations: true}
 }
 
 func newDomainProvisioner(cfg config.Config, d Deps, logger *slog.Logger) *domains.DomainProvisioner {
