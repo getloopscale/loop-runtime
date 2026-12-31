@@ -6,16 +6,16 @@
 // decode the resulting YAML — and the name now says so.
 //
 // It is the ONLY way a test in infra/tests renders a chart. A test that shells
-// out to `helm template` itself skips the ErrAmbiguousChart guard, the one-shot
-// `helm dep update` (so a chart with a `dependencies:` block fails to render in
-// a fresh clone), and the single missing-helm policy below.
+// out to `helm template` itself skips the ErrAmbiguousChart guard, the check that
+// every dependency is vendored with its recorded sha256 (a render test never
+// downloads a chart), and the single missing-helm policy below.
 //
 // Plan 2026-05-20-helm-render-time-testing-terratest v1.1 — T1.2.
 //
 // Per ADR D5: shared setup reduces ~30 LOC per test file across 19 charts.
-// Per ADR D11: NewOptions invokes `helm dep update` programmatically to
-//
-//	handle charts with dependencies: block (e.g., loop-runtime-platform umbrella).
+// NewOptions resolves a chart's dependencies without the network: a chart of
+// charts/ through pkg/chartcopy, any other from the packages vendored in its
+// charts/ directory (resolveDependencies).
 //
 // Per ADR D12: IsLibraryChart identifies charts that emit zero manifests
 //
@@ -44,6 +44,8 @@
 package chartrender
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"github.com/getloopscale/loop-runtime/pkg/chartcopy"
@@ -60,51 +62,94 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// depUpdateOnce caches `helm dep update` results per chart path so 13
-// parallel tests in the same package (typical Microsoft 2026 category
-// fan-out) do not all race for helm's lock file. Without this cache,
-// concurrent invocations on a chart with a `dependencies:` block (e.g.
-// loop-console → loop-runtime-common library) OOM-killed the test binary at ~13
-// parallel goroutines (observed 2026-05-20: SIGKILL after 11min hang).
-var (
-	depUpdateOnce  = make(map[string]*sync.Once)
-	depUpdateErr   = make(map[string]error)
-	depUpdateMutex sync.Mutex
-)
+// thirdPartySums is the file, relative to the repository root, that records the sha256 of each
+// vendored third-party chart package, in sha256sum's format.
+const thirdPartySums = "infra/helm/third-party-charts.sha256"
 
-// resolveDeps runs helm dep update exactly once per chartPath process-wide,
-// regardless of how many tests call it. Returns cached error for repeat
-// calls (success: nil; failure: original error).
-func resolveDeps(chartPath string) error {
-	depUpdateMutex.Lock()
-	once, exists := depUpdateOnce[chartPath]
-	if !exists {
-		once = &sync.Once{}
-		depUpdateOnce[chartPath] = once
+// chartDependencies is the dependencies block of a Chart.yaml.
+type chartDependencies struct {
+	Dependencies []struct {
+		Name       string `yaml:"name"`
+		Version    string `yaml:"version"`
+		Repository string `yaml:"repository"`
+	} `yaml:"dependencies"`
+}
+
+// resolveDependencies checks that every dependency of the chart at chartPath is vendored in its
+// charts/ directory as <name>-<version>.tgz, with the sha256 thirdPartySums records for it. A
+// render test never downloads a chart: an upstream repository that answers 503 failed CI
+// (charts.chaos-mesh.org, #2003). helm renders the vendored packages as they are.
+func resolveDependencies(chartPath string) error {
+	root, err := RepoRoot()
+	if err != nil {
+		return err
 	}
-	depUpdateMutex.Unlock()
+	return resolveDependenciesIn(root, chartPath)
+}
 
-	once.Do(func() {
-		hasDeps, err := hasDependencies(chartPath)
+// resolveDependenciesIn is resolveDependencies against an explicit repository root, so the
+// refusals can be exercised on a fixture tree.
+func resolveDependenciesIn(root, chartPath string) error {
+	data, err := os.ReadFile(filepath.Join(chartPath, "Chart.yaml")) //nolint:gosec // chart path is test-controlled (resolved via ChartPath sanity-checked at repo root)
+	if err != nil {
+		return fmt.Errorf("read Chart.yaml: %w", err)
+	}
+	var chart chartDependencies
+	if err := yaml.Unmarshal(data, &chart); err != nil {
+		return fmt.Errorf("parse %s/Chart.yaml: %w", chartPath, err)
+	}
+	if len(chart.Dependencies) == 0 {
+		return nil
+	}
+	sums, err := recordedSums(root)
+	if err != nil {
+		return err
+	}
+	for _, dep := range chart.Dependencies {
+		pkg := filepath.Join(chartPath, "charts", dep.Name+"-"+dep.Version+".tgz")
+		rel, err := filepath.Rel(root, pkg)
 		if err != nil {
-			depUpdateMutex.Lock()
-			depUpdateErr[chartPath] = fmt.Errorf("check dependencies: %w", err)
-			depUpdateMutex.Unlock()
-			return
+			return err
 		}
-		if !hasDeps {
-			return
+		want, recorded := sums[filepath.ToSlash(rel)]
+		got, err := fileSHA256(pkg)
+		switch {
+		case err != nil || !recorded:
+			return fmt.Errorf("%s depends on %s %s from %s, which is not vendored: render tests never download a chart. "+
+				"Commit the package as %s and its sha256 in %s, checked against the upstream index's digest",
+				chartPath, dep.Name, dep.Version, dep.Repository, rel, thirdPartySums)
+		case got != want:
+			return fmt.Errorf("%s has sha256 %s, and %s records %s for it", rel, got, thirdPartySums, want)
 		}
-		if err := runHelmDepUpdate(chartPath); err != nil {
-			depUpdateMutex.Lock()
-			depUpdateErr[chartPath] = err
-			depUpdateMutex.Unlock()
-		}
-	})
+	}
+	return nil
+}
 
-	depUpdateMutex.Lock()
-	defer depUpdateMutex.Unlock()
-	return depUpdateErr[chartPath]
+// recordedSums reads thirdPartySums: the recorded sha256 of each vendored package, by its path
+// relative to the repository root.
+func recordedSums(root string) (map[string]string, error) {
+	data, err := os.ReadFile(filepath.Join(root, thirdPartySums)) //nolint:gosec // a file of this repository
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", thirdPartySums, err)
+	}
+	sums := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			return nil, fmt.Errorf("%s: %q is not \"<sha256>  <path>\"", thirdPartySums, line)
+		}
+		sums[fields[1]] = fields[0]
+	}
+	return sums, nil
+}
+
+func fileSHA256(path string) (string, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // a vendored chart package of this repository
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // RepoRoot returns the absolute path to the LoopRuntime repository root,
@@ -254,36 +299,6 @@ func IsLibraryChart(chartPath string) (bool, error) {
 	return c.Type == "library", nil
 }
 
-// hasDependencies returns true if the chart at chartPath has a
-// `dependencies:` block in Chart.yaml. Such charts need `helm dep
-// update` before render to populate the local charts/ subdirectory.
-func hasDependencies(chartPath string) (bool, error) {
-	data, err := os.ReadFile(filepath.Join(chartPath, "Chart.yaml")) //nolint:gosec // chart path is test-controlled (resolved via ChartPath sanity-checked at repo root)
-	if err != nil {
-		return false, fmt.Errorf("read Chart.yaml: %w", err)
-	}
-	// Simple textual check (avoids parsing entire Chart.yaml schema).
-	// "dependencies:" at start of line + at least one item below.
-	return strings.Contains(string(data), "\ndependencies:\n") ||
-		strings.HasPrefix(string(data), "dependencies:\n"), nil
-}
-
-// runHelmDepUpdate invokes `helm dep update <chartPath>` to populate
-// the chart's charts/ subdirectory with its declared dependencies.
-//
-// Idempotent: re-running is no-op if deps are already current.
-//
-// This addresses edge case EC-2 (charts with dependencies: block).
-func runHelmDepUpdate(chartPath string) error {
-	cmd := exec.Command("helm", "dependency", "update", chartPath) //nolint:gosec // chartPath is test-controlled (resolved via ChartPath sanity-checked at repo root)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("helm dep update %s failed: %w\noutput: %s",
-			chartPath, err, output)
-	}
-	return nil
-}
-
 // NewOptions builds a Terratest helm.Options struct for the given chart.
 // envValuesFile is the OPTIONAL path (absolute or relative to repo root)
 // to a plain-YAML env-override values file. If empty, only chart defaults
@@ -293,8 +308,7 @@ func runHelmDepUpdate(chartPath string) error {
 // templated values are NOT directly consumable by helm.RenderTemplate.
 // Test stubs live at infra/tests/helm/values/<env>/<chart>.yaml.
 //
-// Per ADR D11: automatically invokes `helm dep update` for charts with
-// dependencies: block.
+// Its dependencies are resolved without the network (renderablePath).
 func NewOptions(chartPath, envValuesFile string) (*helm.Options, error) {
 	// One policy for a missing helm binary, for every render test: fail. helm
 	// is a declared prerequisite (CLAUDE.md § Prerequisites), and a render test
@@ -306,9 +320,8 @@ func NewOptions(chartPath, envValuesFile string) (*helm.Options, error) {
 
 	// Resolve dependencies if chart has them (D11). A chart of the repository's
 	// charts/ is built once per machine outside the repository (pkg/chartcopy,
-	// #1503), and RenderTemplate renders that copy. The others keep the sync.Once
-	// cache (resolveDeps) so parallel tests on the same chart do not all race for
-	// helm's lock file → OOM.
+	// #1503), and RenderTemplate renders that copy. The others render from the
+	// packages vendored in their charts/ directory (resolveDependencies).
 	if _, err := renderablePath(chartPath); err != nil {
 		return nil, err
 	}
@@ -444,7 +457,7 @@ func RenderTemplateE(t *testing.T, opts *helm.Options, chartPath, releaseName st
 // renderablePath is the directory helm renders for chartPath, its dependencies resolved. A chart
 // of the repository's charts/ renders from the machine's chart cache, built outside the
 // repository (pkg/chartcopy): helm dependency build never writes in it, since other test
-// processes read it (#1503). Any other chart has its dependencies updated in place.
+// processes read it (#1503). Any other chart renders in place from its vendored dependencies.
 func renderablePath(chartPath string) (string, error) {
 	root, err := RepoRoot()
 	if err != nil {
@@ -457,7 +470,7 @@ func renderablePath(chartPath string) (string, error) {
 	if rel, err := filepath.Rel(filepath.Join(root, "charts"), abs); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
 		return chartcopy.Resolve(abs)
 	}
-	if err := resolveDeps(chartPath); err != nil {
+	if err := resolveDependencies(chartPath); err != nil {
 		return "", err
 	}
 	return chartPath, nil
