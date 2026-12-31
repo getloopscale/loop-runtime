@@ -76,8 +76,8 @@ type ConfigurationRequest struct {
 	// InTransaction, when set, runs after the operation was asked for, in the same
 	// transaction under the environment's lock, with the environment registered: the scale
 	// saves the app's scaling configuration there, so the next deploy and rollback render the
-	// same scale. It runs on a replay too, so it must leave the same state when run twice. An
-	// error takes the whole request back.
+	// same scale. It does not run on a replay: the change it saves may have been overtaken
+	// since. An error takes the whole request back.
 	InTransaction func(ctx context.Context, tx *db.PgxTxAdapter, env ports.DeliveryEnvironment) error
 }
 
@@ -201,7 +201,7 @@ func (r *OperatorConfiguration) Request(ctx context.Context, req ConfigurationRe
 		if err != nil {
 			return ConfigurationAnswer{}, err
 		}
-		if req.InTransaction != nil {
+		if req.InTransaction != nil && got.Outcome != ports.DeliveryRequestReplayed {
 			if err := req.InTransaction(ctx, tx, env); err != nil {
 				return ConfigurationAnswer{}, err
 			}

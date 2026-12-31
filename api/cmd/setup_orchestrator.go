@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/getloopscale/loop-runtime/api/internal/backgroundloops"
 	"log/slog"
 	"net/http"
 	"os"
@@ -273,7 +274,7 @@ func setupOrchestrator(
 	delivery := &release.DeliveryRouter{
 		Operator: release.NewOperatorDeploy(release.OperatorDeployDeps{
 			Reader:       dbAdapter,
-			Outbox:       &store.PostgresDeliveryOutbox{DB: dbAdapter},
+			Outbox:       backgroundloops.RequestOutbox(dbAdapter),
 			Pool:         dbAdapter.Pool,
 			Releases:     stores.ReleaseStore,
 			Attestations: store.NewAppAttestationStoreSqlc(dbAdapter),
@@ -410,7 +411,7 @@ func setupOrchestrator(
 	// render. Without one, such a rollback is refused as not wired.
 	operatorRollback := release.OperatorRollbackDeps{
 		Reader:   dbAdapter,
-		Outbox:   &store.PostgresDeliveryOutbox{DB: dbAdapter},
+		Outbox:   backgroundloops.RequestOutbox(dbAdapter),
 		Pool:     dbAdapter.Pool,
 		Releases: stores.ReleaseStore,
 		Log:      rollbackLog,
@@ -425,7 +426,7 @@ func setupOrchestrator(
 	// The removal of an environment's last app renders through the scaler too, to read the
 	// apps of the ACTIVE release; without one it is refused as not wired (#1999).
 	removeAppDeps := release.OperatorRemoveAppDeps{
-		Outbox:   &store.PostgresDeliveryOutbox{DB: dbAdapter},
+		Outbox:   backgroundloops.RequestOutbox(dbAdapter),
 		Pool:     dbAdapter.Pool,
 		Releases: stores.ReleaseStore,
 	}
@@ -541,6 +542,14 @@ func setupOrchestrator(
 	scaleHandler.SetAppLookup(scaling.ReleaseAppLookup{Releases: stores.ReleaseStore})
 	// Without a deliverer only the next deploy reads a stored config, and the
 	// endpoint answers "saved" (#113).
+	// An environment registered for delivery scales through the outbox: the decision worker
+	// renders the revision and the cell's operator applies it. Any other keeps GitOps.
+	scaleHandler.SetOperator(&release.OperatorScale{
+		Configuration: release.NewOperatorConfiguration(release.OperatorConfigurationDeps{
+			Outbox: backgroundloops.RequestOutbox(dbAdapter), Pool: dbAdapter.Pool,
+		}),
+		Configs: scalingStore,
+	})
 	if releaseScaler != nil {
 		scaleHandler.SetDeliverer(releaseScaler)
 	} else {
