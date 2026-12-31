@@ -621,8 +621,11 @@ keep_partial_output() {
 }
 
 reported=""
+watch_pid=""
 on_exit() {
   local code=$?
+  # The watch for failed specs ends with the run (watch_failures).
+  [[ -z "$watch_pid" ]] || kill "$watch_pid" 2>/dev/null || true
   keep_partial_output || log "error: the output of the stopped run could not be kept"
   if [[ -z "$reported" ]]; then
     status failure "validation of $short stopped (exit $code); see $LOG_PLACE" || true
@@ -1048,30 +1051,32 @@ SERVICE_LOG_SOURCES=(
 # files are 0600, and a service's log can print a token, so they are redacted (redact) before the
 # function returns, on staging as on preprod. A log that cannot be read is named in the validate
 # log and does not change the result; logs that cannot be redacted are removed.
+#
+# keep_service_logs <directory> <group index>... does the same for the named groups, failed or
+# not yet ended, into <directory>: the evidence bundle of a group whose spec just failed
+# (announce_failure).
 keep_service_logs() {
   kube_env
-  local context namespace prefix pod i tenant code result file
-  local -a sources=("${SERVICE_LOG_SOURCES[@]}")
-  (umask 077; mkdir -p "$service_logs") || return 1
-  chmod 700 "$service_logs"
-  # The tenants of the groups that failed, from the token of each group's identity.
-  for i in "${!JOURNEY_GROUPS[@]}"; do
-    read -r code _ <"$JOURNEY_GROUPS_WORK_DIR/$i.result" 2>/dev/null || code=1
-    [[ "$code" != 0 ]] || continue
-    tenant=$(jq -Rr 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .tenant_id // empty' \
-      "$(identity_dir "${JOURNEY_GROUPS[i]%%:*}")/jwt" 2>/dev/null) || tenant=""
-    [[ -n "$tenant" ]] || { echo "the group ${JOURNEY_GROUPS[i]%%:*} names no tenant; its namespaces were not read"; continue; }
-    for context in $CLUSTER_CONTEXTS; do
-      while read -r namespace; do
-        [[ -z "$namespace" ]] || sources+=("$context $namespace")
-      done < <(kubectl --context "$context" --request-timeout=60s get namespaces -l "runtime.getloopscale.com/tenant=$tenant" \
-        -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' </dev/null 2>/dev/null)
+  local context namespace prefix pod i code result file dest="${1:-$service_logs}"
+  local -a sources=("${SERVICE_LOG_SOURCES[@]}") groups=()
+  if (( $# > 0 )); then
+    groups=("${@:2}")
+  else
+    # The groups that failed.
+    for i in "${!JOURNEY_GROUPS[@]}"; do
+      read -r code _ <"$JOURNEY_GROUPS_WORK_DIR/$i.result" 2>/dev/null || code=1
+      [[ "$code" == 0 ]] || groups+=("$i")
     done
-  done
+  fi
+  (umask 077; mkdir -p "$dest") || return 1
+  chmod 700 "$dest"
+  while read -r context namespace; do
+    [[ -z "$namespace" ]] || sources+=("$context $namespace")
+  done < <(tenant_namespaces "${groups[@]}")
   while read -r context namespace prefix; do
     while read -r pod; do
       [[ -n "$pod" && "$pod" == "$prefix"* ]] || continue
-      result="$service_logs/$context.$namespace.$pod"
+      result="$dest/$context.$namespace.$pod"
       (umask 077; kubectl --context "$context" --request-timeout=60s -n "$namespace" logs "pod/$pod" --all-containers --prefix \
         --timestamps --since-time="$round_started" </dev/null >"$result.log" 2>&1) ||
         echo "the logs of $pod in $namespace on $context could not be read: $(tail -n 1 "$result.log")"
@@ -1082,13 +1087,112 @@ keep_service_logs() {
       -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' </dev/null 2>/dev/null)
   done < <(printf '%s\n' "${sources[@]}" | awk '!seen[$0]++')
   local -a kept=()
-  while read -r file; do kept+=("$file"); done < <(cd "$service_logs" && find . -type f -name '*.log' | sed 's|^\./||')
-  if (( ${#kept[@]} > 0 )) && ! redact "$service_logs" "$service_logs" "${kept[@]}"; then
-    rm -rf "$service_logs"
+  while read -r file; do kept+=("$file"); done < <(cd "$dest" && find . -type f -name '*.log' | sed 's|^\./||')
+  if (( ${#kept[@]} > 0 )) && ! redact "$dest" "$dest" "${kept[@]}"; then
+    rm -rf "$dest"
     echo "the logs of the services could not be redacted, and were removed"
     return 1
   fi
-  echo "the logs of the services since $round_started are in $service_logs, redacted"
+  echo "the logs of the services since $round_started are in $dest, redacted"
+}
+
+# tenant_namespaces <group index>...: the namespaces of the groups' tenants on every cluster, as
+# "<context> <namespace>" lines, each tenant read from the token of the group's identity.
+tenant_namespaces() {
+  local i tenant context namespace
+  for i in "$@"; do
+    tenant=$(jq -Rr 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .tenant_id // empty' \
+      "$(identity_dir "${JOURNEY_GROUPS[i]%%:*}")/jwt" 2>/dev/null) || tenant=""
+    [[ -n "$tenant" ]] || { echo "the group ${JOURNEY_GROUPS[i]%%:*} names no tenant; its namespaces were not read" >&2; continue; }
+    for context in $CLUSTER_CONTEXTS; do
+      while read -r namespace; do
+        [[ -z "$namespace" ]] || echo "$context $namespace"
+      done < <(kubectl --context "$context" --request-timeout=60s get namespaces -l "runtime.getloopscale.com/tenant=$tenant" \
+        -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' </dev/null 2>/dev/null)
+    done
+  done
+}
+
+# A failed spec used to be known only when the round ended, 11 to 45 minutes after it failed in
+# the red rounds of 2026-12-25 to 2026-12-31. watch_failures reads each group's output while the
+# round runs, every FIRST_FAILURE_POLL seconds, and announces each group's first failed spec at
+# once (announce_failure); the round goes on, and staging/validate keeps its meaning.
+FIRST_FAILURE_POLL="${VALIDATE_FIRST_FAILURE_POLL_SECONDS:-2}"
+FIRST_FAILURE_CMD="${VALIDATE_FIRST_FAILURE_CMD:-announce_failure}"
+evidence_dir="$LOGS/$sha.evidence"
+
+# failed_spec <group output>: the first spec the output reports failed, as Ginkgo prints it on
+# the line after "• [FAILED] [<seconds>]", once that line is whole (it ends with the labels).
+failed_spec() {
+  awk 'found { if ($0 ~ /\]$/) print; exit } /^• \[(FAILED|PANICKED|TIMEDOUT|INTERRUPTED)\]/ { found = 1 }' "$1"
+}
+
+# watch_failures <stop file>: announces the first failed spec of each group as it appears, and a
+# group that ended with a failure and no failed spec (a deadline refusal, a crash) once its
+# result is written. Ends after one last pass once the stop file exists, and at once when the
+# run that started it is gone.
+watch_failures() {
+  local stop="$1" i spec code last=""
+  local -A told=()
+  while :; do
+    kill -0 "$$" 2>/dev/null || return 0
+    [[ ! -e "$stop" ]] || last=yes
+    for i in "${!JOURNEY_GROUPS[@]}"; do
+      [[ -z "${told[$i]:-}" ]] || continue
+      spec=""
+      [[ ! -s "$JOURNEY_GROUPS_WORK_DIR/$i.out" ]] || spec=$(failed_spec "$JOURNEY_GROUPS_WORK_DIR/$i.out")
+      if [[ -z "$spec" ]]; then
+        read -r code _ <"$JOURNEY_GROUPS_WORK_DIR/$i.result" 2>/dev/null || continue
+        [[ "$code" != 0 ]] || continue
+        spec="journey group $((i + 1)) exited $code"
+      fi
+      told[$i]=yes
+      "$FIRST_FAILURE_CMD" "$i" "$spec" || log "error: the failure of journey group $((i + 1)) on $short could not be announced"
+    done
+    [[ -z "$last" ]] || return 0
+    sleep "$FIRST_FAILURE_POLL"
+  done
+}
+
+# announce_failure <group index> <spec>: the evidence bundle of the group, in
+# $evidence_dir/group-<n> (n as the log numbers the groups), and the staging/first-failure status
+# that names the spec. The bundle holds the group's output so far (journey.log), a summary of the
+# failure (failure.txt), the logs of the services and of the group's tenant namespaces since the
+# round started (services/, keep_service_logs) and the events of those namespaces (events/).
+# Everything in it is redacted as the service logs are, and it is private to root.
+announce_failure() {
+  local i="$1" spec="$2" n=$(( $1 + 1 )) bundle at context namespace file
+  bundle="$evidence_dir/group-$n"
+  at=$(date -u +%H:%MZ)
+  (umask 077; mkdir -p "$evidence_dir" "$bundle/events") || return 1
+  chmod 700 "$evidence_dir" "$bundle"
+  (umask 077; cp "$JOURNEY_GROUPS_WORK_DIR/$i.out" "$bundle/journey.log" 2>/dev/null || : >"$bundle/journey.log")
+  (umask 077; {
+    echo "commit: $sha"
+    echo "journey group $n: ${JOURNEY_GROUPS[i]}"
+    echo "failed spec: $spec"
+    echo "announced at: $(date -u +%FT%TZ)"
+    echo "failure:"
+    awk -v spec="$spec" 'found && /^  \[(FAILED|PANICKED|TIMEDOUT|INTERRUPTED)\] / && !/\] in \[/ { print; exit } $0 == spec { found = 1 }' "$bundle/journey.log"
+  } >"$bundle/failure.txt")
+  kube_env
+  while read -r context namespace; do
+    (umask 077; kubectl --context "$context" --request-timeout=60s -n "$namespace" get events --sort-by=.lastTimestamp \
+      </dev/null >"$bundle/events/$context.$namespace.txt" 2>&1) ||
+      echo "the events of $namespace on $context could not be read" >>"$bundle/failure.txt"
+  done < <({ echo "core loop-runtime-system"; tenant_namespaces "$i" 2>>"$bundle/failure.txt"; } | awk '!seen[$0]++')
+  keep_service_logs "$bundle/services" "$i" >>"$bundle/failure.txt" 2>&1 ||
+    echo "the logs of the services could not be kept" >>"$bundle/failure.txt"
+  local -a kept=()
+  while read -r file; do kept+=("$file"); done < <(cd "$bundle" && find . -maxdepth 2 -type f \( -name '*.log' -o -name '*.txt' \) ! -path './services/*' | sed 's|^\./||')
+  if ! redact "$bundle" "$bundle" "${kept[@]}"; then
+    rm -rf "$bundle"
+    log "error: the evidence of journey group $n on $short could not be redacted, and was removed"
+    return 1
+  fi
+  log "journey group $n failed on $short: $spec; evidence in $bundle"
+  echo "journey group $n failed: $spec; evidence in $bundle" >>"$log_file"
+  status_of first-failure failure "failed at $at: ${spec% \[live*}"
 }
 
 # run_screens: the screen pass, in the Playwright image of the version
@@ -1265,6 +1369,10 @@ suite_out=$(mktemp "$STATE_DIR/validate/suite.XXXXXX")
 screens_out=$(mktemp "$STATE_DIR/validate/screens.XXXXXX")
 (cd "$CHECKOUT" && $SUITE_CMD) >"$suite_out" 2>&1 &
 suite_pid=$!
+watch_stop="$STATE_DIR/validate/watch.stop"
+rm -f "$watch_stop"
+watch_failures "$watch_stop" &
+watch_pid=$!
 (
   [[ -n "$SCREENS_CMD" ]] || exit 0
   status_of screens pending "opening the console screens and running their actions on $short" || true
@@ -1273,6 +1381,10 @@ suite_pid=$!
 screens_pid=$!
 suite_code=0
 wait "$suite_pid" || suite_code=$?
+touch "$watch_stop"
+wait "$watch_pid" || log "error: the watch for failed specs on $short exited non-zero"
+watch_pid=""
+rm -f "$watch_stop"
 screens_code=0
 wait "$screens_pid" || screens_code=$?
 cat "$suite_out" "$screens_out" >>"$log_file"
