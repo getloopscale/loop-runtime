@@ -1108,6 +1108,7 @@
 0	TestABatchWithAChartChangeIsNotGreenEvenWhenItsJourneysPass	1.00
 2	TestABatchWhoseJourneysFailIsRed	1.00
 0	TestABatchWithoutItsDevImagesIsNotRun	1.00
+2	TestADevRoundAnswersValidatesGitHubReadsAndKeepsItsWrites	1.00
 2	TestADevRoundOfAJourneyAloneRunsItWithNoImageSwapped	1.00
 0	TestADevRoundTakesItsCeilingFromItsJourneyGroupsRecordedTime	1.00
 2	TestADevRoundByImpactLetsValidatePickTheGroupsSinceTheCommitStagingRuns	1.00
