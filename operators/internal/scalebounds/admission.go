@@ -43,11 +43,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
 
 const (
 	// PausedReplicasAnnotation pauses a ScaledObject at its value (KEDA 2.21.2).
-	PausedReplicasAnnotation = "autoscaling.keda.sh/paused-replicas"
+	PausedReplicasAnnotation = cellapi.PausedReplicasAnnotation
 	// WebhookName is the name the admission webhook is registered under.
 	WebhookName = "scale-bounds.runtime.getloopscale.com"
 	// ChainWebhookName is the name the webhook of the chain (chain.go) is registered under.
