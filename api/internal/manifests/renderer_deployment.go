@@ -6,6 +6,8 @@ package manifests
 import (
 	"fmt"
 	"strings"
+
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
 
 // podBuildIDAnnotation stamps the pod template with the build it was rendered
@@ -60,7 +62,7 @@ func buildDeployment(ri renderScope, app AppManifestInput, port int) k8sDeployme
 			},
 		},
 		Spec: k8sDeploymentSpec{
-			Replicas:                replicasForApp(app),
+			Replicas:                deploymentReplicas(ri, app),
 			ProgressDeadlineSeconds: 210,
 			MinReadySeconds:         10,
 			Strategy: &k8sDeployStrategy{
@@ -137,6 +139,17 @@ func utilizationMetric(resource string, percent int) k8sMetricSpec {
 	}
 }
 
+// deploymentReplicas is the replica count a Deployment is rendered with: none with the
+// permanent scale chain, where the app's canonical ScaledObject alone scales it, and
+// replicasForApp otherwise.
+func deploymentReplicas(ri renderScope, app AppManifestInput) *int {
+	if ri.PermanentScaleChain {
+		return nil
+	}
+	n := replicasForApp(app)
+	return &n
+}
+
 // buildScaledObject creates the canonical KEDA ScaledObject of an autoscaled app: every mode
 // without progressive delivery, and scale to zero with it (maybeAutoscaler). KEDA derives the
 // HPA from it; the renderer emits no other.
@@ -188,6 +201,11 @@ func buildScaledObject(ri renderScope, app AppManifestInput) kedaScaledObject {
 	annotations := map[string]string{}
 	if ri.ProgressiveDelivery {
 		annotations["scaledobject.keda.sh/transfer-hpa-ownership"] = "true"
+	}
+	// The pause: KEDA holds the workload at zero and keeps the bounds, which the resume finds
+	// as they were.
+	if ri.Paused {
+		annotations[cellapi.PausedReplicasAnnotation] = cellapi.PausedReplicas
 	}
 
 	triggers := []kedaTrigger{utilizationTrigger("cpu", targetCPU)}

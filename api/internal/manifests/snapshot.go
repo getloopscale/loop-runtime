@@ -98,6 +98,10 @@ const (
 	// snapshotDirectCellLevel: the environment runs canaries and the cell's operator does
 	// not (RenderInput.CellOperatorLevel).
 	snapshotDirectCellLevel = "cellLevel"
+	// snapshotDirectPaused: the environment is paused (RenderInput.Paused). A canary would
+	// weigh two instances held at zero, and its weighted route would lead around the paused
+	// Service.
+	snapshotDirectPaused = cellapi.DirectReasonPaused
 )
 
 // CanaryOperatorLevel is the operator level a canary unit requires (SnapshotOperatorLevel).
@@ -237,10 +241,16 @@ func RenderSnapshot(input RenderInput) ([]byte, error) {
 	canaryCell := input.CellOperatorLevel >= CanaryOperatorLevel
 	direct := input
 	direct.ProgressiveDelivery = false
+	// Every workload is scaled by its canonical ScaledObject, so a scale, a pause and a resume
+	// change only objects the confirmed revision already has.
+	direct.PermanentScaleChain = true
 	if err := checkSecretPins(input); err != nil {
 		return nil, err
 	}
-	perApp, shared, err := renderAppDocs(direct, true)
+	// The interceptor's and the paused Services are the cell's: it keeps both in every
+	// namespace it delivers to, under the exact names its admission admits, which the
+	// per-root names of a snapshot's objects would change. The snapshot's routes name them.
+	perApp, _, err := renderAppDocs(direct, true)
 	if err != nil {
 		return nil, err
 	}
@@ -249,19 +259,9 @@ func RenderSnapshot(input RenderInput) ([]byte, error) {
 		return nil, err
 	}
 	scope.pinSecrets = true
-	host := -1
-	if len(shared) > 0 {
-		if host = sharedRoutesHost(input); host < 0 {
-			return nil, fmt.Errorf("%w: the environment's shared routing has no app behind the interceptor", ErrSnapshotInvalid)
-		}
-	}
 	s := snapshot{SchemaVersion: SnapshotSchemaVersion, Roots: []snapshotRoot{}, Objects: []snapshotObject{}}
 	for i, docs := range perApp {
-		var hosted []K8sDoc
-		if i == host {
-			hosted = shared
-		}
-		roots, objects, err := appSnapshot(scope, progressive, canaryCell, input.Apps[i], docs, hosted)
+		roots, objects, err := appSnapshot(scope, progressive, canaryCell, input.Apps[i], docs)
 		if err != nil {
 			return nil, fmt.Errorf("manifests: app %q: %w", input.Apps[i].Name, err)
 		}
@@ -375,23 +375,8 @@ func SnapshotOperatorLevel(raw []byte) (int, error) {
 	return 1, nil
 }
 
-// sharedRoutesHost is the index of the app whose routes unit holds the documents the
-// environment's apps share: the interceptor's Service, which every app behind the interceptor
-// routes through. Of those apps it is the one with the smallest name, so the order of the
-// apps does not move the Service. -1 when no app is behind the interceptor.
-func sharedRoutesHost(input RenderInput) int {
-	host := -1
-	for i, app := range input.Apps {
-		if receivesInterceptorRoute(app) && (host < 0 || app.Name < input.Apps[host].Name) {
-			host = i
-		}
-	}
-	return host
-}
-
-// appSnapshot is the roots of one app and its objects, each under its unit. hosted are the
-// documents the environment's apps share that hang from this app's routes.
-func appSnapshot(ri renderScope, progressive, canaryCell bool, app AppManifestInput, docs, hosted []K8sDoc) ([]snapshotRoot, []snapshotObject, error) {
+// appSnapshot is the roots of one app and its objects, each under its unit.
+func appSnapshot(ri renderScope, progressive, canaryCell bool, app AppManifestInput, docs []K8sDoc) ([]snapshotRoot, []snapshotObject, error) {
 	component := resourceName(ri.ProjectID, app.Name)
 	workload, routes := component+"-workload", component+"-routes"
 	appType := ServiceTypeServer
@@ -436,14 +421,6 @@ func appSnapshot(ri renderScope, progressive, canaryCell bool, app AppManifestIn
 	for _, m := range pinned {
 		objects = append(objects, snapshotObject{Root: workload, Manifest: m})
 	}
-	for _, doc := range hosted {
-		m, err := snapshotManifest(doc)
-		if err != nil {
-			return nil, nil, err
-		}
-		routeObjects = append(routeObjects, m)
-		objects = append(objects, snapshotObject{Root: routes, Manifest: m})
-	}
 	if appType == ServiceTypeServer && !isScaleToZero(app.Autoscaling) {
 		revision, err := revisionMiddleware(ri, app, component, objects)
 		if err != nil {
@@ -468,6 +445,8 @@ func appSnapshot(ri renderScope, progressive, canaryCell bool, app AppManifestIn
 	}
 	delivery, reason := snapshotDeliveryDirect, ""
 	switch {
+	case ri.Paused:
+		reason = snapshotDirectPaused
 	case !progressive:
 		reason = snapshotDirectEnvironment
 	case appType == ServiceTypeWorker:
