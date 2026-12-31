@@ -381,17 +381,23 @@ tasks:
       - bash infra/staging/cluster-version-check.sh {{.STAGING_KUBERNETES_VERSION}} core build cell-0 cell-1 secrets
       - |
         set -euo pipefail
+        # How long each step takes, by name only, in the deploy log (infra/staging/step-time.sh).
+        steps="$(mktemp)"
+        bash infra/staging/step-time.sh "$steps" outputs
         eval "$(task staging:platform:outputs)"
         # The journal of a node lives in a tmpfs, so it is host memory: cap it on every
         # node, which a rebuild creates again. Each step run through on-change.sh runs only
         # when what it reads changed since this host last ran it, and always in the rebuild,
         # which leaves STAGING_RELEASE_STATE unset.
+        bash infra/staging/step-time.sh "$steps" node-journald
         bash infra/staging/on-change.sh node-journald --file infra/staging/node-journald.sh \
           --env NODE_JOURNALD_RUNTIME_MAX_USE --probe 'bash infra/staging/node-journald.sh nodes' \
           -- bash infra/staging/node-journald.sh
         # The helmfiles of staging read every chart from the OCI mirror on GHCR (#302), with
         # the ghcr-pull.json credential below (#475).
+        bash infra/staging/step-time.sh "$steps" chart-mirror-login
         bash infra/staging/chart-mirror.sh login
+        bash infra/staging/step-time.sh "$steps" seeds
         bash infra/helmfile/scripts/seed-aws-platform-secret.sh loop-runtime/staging/platform
         # The keys of that secret a third party issues (OpenAI's, for one), which the seed
         # can only give a placeholder. The host keeps them in
@@ -411,6 +417,7 @@ tasks:
         #   github-app.json: {"app-id", "private-key", "webhook-secret", "client-id",
         #   "client-secret"}, the staging GitHub App loop-runtime-api deploys from
         #   (aws.githubAppSecret).
+        bash infra/staging/step-time.sh "$steps" host-secrets
         for name in ghcr-pull resend stripe github-app; do
           kept=/etc/loop-runtime-staging/$name.json
           [ -f "$kept" ] || { echo "warning: no $kept, loop-runtime/staging/$name is not seeded" >&2; continue; }
@@ -424,6 +431,7 @@ tasks:
         # The App's OAuth client id is public, and loop-console takes it as plain
         # configuration (values/staging/loop-console.yaml.gotmpl). Nothing else is read
         # from the file here; without the file the console's connect flow stays off.
+        bash infra/staging/step-time.sh "$steps" sandbox
         LOOP_RUNTIME_GITHUB_APP_CLIENT_ID=""
         if [ -f /etc/loop-runtime-staging/github-app.json ]; then
           LOOP_RUNTIME_GITHUB_APP_CLIENT_ID="$(jq -r '."client-id" // ""' /etc/loop-runtime-staging/github-app.json)"
@@ -448,11 +456,13 @@ tasks:
         bash infra/staging/sandbox.sh up
         LOOP_RUNTIME_SANDBOX_API_URL="$(bash infra/staging/sandbox.sh address)"
         export LOOP_RUNTIME_SANDBOX_API_URL
+        bash infra/staging/step-time.sh "$steps" pre-core
         bash infra/helmfile/scripts/bootstrap-aws-clusters.sh pre-core
         # The ServiceMonitor, PodMonitor and PrometheusRule CRDs every cluster's charts
         # create objects of, from the same manifests infra:install:monitoring-crds applies.
         # That task is not called: its contexts are the Taskfile's global k3d ones, which a
         # caller cannot override, and a called task does not inherit KUBECONFIG.
+        bash infra/staging/step-time.sh "$steps" monitoring-crds
         crds="$(mktemp -d)"
         bash infra/staging/monitoring-crds.sh fetch "$crds"
         bash infra/staging/on-change.sh monitoring-crds --file infra/staging/monitoring-crds.sh \
@@ -463,15 +473,18 @@ tasks:
           -- bash infra/staging/monitoring-crds.sh apply "$crds" core build cell-0 cell-1 secrets
         # Staging only: a pod with an IRSA role that the emulator's EKS layer never wired to
         # the emulator calls the real AWS and fails; nothing replaces it by itself.
+        bash infra/staging/step-time.sh "$steps" restart-uninjected-pods
         bash infra/staging/restart-uninjected-pods.sh core build cell-0 cell-1 secrets
         # OpenBao on the secrets cluster before the core sync: loop-runtime-api encrypts
         # tenant secrets with its transit engine and reads the AppRole this writes.
         # The seal user's access key goes to that script alone, not into this shell.
+        bash infra/staging/step-time.sh "$steps" openbao
         (eval "$(task staging:platform:openbao-seal-key)"; bash infra/staging/openbao.sh)
         # The certificate of the customer database host, which lego keeps on this host, as the
         # TLS Secret the database proxy mounts. A rebuild recreates the core cluster without it,
         # and the proxy the core sync installs never becomes ready until it exists. The values
         # match infra/staging/systemd/loop-runtime-db-certificate.service, which renews it.
+        bash infra/staging/step-time.sh "$steps" db-certificate
         EDGE_DB_HOST=db.staging.getloopscale.app EDGE_LEGO_DIR=/var/lib/loop-runtime-edge-certificate \
           DB_CERT_CONTEXT=core DB_CERT_NAMESPACE=loop-runtime-tenant-databases \
           DB_CERT_SECRET=tenant-postgres-public-tls DB_CERT_POOLER=tenant-postgres-1-pooler \
@@ -479,6 +492,7 @@ tasks:
         # Staging only: the emulator's Valkey presents a certificate of the emulator's authority,
         # which the database proxy needs in its namespace to share its count of sessions per
         # database (loop-runtime#354). Written on every deploy, before the core sync.
+        bash infra/staging/step-time.sh "$steps" emulator-ca
         kubectl --context core create namespace loop-runtime-tenant-databases --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
         kubectl --context core -n loop-runtime-tenant-databases create configmap loopdatabases-proxy-emulator-ca \
           --from-file=ca.pem="$AWS_CA_BUNDLE" --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
@@ -488,6 +502,7 @@ tasks:
           --from-file=ca.pem="$AWS_CA_BUNDLE" --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
         # Gitea's volume on EBS (#530): the snapshot controller before the driver's chart, and
         # the class of the claim a deploy finds, which cannot change until the next rebuild.
+        bash infra/staging/step-time.sh "$steps" gitea-volume
         bash infra/staging/gitea-volume.sh snapshot-controller core
         LOOP_RUNTIME_GITEA_CLAIM_CLASS="$(bash infra/staging/gitea-volume.sh claim-class core)"
         export LOOP_RUNTIME_GITEA_CLAIM_CLASS
@@ -497,6 +512,7 @@ tasks:
         # The metrics need no address: every cluster's Prometheus agent writes to the
         # metrics store at the fixed address environments/staging.yaml names.
         # loop-runtime-api reads the build cluster's Loki through the same ALB as Promtail.
+        bash infra/staging/step-time.sh "$steps" loki-address
         eval "$(bash infra/staging/monitoring-addresses.sh loki)"
         # infra/staging/deploy.sh pins the images of the commit it deploys through
         # STAGING_STATE_VALUES, a values file layered over the staging environment.
@@ -507,50 +523,65 @@ tasks:
         # Every local chart with dependencies runs `helm dependency build`, which refreshed
         # every chart repository first: 14 refreshes of about 6 s on 77f3c2b. They are
         # refreshed once here, and every sync below skips the refresh.
+        bash infra/staging/step-time.sh "$steps" helm-repo-update
         bash infra/staging/retry.sh helm repo update
         # The cells' Traefik CRDs before the API that renders body caps with
         # disableResponseBuffer, which an older CRD drops without an error (#678).
+        bash infra/staging/step-time.sh "$steps" traefik-crds
         bash infra/staging/traefik-crds.sh cell-0 cell-1
         # The cells' rate limit before their Traefik, whose websecure entry point puts it in
         # front of every route: a missing middleware disables them all (#1324).
+        bash infra/staging/step-time.sh "$steps" cell-middlewares
         bash infra/staging/cell-middlewares.sh infra/helmfile/environments/staging.yaml cell-0 cell-1
         # Every tenant host that answers, and every tenant router each cell's Traefik replica
         # serves, before the deploy touches the API or the cells: a change to either that stops
         # serving routes stops the deploy after the cells' sync (#1324).
+        bash infra/staging/step-time.sh "$steps" route-continuity-record
         continuity="$(mktemp -d)"
         bash infra/staging/route-continuity.sh record "$continuity" cell-0 cell-1
         # The runner the build sync will select must unpack the sources the API publishes,
         # checked before the core sync upgrades the API. Then the clone templates go first,
         # alone, and are proved installed: the API never runs ahead of templates that cannot
         # open its sources, and a template that did not install stops the deploy here.
+        bash infra/staging/step-time.sh "$steps" clone-templates
         bash infra/helmfile/scripts/clone-runner-check.sh build infra/helmfile/environments/staging.yaml ${STAGING_STATE_VALUES:+"$STAGING_STATE_VALUES"}
         if [ "$(bash infra/helmfile/scripts/build-release-present.sh build)" = yes ]; then
           bash infra/staging/sync-changed.sh helmfile --selector name=loop-runtime-build-cwts -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         fi
         bash infra/helmfile/scripts/clone-runner-installed-check.sh --before-api build infra/helmfile/environments/staging.yaml ${STAGING_STATE_VALUES:+"$STAGING_STATE_VALUES"}
+        bash infra/staging/step-time.sh "$steps" sync-core
         bash infra/staging/sync-changed.sh helmfile --selector 'name!=promtail,name!=loop-edge' -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        bash infra/staging/step-time.sh "$steps" sync-build
         bash infra/staging/sync-changed.sh helmfile -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         # The clone templates the build sync installed run the runner checked above.
+        bash infra/staging/step-time.sh "$steps" clone-templates-check
         bash infra/helmfile/scripts/clone-runner-installed-check.sh build infra/helmfile/environments/staging.yaml ${STAGING_STATE_VALUES:+"$STAGING_STATE_VALUES"}
+        bash infra/staging/step-time.sh "$steps" wait-addresses
         eval "$(bash infra/staging/monitoring-addresses.sh loki --wait 600)"
         # The cells' broker store calls loop-runtime-api's secret-fetch endpoint through core's
         # internal ALB, which the core sync above made.
         eval "$(bash infra/staging/monitoring-addresses.sh core-api --wait 600)"
         # The cells verify tenant images against the public half of the build's signing key,
         # which the build sync above wrote into the build cluster (#56).
+        bash infra/staging/step-time.sh "$steps" tenant-signing-pubkey
         bash infra/staging/tenant-signing-pubkey.sh cell-0 cell-1
+        bash infra/staging/step-time.sh "$steps" sync-cells
         for cell in cell-0 cell-1; do
           LOOP_RUNTIME_CELL_CONTEXT=$cell bash infra/staging/sync-changed.sh helmfile -f infra/helmfile/cell.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         done
         # Every tenant route served before the deploy is still served after the cells' sync.
+        bash infra/staging/step-time.sh "$steps" route-continuity-check
         bash infra/staging/route-continuity.sh check "$continuity"
         # loop-runtime-api and Grafana again, for a rebuild: their first core sync ran before
         # the Loki ALB existed, and both read Loki through it.
+        bash infra/staging/step-time.sh "$steps" sync-core-loki
         bash infra/staging/sync-changed.sh helmfile --selector name=promtail --selector name=loop-runtime-api --selector name=grafana -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         # The secrets cluster's Promtail and Prometheus agent, which ship OpenBao's audit
         # trail and its counters (#553): after the build sync, for the Loki ALB. Then the
         # trail is proved: a marker's read reaches Loki and its value does not.
+        bash infra/staging/step-time.sh "$steps" sync-secrets
         bash infra/staging/sync-changed.sh helmfile --selector name=promtail --selector name=prometheus-agent -f infra/helmfile/secrets.helmfile.yaml.gotmpl --kube-context secrets -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        bash infra/staging/step-time.sh "$steps" openbao-checks
         bash infra/staging/openbao-audit-check.sh
         # The way back in when no root token is left: the recovery keys produce one (#573).
         bash infra/staging/openbao-recovery-check.sh
@@ -559,6 +590,7 @@ tasks:
         # every deploy proves its image, its shared certificate store and its proxying.
         # Staging only: the cells' load balancers and Valkey present certificates of the
         # emulator's authority, which reaches a pod with an IRSA role and no other.
+        bash infra/staging/step-time.sh "$steps" loop-edge
         eval "$(bash infra/staging/monitoring-addresses.sh cell-origins --wait 600)"
         kubectl --context core -n loop-runtime-system create configmap loop-edge-emulator-ca \
           --from-file=ca.pem="$AWS_CA_BUNDLE" --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
@@ -568,6 +600,7 @@ tasks:
         # are not a release: infra:install:cell applies the same file after its sync.
         # Traefik disables a route whose middleware does not exist. The rate limit keys on
         # the client address the edge forwarded, past the peers staging trusts (#393).
+        bash infra/staging/step-time.sh "$steps" middlewares
         for ctx in core cell-0 cell-1; do
           bash infra/helm/traefik/render-middlewares.sh infra/helmfile/environments/staging.yaml | kubectl --context "$ctx" apply -f -
         done
@@ -580,6 +613,7 @@ tasks:
         # last probe prints the time so that the step runs on every deploy. The helm probe
         # names its context by HELM_KUBECONTEXT: a `--kube-context` here would be counted as a
         # helmfile invocation by loop-runtime-ops' helmfile context parity check.
+        bash infra/staging/step-time.sh "$steps" post-core
         OPERATOR_CELLS="$(yq -r '.cells[] | select(.delivery == "Operator") | .id' infra/helmfile/environments/staging.yaml | tr '\n' ' ')" \
           bash infra/staging/on-change.sh post-core \
           --file infra/helmfile/scripts/bootstrap-aws-clusters.sh --file infra/helmfile/scripts/lib/scoped-kubeconfig.sh \
@@ -591,6 +625,7 @@ tasks:
           --probe "HELM_KUBECONTEXT=core helm list --all-namespaces --filter '^(gitea|argocd)\$' -o json | jq -c '[.[] | {name, namespace, revision}]'" \
           --probe '[ -z "${BAO_ADDR:-}" ] || date +%s%N' \
           -- bash infra/helmfile/scripts/bootstrap-aws-clusters.sh post-core
+        bash infra/staging/step-time.sh "$steps" end
       - task: platform:verify
       # One secret-fetch broker token per cell, for loop-runtime-api and each cell's broker
       # store. After platform:verify: the seed restarts the API and waits for it to be

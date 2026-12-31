@@ -1148,3 +1148,6 @@
 0	TestSyncChangedSyncsAnUninstalledReleaseThatHelmStillHas	1.00
 0	TestTraefikCRDsLeavesACellThatRunsTheVendoredCRDs	1.00
 0	TestTraefikCRDsUpgradesACellThatRunsOtherCRDs	1.00
+0	TestStepTimePrintsTheDurationOfEachStepWhenTheNextStarts	1.00
+0	TestStepTimeRefusesANameThatIsNotAStepName	0.00
+0	TestTheStagingPlatformScriptTimesItsSteps	0.00
