@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
 )
 
@@ -28,6 +29,10 @@ var (
 		FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:replicas":{},"f:template":{}}}`)}}
 	scaledReplicas = metav1.ManagedFieldsEntry{Manager: "kube-controller-manager", Operation: metav1.ManagedFieldsOperationUpdate, Subresource: "scale",
 		FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:replicas":{}}}`)}}
+	// createdReplicas is the entry of the CREATE of a root (scalebounds.Chain.CreateRoot), a
+	// write of the operator under its attempt's manager.
+	createdReplicas = metav1.ManagedFieldsEntry{Manager: barrier.FieldManager(1, "attempt"), Operation: metav1.ManagedFieldsOperationUpdate,
+		FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:replicas":{},"f:template":{}}}`)}}
 	statusOnly = metav1.ManagedFieldsEntry{Manager: "kube-controller-manager", Operation: metav1.ManagedFieldsOperationUpdate, Subresource: "status",
 		FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:status":{"f:replicas":{}}}`)}}
 )
@@ -55,6 +60,36 @@ func TestTheReplicasOfAnAutoscaledDeploymentGoToTheWriterThatScaledIt(t *testing
 			_, declares, _ := unstructured.NestedInt64(obj.Object, "spec", "replicas")
 			if declares != c.declares {
 				t.Fatalf("the apply declares spec.replicas: %v, want %v", declares, c.declares)
+			}
+		})
+	}
+}
+
+// An apply of a scaled Deployment that declares no replicas, as the render of every scaled
+// workload, keeps the ones the live Deployment holds until the autoscaler writes them: those
+// the CREATE of the root set, at zero while the environment is paused, which the operator's own
+// write owns and the next apply takes over. It leaves them to the autoscaler once it wrote them.
+func TestAnApplyWithoutReplicasKeepsTheOnesTheRootWasCreatedWith(t *testing.T) {
+	scaled := map[string]string{"web": "web"}
+	zero := int32(0)
+	cases := map[string]struct {
+		live *appsv1.Deployment
+		want int64
+		kept bool
+	}{
+		"created paused by the operator": {liveManagedBy(createdReplicas), 0, true},
+		"handed back to the apply":       {liveManagedBy(appliedReplicas), 0, true},
+		"scaled by the HPA since":        {liveManagedBy(createdReplicas, scaledReplicas), 0, false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			c.live.Spec.Replicas = &zero
+			obj := deploymentWithReplicas("web")
+			unstructured.RemoveNestedField(obj.Object, "spec", "replicas")
+			celldelivery.LeaveReplicasToTheAutoscaler(obj, "web", scaled, c.live)
+			got, kept, _ := unstructured.NestedInt64(obj.Object, "spec", "replicas")
+			if kept != c.kept || (kept && got != c.want) {
+				t.Fatalf("the apply declares replicas %d (%v), want %d (%v)", got, kept, c.want, c.kept)
 			}
 		})
 	}

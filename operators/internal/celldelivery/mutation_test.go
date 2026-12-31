@@ -146,15 +146,21 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "a workload that would have no canary is delivered because of the cell", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "if r.Role != RoleServer || *r.MinReplicas == 0 {", To: "if false {"}},
 			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_worker_delivered_because_of_the_cell"},
-		{Name: "a worker or a server at zero is delivered because of the pause", Edits: []mutationtest.Edit{
-			{File: "snapshot.go", From: "if *r.MinReplicas == 0 || r.Role != RoleServer {", To: "if false {"}},
-			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_worker_delivered_because_of_the_pause"},
-		{Name: "a paused server runs beside a canary", Edits: []mutationtest.Edit{
-			{File: "snapshot.go", From: "if paused != \"\" && len(canaryOf) > 0 {", To: "if paused != \"\" && len(canaryOf) > 0 && false {"}},
-			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_paused_server_beside_a_canary"},
+		{Name: "a revision pauses part of the environment", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if paused != \"\" && running != \"\" {", To: "if false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_paused_workload_beside_one_that_runs"},
+		{Name: "a workload's pause is not checked against its ScaledObject", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if b.Paused != (r.DirectReason == DirectPaused) {", To: "if false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_paused_workload_whose_ScaledObject_runs"},
+		{Name: "a paused workload's floor is read as the paused count", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "\t\t\tif b.Paused {\n\t\t\t\tresumed := so.DeepCopy()", To: "\t\t\tif false {\n\t\t\t\tresumed := so.DeepCopy()"}},
+			CaughtBy: []string{"TestAPausedEnvironmentDeliversEveryWorkloadDirectly"}, Cause: "declares a floor of 2, its objects hold 0"},
+		{Name: "a paused workload needs no ScaledObject", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "\t\t\tif r.DirectReason == DirectPaused {\n\t\t\t\treturn invalid(\"workload %s is delivered as paused and no ScaledObject", To: "\t\t\tif false {\n\t\t\t\treturn invalid(\"workload %s is delivered as paused and no ScaledObject"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_paused_workload_with_no_ScaledObject"},
 		{Name: "a paused environment is not read", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "\t\tcase DirectPaused:\n", To: "\t\tcase \"\":\n"}},
-			CaughtBy: []string{"TestAPausedEnvironmentDeliversItsServersDirectly"}, Cause: "a paused environment"},
+			CaughtBy: []string{"TestAPausedEnvironmentDeliversEveryWorkloadDirectly"}, Cause: "a paused environment"},
 		{Name: "a cell both runs canaries and runs none", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "if cellLevel != \"\" && len(canaryOf) > 0 {", To: "if cellLevel != \"\" && len(canaryOf) > 0 && false {"}},
 			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_cell_that_runs_no_canary_beside_a_canary"},
