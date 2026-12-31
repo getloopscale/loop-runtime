@@ -542,14 +542,14 @@ func setupOrchestrator(
 	scaleHandler.SetAppLookup(scaling.ReleaseAppLookup{Releases: stores.ReleaseStore})
 	// Without a deliverer only the next deploy reads a stored config, and the
 	// endpoint answers "saved" (#113).
-	// An environment registered for delivery scales through the outbox: the decision worker
-	// renders the revision and the cell's operator applies it. Any other keeps GitOps.
-	scaleHandler.SetOperator(&release.OperatorScale{
-		Configuration: release.NewOperatorConfiguration(release.OperatorConfigurationDeps{
-			Outbox: backgroundloops.RequestOutbox(dbAdapter), Pool: dbAdapter.Pool,
-		}),
-		Configs: scalingStore,
+	// The changes of configuration of an environment registered for delivery (scale, pause,
+	// resume) go through the outbox: the decision worker renders the revision and the cell's
+	// operator applies it. One instance serves every handler that asks for one.
+	operatorConfiguration := release.NewOperatorConfiguration(release.OperatorConfigurationDeps{
+		Outbox: backgroundloops.RequestOutbox(dbAdapter), Pool: dbAdapter.Pool,
 	})
+	// A scale of any other environment keeps GitOps.
+	scaleHandler.SetOperator(&release.OperatorScale{Configuration: operatorConfiguration, Configs: scalingStore})
 	if releaseScaler != nil {
 		scaleHandler.SetDeliverer(releaseScaler)
 	} else {
