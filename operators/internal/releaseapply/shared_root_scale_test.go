@@ -317,57 +317,40 @@ func TestARevisionWithoutACopyIsNotConfirmed(t *testing.T) {
 	}
 }
 
-// Until the barrier deletes a root's dependent (#1710), a candidate that has, under a root it
-// shares with the confirmed revision, an object the confirmed revision does not have there
-// writes nothing under that root: the restore could not remove the object, and the rest may
-// depend on it (a Deployment at zero replicas on the ScaledObject that wakes it). The
-// confirmation writes them all, before the record names the revision confirmed.
-func TestACandidateDefersASharedRootWhereItHasAnObjectOfItsOwn(t *testing.T) {
-	f := sharedFixture(t, 2, faults{})
+// An object of the candidate on the shared root that the cell cannot write when it is
+// confirmed refuses the confirmation: the record keeps the candidate, and the release is
+// Stalled with the refusal, which names the object. Once the object is free, the next Confirm
+// goes through, writes it and removes the refusal.
+func TestAConfirmationWhoseSharedObjectCannotBeWrittenIsRefused(t *testing.T) {
+	// wrote counts the writes of the Deployment that are not dry runs, once armed.
+	var armed atomic.Bool
+	var wrote atomic.Int32
+	f := sharedFixture(t, 2, faults{refuse: func(req *http.Request) error {
+		if armed.Load() && req.Method != http.MethodGet && strings.Contains(req.URL.Path, "/deployments") && req.URL.Query().Get("dryRun") == "" {
+			wrote.Add(1)
+		}
+		return nil
+	}})
 	ctx := context.Background()
 	f.confirmFirst(t)
 	f.deliver(t, 2, scaledSnapshot(t, f.release.Namespace, 3, true))
 	f.pass(t, "the pass of revision 2")
-	if f.pdb(t) {
-		t.Fatal("the candidate created a PodDisruptionBudget under the shared root before its confirmation")
+	// Another owner's PodDisruptionBudget takes the place of the candidate's after its pass.
+	name := celldelivery.InstanceName("web", workloadRoot)
+	if err := admin.Delete(ctx, &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: name}}); err != nil {
+		t.Fatal(err)
 	}
-	if got := f.replicas(t); got != 2 {
-		t.Fatalf("before its confirmation the candidate set %d replicas on the shared root, want the confirmed 2", got)
-	}
-	if err := f.applier.Confirm(ctx, read(t, f.key()), 2); err != nil {
-		t.Fatalf("confirm revision 2: %v", err)
-	}
-	if !f.pdb(t) {
-		t.Fatal("the confirmation did not create the PodDisruptionBudget")
-	}
-	if got := f.replicas(t); got != 3 {
-		t.Fatalf("after the confirmation the workload runs %d replicas, want revision 2's 3", got)
-	}
-}
-
-// A deferred object the cell cannot write refuses the confirmation: the record keeps the
-// candidate, and the release is Stalled with the refusal, which names the object and does not
-// keep a pass of the spec from running. Once the object is free, the next Confirm goes through
-// and removes the refusal.
-func TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused(t *testing.T) {
-	f := sharedFixture(t, 2, faults{})
-	ctx := context.Background()
-	f.confirmFirst(t)
-	// Another owner's PodDisruptionBudget under the instance name the deferred one takes.
 	foreign := &policyv1.PodDisruptionBudget{
-		ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: celldelivery.InstanceName("web", workloadRoot)},
+		ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: name},
 		Spec: policyv1.PodDisruptionBudgetSpec{MinAvailable: ptrTo(intstr.FromInt32(1)),
 			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "other"}}},
 	}
 	if err := admin.Create(ctx, foreign); err != nil {
 		t.Fatal(err)
 	}
-	f.deliver(t, 2, scaledSnapshot(t, f.release.Namespace, 3, true))
-	f.pass(t, "the pass of revision 2")
-	if c := meta.FindStatusCondition(read(t, f.key()).Status.Conditions, loopruntimev1.TypeStalled); c != nil && c.Status == metav1.ConditionTrue {
-		t.Fatalf("revision 2 stalled before its confirmation: %+v", c)
-	}
+	armed.Store(true)
 	err := f.applier.Confirm(ctx, read(t, f.key()), 2)
+	armed.Store(false)
 	if !errors.Is(err, releaseapply.ErrConfirmRefused) || !errors.Is(err, releaseapply.ErrNotOwned) {
 		t.Fatalf("confirm revision 2 over another owner's PodDisruptionBudget: %v, want %v wrapping %v", err, releaseapply.ErrConfirmRefused, releaseapply.ErrNotOwned)
 	}
@@ -375,16 +358,15 @@ func TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused(t *testing.T) 
 		t.Fatalf("after the refused confirmation the record confirms %d with candidate %d, want 1 and 2", rec.Confirmed, rec.Candidate)
 	}
 	// The dry run refused the root before any write: the Deployment ahead of the
-	// PodDisruptionBudget still runs the confirmed revision's 2 replicas.
-	if got := f.replicas(t); got != 2 {
-		t.Fatalf("after the refused confirmation the shared root runs %d replicas, want revision 1's 2: nothing written", got)
+	// PodDisruptionBudget is as the candidate's pass left it.
+	if n := wrote.Load(); n != 0 {
+		t.Fatalf("the refused confirmation sent %d writes of the Deployment: it wrote before the dry run refused", n)
 	}
 	c := meta.FindStatusCondition(read(t, f.key()).Status.Conditions, loopruntimev1.TypeStalled)
 	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != releaseapply.ReasonConfirmRefused ||
 		!strings.Contains(c.Message, releaseapply.ReasonObjectNotOwned) || !strings.Contains(c.Message, "PodDisruptionBudget") {
 		t.Fatalf("Stalled after the refused confirmation = %+v, want True, %s, naming %s and the PodDisruptionBudget", c, releaseapply.ReasonConfirmRefused, releaseapply.ReasonObjectNotOwned)
 	}
-	f.pass(t, "a pass of revision 2 after the refused confirmation")
 
 	if err := admin.Delete(ctx, foreign); err != nil {
 		t.Fatal(err)
@@ -407,9 +389,9 @@ func TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused(t *testing.T) 
 // Deployment is written and the PodDisruptionBudget is not. The Confirm fails, the record
 // keeps the candidate, and the next Confirm writes the root whole and confirms.
 func TestAConfirmationWrittenHalfwayIsWrittenWholeByTheNext(t *testing.T) {
-	var refused atomic.Bool
+	var armed, refused atomic.Bool
 	f := sharedFixture(t, 2, faults{refuse: func(req *http.Request) error {
-		if req.Method != http.MethodGet && strings.Contains(req.URL.Path, "/poddisruptionbudgets") &&
+		if armed.Load() && req.Method != http.MethodGet && strings.Contains(req.URL.Path, "/poddisruptionbudgets") &&
 			req.URL.Query().Get("dryRun") == "" && refused.CompareAndSwap(false, true) {
 			return errors.New("the PodDisruptionBudget's write was refused after its dry run went")
 		}
@@ -419,6 +401,11 @@ func TestAConfirmationWrittenHalfwayIsWrittenWholeByTheNext(t *testing.T) {
 	f.confirmFirst(t)
 	f.deliver(t, 2, scaledSnapshot(t, f.release.Namespace, 3, true))
 	f.pass(t, "the pass of revision 2")
+	// The candidate's own PodDisruptionBudget goes, so the Confirm has it to write again.
+	if err := admin.Delete(ctx, &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: celldelivery.InstanceName("web", workloadRoot)}}); err != nil {
+		t.Fatal(err)
+	}
+	armed.Store(true)
 	if err := f.applier.Confirm(ctx, read(t, f.key()), 2); err == nil || !refused.Load() {
 		t.Fatalf("the Confirm whose write of the PodDisruptionBudget is refused: %v, refused %v; want its error", err, refused.Load())
 	}
@@ -446,12 +433,12 @@ func TestAConfirmationWrittenHalfwayIsWrittenWholeByTheNext(t *testing.T) {
 func TestAConfirmationThatEndsBeforeTheRecordConverges(t *testing.T) {
 	for _, next := range []string{"confirm", "abandon"} {
 		t.Run(next, func(t *testing.T) {
-			var written, crashed atomic.Bool
+			var armed, written, crashed atomic.Bool
 			var f *effectsFixture
 			f = effectsFor(t, faults{
 				snapshot: func(ns string) []byte { return scaledSnapshot(t, ns, 2, false) },
 				refuse: func(req *http.Request) error {
-					if req.Method != http.MethodGet && strings.Contains(req.URL.Path, "/poddisruptionbudgets") && req.URL.Query().Get("dryRun") == "" {
+					if armed.Load() && req.Method != http.MethodGet && strings.Contains(req.URL.Path, "/poddisruptionbudgets") && req.URL.Query().Get("dryRun") == "" {
 						written.Store(true)
 					}
 					if written.Load() && f.isRecordWrite(req) && crashed.CompareAndSwap(false, true) {
@@ -464,6 +451,11 @@ func TestAConfirmationThatEndsBeforeTheRecordConverges(t *testing.T) {
 			f.confirmFirst(t)
 			f.deliver(t, 2, scaledSnapshot(t, f.release.Namespace, 3, true))
 			f.pass(t, "the pass of revision 2")
+			// The Confirm writes the PodDisruptionBudget again, then stops before the record.
+			if err := admin.Delete(ctx, &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: celldelivery.InstanceName("web", workloadRoot)}}); err != nil {
+				t.Fatal(err)
+			}
+			armed.Store(true)
 			if err := f.applier.Confirm(ctx, read(t, f.key()), 2); err == nil || !crashed.Load() {
 				t.Fatalf("the Confirm that stops before the record: %v, crashed %v; want its error", err, crashed.Load())
 			}
@@ -486,14 +478,17 @@ func TestAConfirmationThatEndsBeforeTheRecordConverges(t *testing.T) {
 					t.Fatalf("the second Confirm moved the Deployment from generation %d to %d, %d replicas; want it unchanged at 3", generation, got, f.replicas(t))
 				}
 			case "abandon":
-				// The PodDisruptionBudget only revision 2 has stays: the restore cannot delete
-				// it until the barrier fences that DELETE (#1710). The core never abandons a
-				// revision it confirmed, so only a Confirm that stopped reaches this state.
+				// The PodDisruptionBudget only revision 2 has goes before the record drops it
+				// (#1710). The core never abandons a revision it confirmed, so only a Confirm
+				// that stopped reaches this state.
+				if err := f.applier.Abandon(ctx, read(t, f.key()), 2); !errors.Is(err, releaseapply.ErrDependentsLeaving) {
+					t.Fatalf("the first abandon of revision 2 = %v, want ErrDependentsLeaving", err)
+				}
 				if err := f.applier.Abandon(ctx, read(t, f.key()), 2); err != nil {
 					t.Fatalf("abandon revision 2: %v", err)
 				}
-				if got := f.replicas(t); got != 2 {
-					t.Fatalf("after revision 2 is abandoned the workload runs %d replicas, want revision 1's 2", got)
+				if got := f.replicas(t); got != 2 || f.pdb(t) {
+					t.Fatalf("after revision 2 is abandoned the workload runs %d replicas with a PodDisruptionBudget %v, want revision 1's 2 and none", got, f.pdb(t))
 				}
 				if rec := f.record(t); rec.Confirmed != 1 || rec.Candidate != 0 {
 					t.Fatalf("after the abandon the record confirms %d with candidate %d, want 1 and none", rec.Confirmed, rec.Candidate)
@@ -504,18 +499,18 @@ func TestAConfirmationThatEndsBeforeTheRecordConverges(t *testing.T) {
 }
 
 // The delivery agent writes the next revision right after the outcome of the one it
-// replaces, so the confirmation of a revision whose objects on the shared root were deferred
-// can come with a revision of another workload in the spec. Its pass prepares that revision
-// beside the confirmed one: the confirmed revision's deferred objects are written all the
-// same, since an abandon of the next revision restores nothing on a root it does not share.
-func TestAConfirmationWritesTheDeferredObjectsWhenTheSpecMovedOn(t *testing.T) {
+// replaces, so the confirmation of a revision with objects on the shared root can come with a
+// revision of another workload in the spec. Its pass prepares that revision beside the
+// confirmed one: the confirmed revision's objects stay, since an abandon of the next revision
+// restores nothing on a root it does not share.
+func TestAConfirmationKeepsTheSharedRootWhenTheSpecMovedOn(t *testing.T) {
 	f := sharedFixture(t, 2, faults{})
 	ctx := context.Background()
 	f.confirmFirst(t)
 	f.deliver(t, 2, scaledSnapshot(t, f.release.Namespace, 3, true))
 	f.pass(t, "the pass of revision 2")
-	if got := f.replicas(t); got != 2 || f.pdb(t) {
-		t.Fatalf("before its confirmation revision 2 runs %d replicas with a PodDisruptionBudget %v, want revision 1's 2 and none", got, f.pdb(t))
+	if got := f.replicas(t); got != 3 || !f.pdb(t) {
+		t.Fatalf("before its confirmation revision 2 runs %d replicas with a PodDisruptionBudget %v, want its own 3 and one", got, f.pdb(t))
 	}
 	f.deliver(t, 3, scaledSnapshotOf(t, f.release.Namespace, strings.Repeat("f", 64), 7, false))
 	if err := f.applier.Confirm(ctx, read(t, f.key()), 2); err != nil {
@@ -701,5 +696,41 @@ func TestAnAbandonedCandidateIsRestoredFromAGzipCopy(t *testing.T) {
 	}
 	if got := f.replicas(t); got != 2 {
 		t.Fatalf("after revision 2 is abandoned the confirmed workload runs %d replicas, want revision 1's 2", got)
+	}
+}
+
+// The restore writes the confirmed revision's objects back over the candidate's on the
+// instance that serves. Another owner's PodDisruptionBudget in the way refuses the root by a
+// dry run, before the Deployment goes back to the confirmed replicas without it.
+func TestARestoreWhoseSharedObjectCannotBeWrittenWritesNothing(t *testing.T) {
+	f := effectsFor(t, faults{snapshot: func(ns string) []byte { return scaledSnapshot(t, ns, 2, true) }})
+	ctx := context.Background()
+	f.confirmFirst(t)
+	f.deliver(t, 2, scaledSnapshot(t, f.release.Namespace, 3, true))
+	f.pass(t, "the pass of revision 2")
+	if got := f.replicas(t); got != 3 {
+		t.Fatalf("the pass of revision 2 left %d replicas, want 3", got)
+	}
+	name := celldelivery.InstanceName("web", workloadRoot)
+	if err := admin.Delete(ctx, &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: name}}); err != nil {
+		t.Fatal(err)
+	}
+	foreign := &policyv1.PodDisruptionBudget{
+		ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: name},
+		Spec: policyv1.PodDisruptionBudgetSpec{MinAvailable: ptrTo(intstr.FromInt32(1)),
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "other"}}},
+	}
+	if err := admin.Create(ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+	err := f.applier.Abandon(ctx, read(t, f.key()), 2)
+	if !errors.Is(err, releaseapply.ErrNotOwned) {
+		t.Fatalf("abandon revision 2 over another owner's PodDisruptionBudget: %v, want %v", err, releaseapply.ErrNotOwned)
+	}
+	if got := f.replicas(t); got != 3 {
+		t.Fatalf("the refused restore left %d replicas, want the candidate's 3: it wrote before the dry run refused", got)
+	}
+	if rec := f.record(t); rec.Confirmed != 1 || rec.Candidate != 2 {
+		t.Fatalf("after the refused restore the record confirms %d with candidate %d, want 1 and 2", rec.Confirmed, rec.Candidate)
 	}
 }
