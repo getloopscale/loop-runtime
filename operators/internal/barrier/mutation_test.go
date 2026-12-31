@@ -483,6 +483,20 @@ var mutants = []mutant{
 		[]string{"TestAnEnvironmentWithNoNamespaceIsProvedAbsentOnALiveList"}},
 	{"the proof of a record with no namespace ignores a labelled namespace", []edit{{"absence.go", "\t\tif !slices.Contains(r.Namespaces, ns.GetName()) {\n\t\t\treturn Absence{}, fmt.Errorf(\"%w: namespace %s is labeled for %s but not on its record\"", "\t\tif false {\n\t\t\treturn Absence{}, fmt.Errorf(\"%w: namespace %s is labeled for %s but not on its record\""}},
 		[]string{"TestAnEnvironmentWithNoNamespaceIsProvedAbsentOnALiveList"}},
+	{"a condemnation of an older generation goes on record", []edit{{"condemn.go", "\t\tif generation != r.Generation {", "\t\tif false {"}},
+		[]string{"TestDeleteOfAnOlderGenerationSendsNothing"}},
+	{"an apply keeps a condemned object", []edit{{"apply.go", "if _, condemned := r.Condemned[live.GetUID()]; condemned {", "if _, condemned := r.Condemned[live.GetUID()]; condemned && false {"}},
+		[]string{"TestApplyKeepsNoCondemnedObject", "TestANewLeaderFinishesTheDeletionAnOldOneCondemned"}},
+	{"a DELETE is not conditional on the read's resourceVersion", []edit{{"condemn.go", "opts := []client.DeleteOption{client.Preconditions{UID: &uid, ResourceVersion: &rv}}", "opts := []client.DeleteOption{client.Preconditions{UID: &uid}}\n\t_ = rv"}},
+		[]string{"TestDeleteIsConditionalOnTheReadItChecked"}},
+	{"another owner's object is condemned", []edit{{"condemn.go", "\tif !controlledBy(live, owner) {\n\t\treturn false, fmt.Errorf(\"%w: %s %s/%s does not name", "\tif false {\n\t\treturn false, fmt.Errorf(\"%w: %s %s/%s does not name"}},
+		[]string{"TestDeleteRefusesAnObjectAnotherOwnerControls"}},
+	{"a DELETE is sent on a read whose owner is not checked", []edit{{"condemn.go", "\tif !controlledBy(live, c.Owner) {", "\tif false {"}},
+		[]string{"TestDeleteIsConditionalOnTheReadItChecked"}},
+	{"a condemned UID leaves the record on no proof it is gone", []edit{{"condemn.go", "\tif obs.live == nil || obs.live.GetUID() != c.UID {\n\t\treturn nil, nil", "\tif true {\n\t\treturn nil, nil"}},
+		[]string{"TestACondemnedUIDLeavesTheRecordOnlyOnceGone"}},
+	{"the finish never sends the DELETE again", []edit{{"condemn.go", "\t\tif err := w.sendDelete(ctx, c, live); err != nil {", "\t\tif err := error(nil); err != nil {"}},
+		[]string{"TestANewLeaderFinishesTheDeletionAnOldOneCondemned"}},
 }
 
 // causes are the failures that show a mutant caught for its guard, not for a problem of the
