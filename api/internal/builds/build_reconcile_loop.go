@@ -354,6 +354,12 @@ type DeliveredReleases interface {
 	ReleaseHasDeliveryOperation(ctx context.Context, tenantID, releaseID string) (bool, error)
 }
 
+// DeliveryRegistrations tells whether an environment is registered for its cell's operator
+// (release.DeliveryRouter).
+type DeliveryRegistrations interface {
+	Registered(ctx context.Context, tenantID, projectID, environment string) (bool, error)
+}
+
 // WithDeliveredReleases sets where the loop reads whether a READY release was delivered
 // through the outbox.
 func (r *BuildReconcileLoop) WithDeliveredReleases(delivered DeliveredReleases) {

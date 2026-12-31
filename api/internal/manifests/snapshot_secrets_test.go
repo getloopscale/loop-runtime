@@ -230,14 +230,14 @@ func TestSnapshotRefusesADeclaredSecretThatIsNotSet(t *testing.T) {
 	in := pinnedInput()
 	i := slices.IndexFunc(in.Apps, func(a AppManifestInput) bool { return a.Name == "api" })
 	in.Apps[i].SecretVersion = nil
-	_, err := RenderSnapshot(in)
+	_, err := renderSnapshot(in)
 	if !errors.Is(err, ErrDeclaredSecretNotSet) || !strings.Contains(err.Error(), "DATABASE_URL") {
 		t.Fatalf("RenderSnapshot = %v, want ErrDeclaredSecretNotSet naming DATABASE_URL", err)
 	}
 
 	// The environment's version holds it: the app runs with that one.
 	in.EnvironmentSecretVersion = &SecretVersionPin{ID: envSecretVersion, Names: []string{"DATABASE_URL"}}
-	if _, err := RenderSnapshot(in); err != nil {
+	if _, err := renderSnapshot(in); err != nil {
 		t.Fatalf("RenderSnapshot with the environment's version holding the declared secret: %v", err)
 	}
 }
@@ -254,14 +254,14 @@ func TestSnapshotRefusesAPinThatIsNotAVersion(t *testing.T) {
 		in := pinnedInput()
 		in.Apps[0].SecretVersion = &pin
 		in.Apps[0].Secrets = nil
-		if _, err := RenderSnapshot(in); !errors.Is(err, ErrSnapshotInvalid) {
+		if _, err := renderSnapshot(in); !errors.Is(err, ErrSnapshotInvalid) {
 			t.Errorf("%s: RenderSnapshot = %v, want ErrSnapshotInvalid", name, err)
 		}
 	}
 	in := pinnedInput()
 	in.Apps[0].SecretVersion = &SecretVersionPin{ID: envSecretVersion, Names: []string{"A"}}
 	in.Apps[0].Secrets = nil
-	if _, err := RenderSnapshot(in); !errors.Is(err, ErrSnapshotInvalid) {
+	if _, err := renderSnapshot(in); !errors.Is(err, ErrSnapshotInvalid) {
 		t.Errorf("an app pinning the environment's version: RenderSnapshot = %v, want ErrSnapshotInvalid", err)
 	}
 }
