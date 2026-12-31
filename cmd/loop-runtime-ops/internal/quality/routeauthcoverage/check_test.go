@@ -283,7 +283,9 @@ func TestCheck_RealTreeStillPasses(t *testing.T) {
 	// 2026-12-31, later still: 51 direct. That GET moves out of the protected routes to its own
 	// declared mount, behind IdentityOnly, so the user who deleted a team can read it once the
 	// team is gone (#2030).
-	if out.PassCount != 87 {
-		t.Errorf("expected the 87 routes the AST enumerator sees (51 direct + 36 in the `r.With(...)` shape, measured 2026-12-31); got %d; if this changed on purpose, update the number and say why", out.PassCount)
+	// 2027-01-01: 38 chained. POST /api/v1/projects/{name}/pause and /resume pause and resume
+	// an environment of an operator cell, idempotent and audited (#1666).
+	if out.PassCount != 89 {
+		t.Errorf("expected the 89 routes the AST enumerator sees (51 direct + 38 in the `r.With(...)` shape, measured 2027-01-01); got %d; if this changed on purpose, update the number and say why", out.PassCount)
 	}
 }
