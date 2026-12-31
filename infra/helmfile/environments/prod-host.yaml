@@ -56,11 +56,11 @@ platformImages:
     # The dashboard stays on develop 7f11972, the first build copied into the ECR
     # (loop-console#968, run 52638568438).
     loopconsole-dashboard: "develop-7f11972@sha256:3b0a93e89b2b51d2f69141629920aeb86ec861a5c569276eb59d87c30bb7aa42"
-    # develop 8f25e8c of loop-trace (Publish run 52857617200): the monitor attribute filter
-    # (migration 0049), a trace's status from its root spans (migration 0050 recomputes the
-    # stored traces), an annotation delete that must name its target and an openapi.json
-    # that documents every body, query parameter and answer.
-    looptrace: "develop-8f25e8c@sha256:afa14fc9d465f73cd8228107ca699226a70f52bfad3b23fa859954be904c15ce"
+    # develop f54ccb8 of loop-trace (Publish run 52878341753): migration 0051 recomputes the
+    # stored traces past forced row level security, which 0050 could not (loop-trace#136); a
+    # shutdown that waits for the auto-eval enqueues, a labeling queue resolution as calibration
+    # ground truth, and an evaluator trace filter on a span attribute. 0051 is its only migration.
+    looptrace: "develop-f54ccb8@sha256:97c6b52dca1ff94ed54102e9e120a9c99659e862fa2a246c38a0ed553ba32df2"
     # develop 5c14bdd: the seed infra/prod-host/data-plane-keys.yaml runs (data-plane-admin-keys).
     loopruntime-ops: "develop-5c14bdd@sha256:06d2b471d58a50e75ff71d5d0cc8d553b6f6b9e78fc7f1195ee0f21b3d8269e7"
     loopprompt: "develop-bd13c3d@sha256:1db25a633c3fde056d0c3bfb795b67772152d6031a9b816118902d44359df1b7"
