@@ -1014,9 +1014,11 @@ func startSides(t *testing.T, env ...string) (string, string, int) {
 	bin := t.TempDir()
 	sides := filepath.Join(t.TempDir(), "sides")
 	// ssh <host> bash -s -- <name> <side> <image> <cache> <read-cache> <env> <base> <part>...
-	// is gate-dispatch.sh; every other ssh reads its input and answers nothing.
+	// is gate-dispatch.sh; every other ssh reads its input and answers nothing. Like the real
+	// ssh, the stand-in joins its arguments into one command line and the remote shell splits it
+	// again, so an argument with a space reaches gate-dispatch.sh whole only when it was quoted.
 	stands := map[string]string{
-		"ssh":   "#!/bin/sh\ncat > /dev/null\nif [ \"$2\" = bash ] && [ \"$4\" = -- ]; then echo \"$6 ${10}\" >> " + sides + "; fi\n",
+		"ssh":   "#!/bin/sh\ncat > /dev/null\nshift\ncase \"$*\" in \"bash -s -- \"*) eval \"set -- $*\"; echo \"$5 $9\" >> " + sides + " ;; esac\n",
 		"rsync": "#!/bin/sh\nexit 0\n",
 		"gh":    "#!/bin/sh\nexit 0\n",
 	}

@@ -102,7 +102,10 @@ side() {
   fi
   rsync -a --delete "$dir/" "$host:$root/$name-$side-src/"
   rm -rf "$dir"
-  ssh "$host" bash -s -- "$name" "$side" "$image" "$cache" "$read_cache" "$extra" "$base" "$@" < "$here/gate-dispatch.sh"
+  # ssh joins its arguments into one command line that the remote shell splits again: each is
+  # quoted, so settings with a space ("HEAVY_RUN_DOCKER=1 HEAVY_RUN_MIN_CPUS=5") arrive as one.
+  # shellcheck disable=SC2029
+  ssh "$host" "bash -s -- $(printf '%q ' "$name" "$side" "$image" "$cache" "$read_cache" "$extra" "$base" "$@")" < "$here/gate-dispatch.sh"
 }
 
 # sides: the sides <name> has on the host.
