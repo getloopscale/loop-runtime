@@ -81,8 +81,8 @@ type SnapshotRoot struct {
 	// workload is promoted by the canary root that refers to its routes.
 	Delivery string `json:"delivery,omitempty"`
 	// DirectReason is why a workload is delivered directly: DirectEnvironment, or, in an
-	// environment that runs canaries, DirectScaleToZero or DirectWorker. Required for a
-	// direct workload, absent from a progressive one.
+	// environment that runs canaries, DirectScaleToZero, DirectWorker, DirectCellLevel or
+	// DirectPaused. Required for a direct workload, absent from a progressive one.
 	DirectReason string `json:"directReason,omitempty"`
 	// Steps are a canary's: the candidate's weight at each step, in percent, strictly
 	// ascending from 0 to 100.
@@ -108,6 +108,10 @@ const (
 	// DirectCellLevel: the environment runs canaries and this cell's operator does not
 	// (OperatorLevel): a server with a floor is then delivered directly.
 	DirectCellLevel = "cellLevel"
+	// DirectPaused: the environment runs canaries and the revision pauses it: a paused server
+	// has no canary to promote, so a server with a floor is delivered directly, at the floor
+	// it resumes to.
+	DirectPaused = cellapi.DirectReasonPaused
 )
 
 // OperatorLevel is the level this operator runs: 1, the direct delivery. A canary unit
@@ -507,7 +511,7 @@ func (s Snapshot) validateUnits(known map[string]SnapshotRoot) error {
 	}
 	// An environment runs canaries or not as a whole: either every workload is delivered
 	// directly because of the environment, or none is.
-	environment, other, cellLevel := "", "", ""
+	environment, other, cellLevel, paused := "", "", "", ""
 	for _, r := range s.Roots {
 		if r.Unit != loopruntimev1.OwnershipUnitWorkload {
 			continue
@@ -525,6 +529,9 @@ func (s Snapshot) validateUnits(known map[string]SnapshotRoot) error {
 		if r.DirectReason == DirectCellLevel {
 			cellLevel = r.Name
 		}
+		if r.DirectReason == DirectPaused {
+			paused = r.Name
+		}
 	}
 	if environment != "" && other != "" {
 		return invalid("workload %s is delivered directly because its environment runs no canary, and workload %s because it runs canaries", environment, other)
@@ -532,6 +539,10 @@ func (s Snapshot) validateUnits(known map[string]SnapshotRoot) error {
 	// A cell runs canaries or not as a whole too.
 	if cellLevel != "" && len(canaryOf) > 0 {
 		return invalid("workload %s is delivered directly because its cell runs no canary, and the snapshot holds a canary", cellLevel)
+	}
+	// A revision pauses the environment as a whole: no canary runs beside a paused server.
+	if paused != "" && len(canaryOf) > 0 {
+		return invalid("workload %s is delivered directly because the revision pauses it, and the snapshot holds a canary", paused)
 	}
 	return nil
 }
@@ -560,9 +571,14 @@ func validateWorkload(r SnapshotRoot) error {
 				return invalid("workload %s: delivered directly because of the cell, as a %s with a floor of %d: only a server that serves would have a canary",
 					r.Name, r.Role, *r.MinReplicas)
 			}
+		case DirectPaused:
+			if *r.MinReplicas == 0 || r.Role != RoleServer {
+				return invalid("workload %s: delivered directly because the revision pauses it, as a %s with a floor of %d: only a server that serves would have a canary",
+					r.Name, r.Role, *r.MinReplicas)
+			}
 		default:
-			return invalid("workload %s: directReason %q is not %s, %s, %s or %s", r.Name, r.DirectReason,
-				DirectEnvironment, DirectScaleToZero, DirectWorker, DirectCellLevel)
+			return invalid("workload %s: directReason %q is not %s, %s, %s, %s or %s", r.Name, r.DirectReason,
+				DirectEnvironment, DirectScaleToZero, DirectWorker, DirectCellLevel, DirectPaused)
 		}
 	case DeliveryProgressive:
 		if r.DirectReason != "" {

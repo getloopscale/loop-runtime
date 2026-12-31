@@ -16,6 +16,7 @@ import (
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/scalebounds"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
 
 // InstanceLabel marks the pods of one workload instance, and the selectors that pick them:
@@ -362,10 +363,14 @@ func (rw *rewriter) ingressRoute(m map[string]any, name string) error {
 			kind, _, _ := unstructured.NestedString(svc, "kind")
 			var renamed string
 			var err error
-			switch kind {
-			case "", "Service":
+			_, held := rw.owner[objectKey{kindService, target}]
+			switch {
+			case (kind == "" || kind == "Service") && !held && PlatformService(target):
+				// The cell keeps it in the namespace, under this name (PlatformService).
+				renamed = target
+			case kind == "" || kind == "Service":
 				renamed, err = rw.service(target)
-			case "TraefikService":
+			case kind == "TraefikService":
 				renamed, err = rw.traefikService(target)
 			default:
 				err = invalid("route %d leads to a %s, which the cell does not name", i, kind)
@@ -406,6 +411,15 @@ func (rw *rewriter) ingressRoute(m map[string]any, name string) error {
 		return nil
 	}
 	return unstructured.SetNestedSlice(m, routes, "spec", "routes")
+}
+
+// PlatformService reports whether name is one of the Services the cell keeps in every App
+// namespace of an environment, outside its roots: the ExternalName Services of the paused
+// responder and of the KEDA HTTP interceptor, the only ExternalName Services the cell's
+// admission takes. A route of a snapshot reaches them under their names; a snapshot that holds
+// one is invalid.
+func PlatformService(name string) bool {
+	return name == cellapi.PausedServiceName || name == cellapi.InterceptorServiceName
 }
 
 // service is the name a route reaches the Service of base name by: a workload's Service
