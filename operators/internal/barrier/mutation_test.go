@@ -48,7 +48,7 @@ var mutants = []mutant{
 		[]string{"TestARemovalWithNoAttemptPassesOnlyOnADecisionOnRecord"}},
 	{"a release not being deleted gives up its finalizer", []edit{{"webhook.go", "removed == loopruntimev1.EnvironmentReleaseFinalizer && beingDeleted(req)", "removed == loopruntimev1.EnvironmentReleaseFinalizer"}},
 		[]string{"TestARemovalWithNoAttemptPassesOnlyOnADecisionOnRecord"}},
-	{"any finalizer goes with no attempt", []edit{{"webhook.go", "\tif !hold && !release {", "\tif false {"}},
+	{"any finalizer goes with no attempt", []edit{{"webhook.go", "\tif !hold && !release && !parameter {", "\tif false {"}},
 		[]string{"TestARemovalWithNoAttemptPassesOnlyOnADecisionOnRecord"}},
 	{"a namespace with the cleanup label releases its hold without the record's mark", []edit{{"webhook.go", "\t\tif !slices.Contains(r.Cleanup, ns.Name) {", "\t\tif !slices.Contains(r.Cleanup, ns.Name) && false {"}},
 		[]string{"TestARemovalWithNoAttemptPassesOnlyOnADecisionOnRecord"}},

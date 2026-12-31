@@ -33,6 +33,15 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: registryTemplate, From: "        has(oldObject.metadata.deletionTimestamp) &&\n        object.spec == oldObject.spec &&", To: "        object.spec == oldObject.spec &&"}},
 			CaughtBy: []string{"TestTheCellOperatorOnlyReleasesAParameterBeingDeleted"},
 			Cause:    "the operator removes the finalizer of a live parameter"},
+		{Name: "the cell operator swaps its finalizer for another on a live parameter", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "        has(oldObject.metadata.deletionTimestamp) &&\n        object.spec == oldObject.spec &&", To: "        object.spec == oldObject.spec &&"}},
+			CaughtBy: []string{"TestTheCellOperatorOnlyReleasesAParameterBeingDeleted"},
+			Cause:    "the operator swaps its finalizer for another on a live parameter"},
+		{Name: "the cell operator adds a finalizer to a live parameter", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "        has(oldObject.metadata.deletionTimestamp) &&\n        object.spec == oldObject.spec &&", To: "        object.spec == oldObject.spec &&"},
+			{File: registryTemplate, From: "        object.metadata.?finalizers.orValue([]).all(f, f != 'runtime.getloopscale.com/cell-environment') &&\n", To: ""}},
+			CaughtBy: []string{"TestTheCellOperatorOnlyReleasesAParameterBeingDeleted"},
+			Cause:    "the operator adds a finalizer to a live parameter"},
 		{Name: "the cell operator changes the spec of a parameter it releases", Edits: []mutationtest.Edit{
 			{File: registryTemplate, From: "        has(oldObject.metadata.deletionTimestamp) &&\n        object.spec == oldObject.spec &&", To: "        has(oldObject.metadata.deletionTimestamp) &&"},
 			{File: registryTemplate, From: "        request.userInfo.username == '{{ $registry }}' ||\n        (request.operation == 'UPDATE' &&\n        object.spec == oldObject.spec &&", To: "        request.userInfo.username != 'system:serviceaccount:kube-system:generic-garbage-collector' ||\n        (request.operation == 'UPDATE' &&\n        object.spec == oldObject.spec &&"}},
@@ -41,7 +50,25 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "the cell operator cannot update a parameter", Edits: []mutationtest.Edit{
 			{File: deliveryRBACTemplate, From: `    verbs: ["get", "list", "watch", "update"]`, To: `    verbs: ["get", "list", "watch"]`}},
 			CaughtBy: []string{"TestTheCellOperatorOnlyReleasesAParameterBeingDeleted"},
-			Cause:    "the operator removes the finalizer of a parameter being deleted"},
+			Cause:    "the operator removes its finalizer from a parameter being deleted"},
+		{Name: "the cell operator may patch a parameter", Edits: []mutationtest.Edit{
+			{File: deliveryRBACTemplate, From: `    verbs: ["get", "list", "watch", "update"]`, To: `    verbs: ["get", "list", "watch", "update", "patch"]`}},
+			CaughtBy: []string{"TestTheCellOperatorOnlyReleasesAParameterBeingDeleted"},
+			Cause:    "by patch"},
+		{Name: "the cell operator removes another finalizer with its own", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: " &&\n        oldObject.metadata.?finalizers.orValue([]).all(f, f == 'runtime.getloopscale.com/cell-environment' || f in object.metadata.?finalizers.orValue([])))", To: ")"}},
+			CaughtBy: []string{"TestTheCellOperatorOnlyReleasesAParameterBeingDeleted"},
+			Cause:    "the operator removes both finalizers of a parameter being deleted"},
+		{Name: "the cell operator annotates a parameter it releases", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "        object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&\n        object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]) &&", To: "        object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]) &&"},
+			{File: registryTemplate, From: "        object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&\n        object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]))", To: "        object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]))"}},
+			CaughtBy: []string{"TestTheCellOperatorOnlyReleasesAParameterBeingDeleted"},
+			Cause:    "the operator annotates a parameter being deleted"},
+		{Name: "the cell operator gives an owner to a parameter it releases", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "        object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]) &&", To: "        true &&"},
+			{File: registryTemplate, From: "        object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]))", To: "        true)"}},
+			CaughtBy: []string{"TestTheCellOperatorOnlyReleasesAParameterBeingDeleted"},
+			Cause:    "the operator gives an owner to a parameter being deleted"},
 		{Name: "a twin may name preview beside a public entry point", Edits: []mutationtest.Edit{
 			{File: releasePolicyTemplate, From: `has(object.spec.entryPoints) && object.spec.entryPoints == ['{{ .Values.cellDelivery.previewEntryPoint }}']`, To: `has(object.spec.entryPoints) && '{{ .Values.cellDelivery.previewEntryPoint }}' in object.spec.entryPoints`}},
 			CaughtBy: []string{"TestRenderedReleasesAreAdmittedAfterPreparation"},
@@ -222,23 +249,23 @@ func TestMutationsAreCaught(t *testing.T) {
 			CaughtBy: []string{"TestOperatorRoleIsTheTypeMatrix", "TestOperatorMayWriteWhatItRendersAndNothingAPlatformControllerWrites"},
 			Cause:    "the operator creates deployments.apps (Deployment from renderer)"},
 		{Name: "anyone writes a registration", Edits: []mutationtest.Edit{
-			{File: registryTemplate, From: "\"request.userInfo.username in ['{{ $registry }}', 'system:serviceaccount:kube-system:generic-garbage-collector']\"", To: "\"true\""}},
+			{File: registryTemplate, From: "\"request.userInfo.username in ['{{ $registry }}', 'system:serviceaccount:kube-system:generic-garbage-collector', '{{ $operator }}']\"", To: "\"true\""}},
 			CaughtBy: []string{"TestOnlyTheRegistryWriterWritesTheRegistry"},
 			Cause:    "a cluster admin creates a registration"},
 		{Name: "the garbage collector cannot remove a finalizer from a registration", Edits: []mutationtest.Edit{
-			{File: registryTemplate, From: "['{{ $registry }}', 'system:serviceaccount:kube-system:generic-garbage-collector']", To: "['{{ $registry }}']"}},
+			{File: registryTemplate, From: "['{{ $registry }}', 'system:serviceaccount:kube-system:generic-garbage-collector', '{{ $operator }}']", To: "['{{ $registry }}', '{{ $operator }}']"}},
 			CaughtBy: []string{"TestOnlyTheRegistryWriterWritesTheRegistry"},
 			Cause:    "the garbage collector removes the registration's finalizer"},
 		{Name: "the garbage collector changes a registration's spec", Edits: []mutationtest.Edit{
-			{File: registryTemplate, From: "object.spec == oldObject.spec &&", To: "true &&"}},
+			{File: registryTemplate, From: "(request.operation == 'UPDATE' &&\n        object.spec == oldObject.spec &&", To: "(request.operation == 'UPDATE' &&\n        true &&"}},
 			CaughtBy: []string{"TestOnlyTheRegistryWriterWritesTheRegistry"},
 			Cause:    "the garbage collector removes the finalizer and raises the epoch"},
 		{Name: "the garbage collector labels a registration", Edits: []mutationtest.Edit{
-			{File: registryTemplate, From: "object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&", To: "true &&"}},
+			{File: registryTemplate, From: "(request.operation == 'UPDATE' &&\n        object.spec == oldObject.spec &&\n        object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&", To: "(request.operation == 'UPDATE' &&\n        object.spec == oldObject.spec &&\n        true &&"}},
 			CaughtBy: []string{"TestOnlyTheRegistryWriterWritesTheRegistry"},
 			Cause:    "the garbage collector removes the finalizer and labels the registration"},
 		{Name: "the garbage collector annotates a registration", Edits: []mutationtest.Edit{
-			{File: registryTemplate, From: "object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&", To: "true &&"}},
+			{File: registryTemplate, From: "object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&\n        object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]))", To: "true &&\n        object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]))"}},
 			CaughtBy: []string{"TestOnlyTheRegistryWriterWritesTheRegistry"},
 			Cause:    "the garbage collector removes the finalizer and annotates the registration"},
 		{Name: "the garbage collector gives a registration an owner", Edits: []mutationtest.Edit{

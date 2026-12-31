@@ -615,7 +615,7 @@ func (cfg WebhookConfig) releaseOnRecord(ctx context.Context, req *admissionv1.A
 func (cfg WebhookConfig) parameterReleased(ctx context.Context, ns *corev1.Namespace) string {
 	env := ns.Labels[EnvironmentLabel]
 	if env == "" {
-		return fmt.Sprintf("namespace %s belongs to no environment", ns.Name)
+		return fmt.Sprintf("the parameter's namespace %s belongs to no environment", ns.Name)
 	}
 	r, err := cfg.Record.Get(ctx, env)
 	if err != nil {

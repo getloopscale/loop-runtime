@@ -6,6 +6,7 @@ package deliveryadmission_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -66,7 +67,9 @@ func TestTheCellOperatorOnlyReleasesAParameterBeingDeleted(t *testing.T) {
 	ns := deliveryNamespace(name, tenantA.EnvironmentUID)
 	mustCreate(t, c.registry, ns)
 	p := param(name, string(ns.UID), tenantA, 1, loopruntimev1.NamespaceRoleApp, nil)
-	p.Finalizers = []string{loopruntimev1.CellEnvironmentFinalizer}
+	// Another component's finalizer next to the parameter's own: the operator may not touch it.
+	const other = "example.com/other"
+	p.Finalizers = []string{loopruntimev1.CellEnvironmentFinalizer, other}
 	mustCreate(t, c.registry, p)
 	c.awaitParameter(t, name, tenantA, 1)
 	expectAllowed(t, "agent creates a release", c.agent.Create(ctx, release(name, "r1", tenantA, 1, 1)))
@@ -80,10 +83,40 @@ func TestTheCellOperatorOnlyReleasesAParameterBeingDeleted(t *testing.T) {
 		return got
 	}
 
-	live := read()
-	live.Finalizers = nil
-	expectPolicy(t, "the operator removes the finalizer of a live parameter", c.operator.Update(ctx, live),
-		registryWritesPolicy, parameterReleaseMessage)
+	// Each refused write starts from the same parameter: if a write the policy should refuse goes
+	// through, the registry writer puts the finalizers back before the next one.
+	both := []string{loopruntimev1.CellEnvironmentFinalizer, other}
+	restore := func() {
+		t.Helper()
+		got := read()
+		if slices.Equal(got.Finalizers, both) {
+			return
+		}
+		got.Finalizers = both
+		if err := c.registry.Update(ctx, got); err != nil {
+			t.Fatalf("the registry writer puts the finalizers back: %v", err)
+		}
+	}
+	// The API server lets anyone with update add a finalizer to a live object; the policy does
+	// not let the operator, nor remove its own, nor swap its own for another.
+	for _, live := range []struct {
+		what       string
+		finalizers []string
+	}{
+		{"removes the finalizer of a live parameter", []string{other}},
+		{"adds a finalizer to a live parameter", []string{loopruntimev1.CellEnvironmentFinalizer, other, "example.com/new"}},
+		{"swaps its finalizer for another on a live parameter", []string{other, "example.com/new"}},
+	} {
+		changed := read()
+		changed.Finalizers = live.finalizers
+		expectPolicy(t, "the operator "+live.what, c.operator.Update(ctx, changed), registryWritesPolicy, parameterReleaseMessage)
+		restore()
+	}
+
+	// The operator holds no patch on parameters: RBAC refuses every patch before the policy.
+	patched := read()
+	patched.Finalizers = []string{other}
+	expectRBAC(t, "the operator patches the finalizer off a live parameter", c.operator.Patch(ctx, patched, client.MergeFrom(read())))
 
 	if err := c.admin.Delete(ctx, ns); err != nil {
 		t.Fatal(err)
@@ -97,20 +130,50 @@ func TestTheCellOperatorOnlyReleasesAParameterBeingDeleted(t *testing.T) {
 		t.Fatal("the parameter is not being deleted after the namespace controller's DELETE")
 	}
 
-	changed := deleting.DeepCopy()
-	changed.Finalizers = nil
-	changed.Spec.Epoch = 2
-	expectPolicy(t, "the operator changes the spec of a parameter being deleted", c.operator.Update(ctx, changed),
-		registryWritesPolicy, parameterReleaseMessage)
-	labelled := deleting.DeepCopy()
-	labelled.Finalizers = nil
-	labelled.Labels = map[string]string{"extra": "true"}
-	expectPolicy(t, "the operator labels a parameter being deleted", c.operator.Update(ctx, labelled),
-		registryWritesPolicy, parameterReleaseMessage)
+	// Along with the release of its own finalizer, or alone, the operator changes nothing else of
+	// a parameter being deleted: the policy refuses each update, and RBAC each patch.
+	owner := metav1.OwnerReference{APIVersion: "v1", Kind: "Namespace", Name: name, UID: ns.UID}
+	for what, change := range map[string]func(*loopruntimev1.CellEnvironment){
+		"changes the spec of": func(e *loopruntimev1.CellEnvironment) { e.Finalizers = []string{other}; e.Spec.Epoch = 2 },
+		"labels": func(e *loopruntimev1.CellEnvironment) {
+			e.Finalizers = []string{other}
+			e.Labels = map[string]string{"extra": "true"}
+		},
+		"annotates": func(e *loopruntimev1.CellEnvironment) {
+			e.Finalizers = []string{other}
+			e.Annotations = map[string]string{"extra": "true"}
+		},
+		"gives an owner to": func(e *loopruntimev1.CellEnvironment) {
+			e.Finalizers = []string{other}
+			e.OwnerReferences = []metav1.OwnerReference{owner}
+		},
+		"removes another finalizer of": func(e *loopruntimev1.CellEnvironment) {
+			e.Finalizers = []string{loopruntimev1.CellEnvironmentFinalizer}
+		},
+		"removes both finalizers of": func(e *loopruntimev1.CellEnvironment) { e.Finalizers = nil },
+	} {
+		updated := deleting.DeepCopy()
+		change(updated)
+		expectPolicy(t, "the operator "+what+" a parameter being deleted, by update", c.operator.Update(ctx, updated),
+			registryWritesPolicy, parameterReleaseMessage)
+		patched := read()
+		change(patched)
+		expectRBAC(t, "the operator "+what+" a parameter being deleted, by patch", c.operator.Patch(ctx, patched, client.MergeFrom(read())))
+	}
+	// No one adds a finalizer to an object being deleted: the API server refuses it before
+	// admission, so the policy needs no rule of its own for it.
+	added := deleting.DeepCopy()
+	added.Finalizers = []string{other, "example.com/new"}
+	if err := c.operator.Update(ctx, added); err == nil || !strings.Contains(err.Error(), "no new finalizers can be added if the object is being deleted") {
+		t.Errorf("the operator adds a finalizer to a parameter being deleted: %v, want the API server's refusal", err)
+	}
 
-	released := deleting.DeepCopy()
-	released.Finalizers = nil
-	expectAllowed(t, "the operator removes the finalizer of a parameter being deleted", c.operator.Update(ctx, released))
+	released := read()
+	released.Finalizers = []string{other}
+	expectAllowed(t, "the operator removes its finalizer from a parameter being deleted", c.operator.Update(ctx, released))
+	if got := read().Finalizers; !slices.Equal(got, []string{other}) {
+		t.Fatalf("the parameter keeps the finalizers %v after the release, want only %s", got, other)
+	}
 }
 
 // parameterReleaseMessage is how loop-runtime-cell-registry-writes refuses the cell operator.

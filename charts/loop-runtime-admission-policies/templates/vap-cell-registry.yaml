@@ -48,7 +48,7 @@ spec:
         object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]) &&
         oldObject.metadata.?finalizers.orValue([]).exists(f, f == 'runtime.getloopscale.com/cell-environment') &&
         object.metadata.?finalizers.orValue([]).all(f, f != 'runtime.getloopscale.com/cell-environment') &&
-        object.metadata.?finalizers.orValue([]).all(f, f in oldObject.metadata.?finalizers.orValue([])))
+        oldObject.metadata.?finalizers.orValue([]).all(f, f == 'runtime.getloopscale.com/cell-environment' || f in object.metadata.?finalizers.orValue([])))
       message: "The cell operator only removes the parameter's finalizer from a parameter being deleted."
       reason: Forbidden
     - expression: >-
