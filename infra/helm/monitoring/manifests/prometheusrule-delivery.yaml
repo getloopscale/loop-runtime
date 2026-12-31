@@ -25,7 +25,7 @@ spec:
             severity: critical
           annotations:
             summary: "The edge index cannot read a delivery snapshot"
-            description: "The API's edge index refused {{ $value }} delivery snapshots in the last 5 minutes. Their tenants keep the routes of their last readable listing: a new or moved app of theirs gets no route and answers 404."
+            description: "The API's edge index refused a delivery snapshot in the last 5 minutes. Its tenant keeps the routes of its last readable listing: a new or moved app of that tenant gets no route and answers 404."
             runbook: "Read the API's log for 'edge routes of a tenant kept at their last readable snapshot': it names the tenant and the reason. Find the environment's last revision in delivery_revisions and why its snapshot is not a render of the current schema."
         # 15 minutes: the drain waits for the evidence of every pending write, which on EKS
         # comes from the control plane's audit log in CloudWatch; the kind cell ends an
