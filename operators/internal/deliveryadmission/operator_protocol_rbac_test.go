@@ -251,8 +251,10 @@ func TestOperatorCreatesAndDeletesOnlyNamespacesMarkedForCleanup(t *testing.T) {
 		delete(unmarked.Labels, barrier.CleanupLabel)
 		return c.admin.Update(ctx, unmarked, client.DryRunAll)
 	}, cleanupStaysClosedPolicy, "set only when the cell operator creates")
+	// Since loop-runtime-cleanup-namespaces-stay-closed covers CREATE (#1528), it refuses this
+	// namespace too, and the API server names whichever refusing policy it evaluated first.
 	expectRefusedBy(t, "the operator creates a delivery namespace", c.operator.Create(ctx, marked("cleanup-delivery", map[string]string{deliveryLabel: "true"})),
-		cleanupNamespacesPolicy, deliveryNamespacesPolicy)
+		cleanupNamespacesPolicy, deliveryNamespacesPolicy, cleanupStaysClosedPolicy)
 	expectPolicy(t, "the operator creates a namespace of an environment", c.operator.Create(ctx, marked("cleanup-environment", map[string]string{barrier.EnvironmentLabel: "shop-production"})),
 		cleanupNamespacesPolicy, "only namespaces marked for cleanup")
 	delivery := c.namespace(t, "shop-production-a", tenantA, 1, loopruntimev1.NamespaceRoleApp)
