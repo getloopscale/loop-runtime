@@ -17,7 +17,9 @@
 (* DELETE whose answer is lost may land at any later time), KEDA and the   *)
 (* HPA it derives from the ScaledObject, the garbage collector, the two    *)
 (* routers, another actor that creates an object under the name or takes  *)
-(* the object over, and the core, which may give the candidate up.         *)
+(* the object over, the core, which may give the candidate up, and an     *)
+(* operator from before condemnations, which may lead for a while between *)
+(* the two leaders (a rollback) and ignores the condemned keys.           *)
 (*                                                                         *)
 (* The confirmed revision C scales its server with a ScaledObject ("so")   *)
 (* and routes its host through route rO. The candidate K runs fixed        *)
@@ -51,7 +53,10 @@ CONSTANTS
     GNoCertifyOnPrune,  \* a pass that deleted anything does not certify
     GApplyBeforePrune,  \* a pass prunes after it applied its own objects
     GHoldRouterObjects, \* a pass holds the route object it does not declare
-    GPruneBeforeAbandon \* the restore abandons only once K's objects are gone
+    GPruneBeforeAbandon, \* the restore abandons only once K's objects are gone
+    GReleaseAfterRollback, \* a takeover after an operator from before condemnations releases them
+    GWaitUnderWay,      \* ... but for one whose deletion is under way, which it still waits for
+    GFinishCurrent      \* only the current generation finishes a condemnation
 
 Leaders == {1, 2}
 Routes == {"rO", "rN"}
@@ -74,9 +79,10 @@ VARIABLES
     nextUid,
     foreign,  \* writes of the other actor so far
     kept,     \* ghost: UIDs an apply of a revision that declares the ScaledObject kept or created
-    fl        \* ghost flags of violations
+    fl,       \* ghost flags of violations
+    old       \* an operator from before condemnations leads, between leaders 1 and 2
 
-vars == <<gen, mode, cert, so, hpa, rep, routes, srv, cond, dels, pcP, pcR, pruned, nextUid, foreign, kept, fl>>
+vars == <<gen, mode, cert, so, hpa, rep, routes, srv, cond, dels, pcP, pcR, pruned, nextUid, foreign, kept, fl, old>>
 
 Init ==
     /\ gen = 1 /\ mode = "cand" /\ cert = FALSE
@@ -87,12 +93,13 @@ Init ==
     /\ pcP = [l \in Leaders |-> "start"] /\ pcR = [l \in Leaders |-> "start"] /\ pruned = [l \in Leaders |-> FALSE]
     /\ nextUid = 2 /\ foreign = 0 /\ kept = {}
     /\ fl = [foreignHit |-> FALSE, liveDel |-> FALSE]
+    /\ old = FALSE
 
 \* A leader acts while it believes it leads: the first always (it may be stale), the
 \* second from its takeover. Its writes of objects pass the barrier only for the
 \* current generation; its DELETEs are not fenced at admission.
 Running(l) == l = 1 \/ gen = 2
-Admitted(l) == gen = l
+Admitted(l) == gen = l /\ ~old
 
 \* The ScaledObject is the root's dependent and can be deleted.
 OurSo == so.ex /\ so.own = "root"
@@ -102,55 +109,74 @@ Bump(o) == [o EXCEPT !.rv = o.rv + 1]
 ----------------------------------------------------------------------------
 \* The environment.
 
+\* A takeover by leader 2. After an operator from before condemnations led, the condemnations
+\* on record are untrusted (GReleaseAfterRollback, barrier.Store.Advance): that operator may
+\* have kept the object for its revision, so none takes its DELETE again, and one whose
+\* deletion is under way is still waited for (GWaitUnderWay). No DELETE lands in between in
+\* the model (OldLeader), so releasing the others here is releasing them at the finish.
 Takeover ==
-    /\ gen = 1 /\ gen' = 2
-    /\ UNCHANGED <<mode, cert, so, hpa, rep, routes, srv, cond, dels, pcP, pcR, pruned, nextUid, foreign, kept, fl>>
+    /\ gen = 1 /\ gen' = 2 /\ old' = FALSE
+    /\ cond' = IF old /\ GReleaseAfterRollback
+                 THEN {u \in cond : GWaitUnderWay /\ so.ex /\ so.uid = u /\ so.term}
+                 ELSE cond
+    /\ UNCHANGED <<mode, cert, so, hpa, rep, routes, srv, dels, pcP, pcR, pruned, nextUid, foreign, kept, fl>>
+
+\* A rollback: an operator from before condemnations leads for a while, between leaders 1 and
+\* 2, during the restore of C. It applies C's ScaledObject whatever the record condemns, and
+\* finishes no deletion. The model holds no DELETE in flight across it: one that lands on an
+\* object that operator kept, unchanged, is beyond any later leader.
+OldLeader ==
+    /\ gen = 1 /\ ~old /\ mode = "restore" /\ dels = {}
+    /\ old' = TRUE
+    /\ kept' = IF OurSo /\ ~so.term THEN kept \cup {so.uid} ELSE kept
+    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, routes, srv, cond, dels, pcP, pcR, pruned, nextUid, foreign, fl>>
 
 CoreAbandon ==
     /\ mode = "cand" /\ ~cert
     /\ mode' = "restore"
-    /\ UNCHANGED <<gen, cert, so, hpa, rep, routes, srv, cond, dels, pcP, pcR, pruned, nextUid, foreign, kept, fl>>
+    /\ UNCHANGED <<gen, cert, so, hpa, rep, routes, srv, cond, dels, pcP, pcR, pruned, nextUid, foreign, kept, fl, old>>
 
 \* KEDA derives the HPA from a live ScaledObject of ours and updates its status.
 KedaHpa ==
     /\ OurSo /\ ~so.term /\ ~hpa /\ hpa' = TRUE
-    /\ UNCHANGED <<gen, mode, cert, so, rep, routes, srv, cond, dels, pcP, pcR, pruned, nextUid, foreign, kept, fl>>
+    /\ UNCHANGED <<gen, mode, cert, so, rep, routes, srv, cond, dels, pcP, pcR, pruned, nextUid, foreign, kept, fl, old>>
 
 KedaStatus ==
     /\ OurSo /\ ~so.term /\ so.rv < MaxRv /\ so' = Bump(so)
-    /\ UNCHANGED <<gen, mode, cert, hpa, rep, routes, srv, cond, dels, pcP, pcR, pruned, nextUid, foreign, kept, fl>>
+    /\ UNCHANGED <<gen, mode, cert, hpa, rep, routes, srv, cond, dels, pcP, pcR, pruned, nextUid, foreign, kept, fl, old>>
 
 \* The HPA sets the replicas: to zero when idle, back up on load.
 HpaScale ==
     /\ hpa /\ \E n \in {0, 2} : rep' = n
-    /\ UNCHANGED <<gen, mode, cert, so, hpa, routes, srv, cond, dels, pcP, pcR, pruned, nextUid, foreign, kept, fl>>
+    /\ UNCHANGED <<gen, mode, cert, so, hpa, routes, srv, cond, dels, pcP, pcR, pruned, nextUid, foreign, kept, fl, old>>
 
 \* The garbage collector removes the HPA once its ScaledObject is gone or going, and a
 \* ScaledObject deleted in the foreground once its HPA is gone.
 CollectHpa ==
     /\ hpa /\ (~OurSo \/ so.term) /\ hpa' = FALSE
-    /\ UNCHANGED <<gen, mode, cert, so, rep, routes, srv, cond, dels, pcP, pcR, pruned, nextUid, foreign, kept, fl>>
+    /\ UNCHANGED <<gen, mode, cert, so, rep, routes, srv, cond, dels, pcP, pcR, pruned, nextUid, foreign, kept, fl, old>>
 
 FinishForeground ==
     /\ so.ex /\ so.term /\ ~hpa /\ so' = NoSo
-    /\ UNCHANGED <<gen, mode, cert, hpa, rep, routes, srv, cond, dels, pcP, pcR, pruned, nextUid, foreign, kept, fl>>
+    /\ fl' = [fl EXCEPT !.liveDel = @ \/ so.uid \in kept]
+    /\ UNCHANGED <<gen, mode, cert, hpa, rep, routes, srv, cond, dels, pcP, pcR, pruned, nextUid, foreign, kept, old>>
 
 \* The routers install the routes that exist, each on its own time.
 RoutersSync ==
     /\ srv # routes /\ srv' = routes
-    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, routes, cond, dels, pcP, pcR, pruned, nextUid, foreign, kept, fl>>
+    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, routes, cond, dels, pcP, pcR, pruned, nextUid, foreign, kept, fl, old>>
 
 \* Another actor creates an object under the free name, or takes ours over.
 ForeignCreate ==
     /\ ~so.ex /\ foreign < MaxForeign /\ nextUid <= MaxUid
     /\ so' = [ex |-> TRUE, uid |-> nextUid, own |-> "foreign", rv |-> 1, term |-> FALSE]
     /\ nextUid' = nextUid + 1 /\ foreign' = foreign + 1
-    /\ UNCHANGED <<gen, mode, cert, hpa, rep, routes, srv, cond, dels, pcP, pcR, pruned, kept, fl>>
+    /\ UNCHANGED <<gen, mode, cert, hpa, rep, routes, srv, cond, dels, pcP, pcR, pruned, kept, fl, old>>
 
 ForeignAdopt ==
     /\ OurSo /\ ~so.term /\ foreign < MaxForeign /\ so.rv < MaxRv
     /\ so' = [Bump(so) EXCEPT !.own = "foreign"] /\ foreign' = foreign + 1
-    /\ UNCHANGED <<gen, mode, cert, hpa, rep, routes, srv, cond, dels, pcP, pcR, pruned, nextUid, kept, fl>>
+    /\ UNCHANGED <<gen, mode, cert, hpa, rep, routes, srv, cond, dels, pcP, pcR, pruned, nextUid, kept, fl, old>>
 
 \* A DELETE lands, at any time after it was sent: on its UID, and on its resourceVersion
 \* when it carries one. In the foreground the object stays, terminating, until its HPA is
@@ -162,7 +188,7 @@ Land(d) ==
               /\ fl' = [fl EXCEPT !.foreignHit = @ \/ so.own = "foreign",
                                   !.liveDel = @ \/ so.uid \in kept]
          ELSE UNCHANGED <<so, fl>>
-    /\ UNCHANGED <<gen, mode, cert, hpa, rep, routes, srv, cond, pcP, pcR, pruned, nextUid, foreign, kept>>
+    /\ UNCHANGED <<gen, mode, cert, hpa, rep, routes, srv, cond, pcP, pcR, pruned, nextUid, foreign, kept, old>>
 
 ----------------------------------------------------------------------------
 \* The fenced DELETE (barrier.Writer.Delete).
@@ -175,24 +201,24 @@ Deletable == so.ex /\ ~so.term /\ (so.own = "root" \/ ~GOwnerCheck) /\ so.uid \n
 \* DELETE follows only once the record holds the UID.
 CondemnAndSend(l) ==
     /\ Deletable
-    /\ GCondemnGen => gen = l
+    /\ GCondemnGen => Admitted(l)
     /\ cond' = IF GCondemnRecord THEN cond \cup {so.uid} ELSE cond
     /\ dels' = dels \cup {[uid |-> so.uid, rv |-> IF GPrecondition THEN so.rv ELSE 0]}
 
 \* FinishCondemned: a condemned UID a listing shows gone leaves the record; one still there,
 \* not terminating, takes its DELETE again on the read of the listing, if it still names the
 \* root, and one another owner took over is released: no DELETE of a read before can land on
-\* it, and no apply keeps it. Any leader may run it: a DELETE of a condemned UID is already
-\* decided.
+\* it, and no apply keeps it. Only the current generation runs it (GFinishCurrent): the
+\* leader after a stale one may be an operator from before condemnations that kept the object.
 Finish(l) ==
-    /\ Running(l) /\ cond # {}
+    /\ Running(l) /\ cond # {} /\ (GFinishCurrent => Admitted(l))
     /\ \E u \in cond :
          IF so.ex /\ so.uid = u /\ (so.own = "root" \/ ~GOwnerCheck)
            THEN /\ ~so.term
                 /\ dels' = dels \cup {[uid |-> u, rv |-> IF GPrecondition THEN so.rv ELSE 0]}
                 /\ UNCHANGED cond
            ELSE /\ cond' = cond \ {u} /\ UNCHANGED dels
-    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, routes, srv, pcP, pcR, pruned, nextUid, foreign, kept, fl>>
+    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, routes, srv, pcP, pcR, pruned, nextUid, foreign, kept, fl, old>>
 
 ----------------------------------------------------------------------------
 \* The pass of K, the candidate: apply, then prune, then certify (with GApplyBeforePrune
@@ -202,14 +228,14 @@ PassStart(l) ==
     /\ Running(l) /\ mode = "cand" /\ pcP[l] = "start" /\ (GFinishFirst => cond = {})
     /\ pcP' = [pcP EXCEPT ![l] = IF GApplyBeforePrune THEN "apply" ELSE "prune"]
     /\ pruned' = [pruned EXCEPT ![l] = FALSE]
-    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, routes, srv, cond, dels, nextUid, foreign, kept, fl, pcR>>
+    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, routes, srv, cond, dels, nextUid, foreign, kept, fl, pcR, old>>
 
 \* K's objects: rN, and the Deployment with its replicas.
 PassApply(l) ==
     /\ Running(l) /\ pcP[l] = "apply" /\ Admitted(l)
     /\ routes' = routes \cup {"rN"} /\ rep' = 2
     /\ pcP' = [pcP EXCEPT ![l] = IF GApplyBeforePrune THEN "prune" ELSE "cert"]
-    /\ UNCHANGED <<gen, mode, cert, so, hpa, srv, cond, dels, pruned, nextUid, foreign, kept, fl, pcR>>
+    /\ UNCHANGED <<gen, mode, cert, so, hpa, srv, cond, dels, pruned, nextUid, foreign, kept, fl, pcR, old>>
 
 \* What K does not declare: C's ScaledObject, and C's route, which the pass holds
 \* (GHoldRouterObjects): a router may still serve it, and K's routes are ones the probe
@@ -218,12 +244,12 @@ PassPruneRoute(l) ==
     /\ Running(l) /\ pcP[l] = "prune" /\ Admitted(l)
     /\ "rO" \in routes /\ ~GHoldRouterObjects
     /\ routes' = routes \ {"rO"} /\ pruned' = [pruned EXCEPT ![l] = TRUE]
-    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, srv, cond, dels, nextUid, foreign, kept, fl, pcR, pcP>>
+    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, srv, cond, dels, nextUid, foreign, kept, fl, pcR, pcP, old>>
 
 PassPruneSo(l) ==
     /\ Running(l) /\ pcP[l] = "prune"
     /\ CondemnAndSend(l) /\ pruned' = [pruned EXCEPT ![l] = TRUE]
-    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, routes, srv, nextUid, foreign, kept, fl, pcR, pcP>>
+    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, routes, srv, nextUid, foreign, kept, fl, pcR, pcP, old>>
 
 \* The prune ends once nothing is left to delete. An object of ours still listed, terminating
 \* or condemned, counts as pruned (pruneRoots counts every undeclared object it lists), so the
@@ -234,7 +260,7 @@ PassPruned(l) ==
     /\ ~Deletable
     /\ pruned' = [pruned EXCEPT ![l] = @ \/ OurSo]
     /\ pcP' = [pcP EXCEPT ![l] = IF GApplyBeforePrune THEN "cert" ELSE "apply"]
-    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, routes, srv, cond, dels, nextUid, foreign, kept, fl, pcR>>
+    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, routes, srv, cond, dels, nextUid, foreign, kept, fl, pcR, old>>
 
 \* The certification reads the health: two replicas, and the routers serving K's route. A
 \* pass that deleted anything requeues instead (GNoCertifyOnPrune), and the next one applies
@@ -245,13 +271,13 @@ PassCertify(l) ==
          THEN /\ pcP' = [pcP EXCEPT ![l] = "start"] /\ UNCHANGED cert
          ELSE /\ rep = 2 /\ "rN" \in srv
               /\ cert' = TRUE /\ pcP' = [pcP EXCEPT ![l] = "end"]
-    /\ UNCHANGED <<gen, mode, so, hpa, rep, routes, srv, cond, dels, pruned, nextUid, foreign, kept, fl, pcR>>
+    /\ UNCHANGED <<gen, mode, so, hpa, rep, routes, srv, cond, dels, pruned, nextUid, foreign, kept, fl, pcR, old>>
 
 \* A health read that does not pass requeues the pass.
 PassRequeue(l) ==
     /\ Running(l) /\ pcP[l] = "cert" /\ ~(rep = 2 /\ "rN" \in srv)
     /\ pcP' = [pcP EXCEPT ![l] = "start"]
-    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, routes, srv, cond, dels, pruned, nextUid, foreign, kept, fl, pcR>>
+    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, routes, srv, cond, dels, pruned, nextUid, foreign, kept, fl, pcR, old>>
 
 ----------------------------------------------------------------------------
 \* The restore of C (Applier.Abandon): apply C's objects, prune K's, wait for them to go,
@@ -263,33 +289,33 @@ ApplySo(l) ==
     \/ /\ ~so.ex /\ nextUid <= MaxUid
        /\ so' = [ex |-> TRUE, uid |-> nextUid, own |-> "root", rv |-> 1, term |-> FALSE]
        /\ nextUid' = nextUid + 1 /\ kept' = kept \cup {nextUid}
-    \/ /\ OurSo /\ ~so.term /\ (GApplyRefuses => so.uid \notin cond)
+    \/ /\ OurSo /\ (GApplyRefuses => so.uid \notin cond)
        /\ kept' = kept \cup {so.uid}
        /\ UNCHANGED <<so, nextUid>>
 
 RestoreStart(l) ==
     /\ Running(l) /\ mode = "restore" /\ pcP[l] \in {"start", "end"} /\ pcR[l] \in {"start", "again"} /\ (GFinishFirst => cond = {})
     /\ pcR' = [pcR EXCEPT ![l] = IF pcR[l] = "start" THEN "apply" ELSE "apply2"]
-    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, routes, srv, cond, dels, pruned, nextUid, foreign, kept, fl, pcP>>
+    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, routes, srv, cond, dels, pruned, nextUid, foreign, kept, fl, pcP, old>>
 
 RestoreApply(l) ==
     /\ Running(l) /\ mode = "restore" /\ pcP[l] \in {"start", "end"} /\ pcR[l] \in {"apply", "apply2"} /\ Admitted(l)
     /\ ApplySo(l) /\ routes' = routes \cup {"rO"}
     /\ pcR' = [pcR EXCEPT ![l] = IF pcR[l] = "apply2" THEN "abandon"
                                 ELSE IF GPruneBeforeAbandon THEN "prune" ELSE "abandon"]
-    /\ UNCHANGED <<gen, mode, cert, hpa, rep, srv, cond, dels, pruned, foreign, fl, pcP>>
+    /\ UNCHANGED <<gen, mode, cert, hpa, rep, srv, cond, dels, pruned, foreign, fl, pcP, old>>
 
 RestorePrune(l) ==
     /\ Running(l) /\ mode = "restore" /\ pcP[l] \in {"start", "end"} /\ pcR[l] = "prune" /\ Admitted(l)
     \* No wait for the routers: C's route never went away (GHoldRouterObjects).
     /\ routes' = routes \ {"rN"}
     /\ pcR' = [pcR EXCEPT ![l] = "again"]
-    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, srv, cond, dels, pruned, nextUid, foreign, kept, fl, pcP>>
+    /\ UNCHANGED <<gen, mode, cert, so, hpa, rep, srv, cond, dels, pruned, nextUid, foreign, kept, fl, pcP, old>>
 
 Abandon(l) ==
     /\ Running(l) /\ mode = "restore" /\ pcP[l] \in {"start", "end"} /\ pcR[l] = "abandon" /\ Admitted(l)
     /\ mode' = "done" /\ pcR' = [pcR EXCEPT ![l] = "end"]
-    /\ UNCHANGED <<gen, cert, so, hpa, rep, routes, srv, cond, dels, pruned, nextUid, foreign, kept, fl, pcP>>
+    /\ UNCHANGED <<gen, cert, so, hpa, rep, routes, srv, cond, dels, pruned, nextUid, foreign, kept, fl, pcP, old>>
 
 ----------------------------------------------------------------------------
 
@@ -299,7 +325,7 @@ Leader(l) ==
     \/ RestoreStart(l) \/ RestoreApply(l) \/ RestorePrune(l) \/ Abandon(l)
 
 Next ==
-    \/ Takeover \/ CoreAbandon \/ KedaHpa \/ KedaStatus \/ HpaScale \/ CollectHpa
+    \/ Takeover \/ OldLeader \/ CoreAbandon \/ KedaHpa \/ KedaStatus \/ HpaScale \/ CollectHpa
     \/ FinishForeground \/ RoutersSync \/ ForeignCreate \/ ForeignAdopt
     \/ \E d \in dels : Land(d)
     \/ \E l \in Leaders : Leader(l)
@@ -309,7 +335,7 @@ Spec == Init /\ [][Next]_vars
 ----------------------------------------------------------------------------
 
 TypeOK ==
-    /\ gen \in Leaders /\ mode \in {"cand", "restore", "done"} /\ cert \in BOOLEAN
+    /\ old \in BOOLEAN /\ gen \in Leaders /\ mode \in {"cand", "restore", "done"} /\ cert \in BOOLEAN
     /\ so.ex \in BOOLEAN /\ so.own \in {"none", "root", "foreign"} /\ so.rv \in 0..(MaxRv + 1)
     /\ hpa \in BOOLEAN /\ rep \in {0, 2} /\ routes \subseteq Routes /\ srv \subseteq Routes
     /\ cond \subseteq 1..MaxUid /\ kept \subseteq 1..MaxUid
