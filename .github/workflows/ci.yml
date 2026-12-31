@@ -2035,6 +2035,33 @@ jobs:
             jq -n --arg t "$title" --arg b "$body" '{title: $t, body: $b}' | api -X POST "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/issues" -d @- | jq -r '"opened #\(.number)"'
           fi
 
+  # The nightly run (ci-reuse-audit.yml dispatches this workflow on develop with reuse_audit)
+  # runs every mutant and every group of the quick TLA+ models, where the merge queue runs only
+  # those its lot reaches. A failure of their jobs opens an issue, or comments on the open one
+  # (.github/scripts/nightly_failures.sh). CI gate does not wait on it: it blocks nothing.
+  nightly-failures:
+    name: nightly failures
+    needs: [tenant-isolation, operator-admission, formal-models]
+    if: github.event.pull_request.draft != true && (always() && github.event_name == 'workflow_dispatch' && inputs.reuse_audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Open or update the issue of a failed night
+        env:
+          TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: |
+            tenant-isolation|${{ needs.tenant-isolation.result }}
+            operator-admission|${{ needs.operator-admission.result }}
+            formal-models|${{ needs.formal-models.result }}
+        run: bash .github/scripts/nightly_failures.sh
+
   # ---------------------------------------------------------------------------
   # ONE required check. A required check that is SKIPPED reports as passing, so this job
   # runs always() and asserts every result itself, and each skip it accepts is named
