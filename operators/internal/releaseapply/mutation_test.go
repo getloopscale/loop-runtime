@@ -195,7 +195,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestABindingThatIsNotTheOperatorsHoldStopsTheEnvironment"},
 		Cause:    "want ErrNotHeld"},
 	{Name: "the candidate is abandoned before the restore", Edits: []mutationtest.Edit{
-		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tend, err := a.writeShared(ctx, release, rec, rec.Confirmed)", To: "\tif err := a.Roots.Abandon(ctx, env, a.Generation, revision); err != nil {\n\t\treturn err\n\t}\n\tif rec.Confirmed != 0 {\n\t\tend, err := a.writeShared(ctx, release, rec, rec.Confirmed)"}},
+		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tcandidate, _, _, err := a.sharedObjects(ctx, release, rec, rec.Candidate)", To: "\tif err := a.Roots.Abandon(ctx, env, a.Generation, revision); err != nil {\n\t\treturn err\n\t}\n\tif rec.Confirmed != 0 {\n\t\tcandidate, _, _, err := a.sharedObjects(ctx, release, rec, rec.Candidate)"}},
 		CaughtBy: []string{"TestARestoreThatFailsLeavesTheCandidateOnRecord"},
 		Cause:    "after a failed restore the record's candidate is 0"},
 	{Name: "the abandonment restores nothing", Edits: []mutationtest.Edit{
@@ -209,7 +209,7 @@ var mutants = []mutationtest.Mutant{
 	{Name: "a slot overwrites the confirmed copy", Edits: []mutationtest.Edit{
 		{File: "restore.go", From: "\t\tcase s != nil && rec.Confirmed != 0 && s.Spec.Revision == rec.Confirmed:", To: "\t\tcase false:"}},
 		CaughtBy: []string{"TestAnAbandonedCandidateLetsTheNextRevisionPrepare"},
-		Cause:    "the pass of revision 3: "},
+		Cause:    "restore revision 1: no slot holds the revision's snapshot"},
 	{Name: "the confirmation writes nothing on the shared roots", Edits: []mutationtest.Edit{
 		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tend, err := a.writeShared(ctx, release, rec, revision, holdRouteObjects)", To: "\tif false {\n\t\tend, err := a.writeShared(ctx, release, rec, revision, holdRouteObjects)"}},
 		CaughtBy: []string{"TestAConfirmationWrittenHalfwayIsWrittenWholeByTheNext"},
@@ -793,7 +793,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestReleaseChangedTakesAReplacementAndAMarkOfDeletion"},
 		Cause:    "another object of the name = false, want true"},
 	{Name: "an open attempt asks for no other pass", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\t\treturn reconcile.Result{RequeueAfter: pendingRetry}, nil\n\t}\n\tif why, err := a.ended(", To: "\t\treturn reconcile.Result{}, nil\n\t}\n\tif why, err := a.ended("}},
+		{File: "effects.go", From: "\t\treturn reconcile.Result{RequeueAfter: pendingRetry}, nil\n\t}\n\t// A dependent condemned on record", To: "\t\treturn reconcile.Result{}, nil\n\t}\n\t// A dependent condemned on record"}},
 		CaughtBy: []string{"TestAnUnansweredRootCreateIsNotSentAgain"},
 		Cause:    "want a requeue to look for its evidence again"},
 	{Name: "the effects' result is dropped", Edits: []mutationtest.Edit{
@@ -865,9 +865,9 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestTheCellKeepsASnapshotOfAtMostMaxSnapshotBytes"}, Cause: "one byte over the limit: keep a snapshot of 524289 bytes"},
 	{Name: "a restore reads its copy as canonical JSON", Edits: []mutationtest.Edit{
 		{File: "restore.go", From: "\tcanonical, err := cellapi.DecodeStoredSnapshot(raw)\n", To: "\tcanonical, err := raw, error(nil)\n"}},
-		// The pass of revision 2 reads the confirmed copy for the roots it shares, before the
-		// abandon: it is the first to fail.
-		CaughtBy: []string{"TestAnAbandonedCandidateIsRestoredFromAGzipCopy"}, Cause: "the pass of revision 2: snapshot is not valid"},
+		// The abandonment reads the candidate's objects on the roots it shares from its copy
+		// before it restores the confirmed ones: it is the first to fail.
+		CaughtBy: []string{"TestAnAbandonedCandidateIsRestoredFromAGzipCopy"}, Cause: "read its objects on the shared roots: snapshot is not valid"},
 	{Name: "the dry run of a shared root declares the autoscaler's replicas", Edits: []mutationtest.Edit{
 		{File: "restore.go", From: "\t\tif err := a.leaveReplicas(ctx, obj, o.Root, scaled); err != nil {\n\t\t\treturn passEnd{}, err\n\t\t}\n", To: ""}},
 		CaughtBy: []string{"TestAWriteOnAnAutoscaledSharedRootLeavesTheReplicasToTheAutoscaler"}, Cause: "want it confirmed"},
