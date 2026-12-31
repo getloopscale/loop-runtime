@@ -5,10 +5,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -63,7 +67,7 @@ func setupServiceAuthNonceStore(logger *slog.Logger) (serviceauth.NonceStore, er
 	if err != nil {
 		return nil, fmt.Errorf("service-auth nonce store: %w", err)
 	}
-	client := redis.NewClient(&redis.Options{
+	options := &redis.Options{
 		Addr:      addr,
 		Password:  os.Getenv("LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_PASSWORD"),
 		TLSConfig: tlsConfig,
@@ -78,7 +82,9 @@ func setupServiceAuthNonceStore(logger *slog.Logger) (serviceauth.NonceStore, er
 		DialTimeout:     nonceStoreRequestTimeout,
 		ReadTimeout:     nonceStoreRequestTimeout,
 		WriteTimeout:    nonceStoreRequestTimeout,
-	})
+	}
+	client := redis.NewClient(options)
+	client.AddHook(freshConnectionFallback{options: *options})
 
 	ctx, cancel := context.WithTimeout(context.Background(), nonceStoreBootstrapTimeout)
 	defer cancel()
@@ -92,4 +98,60 @@ func setupServiceAuthNonceStore(logger *slog.Logger) (serviceauth.NonceStore, er
 
 	logger.Info("service-auth nonce store: shared", "addr", addr)
 	return serviceauth.NewRedisNonceStore(client, nonceTTL), nil
+}
+
+// freshConnectionFallback sends a command once more over a connection of its own when every
+// connection the pool gave it was lost.
+//
+// The pool's retries do not reach a fresh connection when it holds more dead connections than
+// retries, and go-redis v9.19 lets it hold more idle connections than MaxIdleConns: Put checks
+// the count before it takes the lock that appends, so connections returned together all pass
+// the check, and a dial whose caller gave up joins the idle list with no check at all
+// (internal/pool/pool.go, putConn and putIdleConn). After a burst, a failover can leave more
+// lost connections than any retry count assumes. A client of its own has no pooled connection, so its one try dials. Sending
+// the same command again is safe, as for the pool's retries: the store records which call
+// made the claim (contracts, RedisNonceStore.Claim).
+//
+// The client lives for one try and is closed after it, rather than kept with MaxIdleConns 0:
+// a kept client is a second pool, and a failover would leave it the same dead connections.
+type freshConnectionFallback struct{ options redis.Options }
+
+// newFallbackClient builds the client of the one try; tests watch it.
+var newFallbackClient = redis.NewClient
+
+func (freshConnectionFallback) DialHook(next redis.DialHook) redis.DialHook { return next }
+
+func (freshConnectionFallback) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+func (h freshConnectionFallback) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		err := next(ctx, cmd)
+		if err == nil || ctx.Err() != nil || !lostConnection(err) || !claimCommands[cmd.Name()] {
+			return err
+		}
+		options := h.options
+		options.PoolSize, options.MaxIdleConns, options.MaxRetries = 1, 1, -1
+		fresh := newFallbackClient(&options)
+		defer func() { _ = fresh.Close() }()
+		cmd.SetErr(nil)
+		return fresh.Process(ctx, cmd)
+	}
+}
+
+// claimCommands are the commands a claim sends (contracts, RedisNonceStore.Claim). The hook
+// also sees the ones go-redis sends to set up each connection it dials (HELLO, CLIENT), which
+// fail with that connection; sending those again would build a client per dial, not per claim.
+var claimCommands = map[string]bool{"set": true, "get": true}
+
+// lostConnection reports an error of the connection rather than an answer of the store.
+func lostConnection(err error) bool {
+	var answer redis.Error
+	if errors.As(err, &answer) {
+		return false
+	}
+	var netErr net.Error
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.As(err, &netErr)
 }

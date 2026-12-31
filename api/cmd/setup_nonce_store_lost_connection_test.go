@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/getloopscale/contracts/serviceauth"
 )
@@ -232,6 +233,92 @@ func TestServiceAuthNonceStoreAcceptsARequestWhenEveryPooledConnectionIsLost(t *
 	if err := store.Claim(t.Context(), "u", "nonce"); !errors.Is(err, serviceauth.ErrNonceReused) {
 		t.Errorf("a replay returned %v, want ErrNonceReused", err)
 	}
+}
+
+// watchFallbackClients records the clients the fallback builds.
+func watchFallbackClients(t *testing.T) *[]*redis.Client {
+	t.Helper()
+	var built []*redis.Client
+	original := newFallbackClient
+	newFallbackClient = func(o *redis.Options) *redis.Client {
+		c := original(o)
+		built = append(built, c)
+		return c
+	}
+	t.Cleanup(func() { newFallbackClient = original })
+	return &built
+}
+
+// requireClosed fails unless every fallback client was closed after its try.
+func requireClosed(t *testing.T, built []*redis.Client) {
+	t.Helper()
+	for i, c := range built {
+		if err := c.Close(); !errors.Is(err, redis.ErrClosed) {
+			t.Errorf("fallback client %d was left open (Close returned %v)", i, err)
+		}
+	}
+}
+
+func lostConnectionStore(t *testing.T) (*miniredis.Miniredis, *storeFront, serviceauth.NonceStore) {
+	t.Helper()
+	serverTLS, caFile := storeCertificate(t)
+	srv := miniredis.NewMiniRedis()
+	if err := srv.StartTLS(serverTLS); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
+	front := newStoreFront(t, srv.Addr())
+	t.Setenv("LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_CA_FILE", caFile)
+	t.Setenv("LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_ADDR", front.Addr().String())
+	store, err := setupServiceAuthNonceStore(quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv, front, store
+}
+
+// The claim reached the store and only its answer was lost, then every other pooled try died:
+// the fresh try carries the same claim and is accepted, while another request with the same
+// nonce, which is another claim, is still refused.
+func TestServiceAuthNonceStoreAcceptsItsOwnClaimWhoseAnswerWasLost(t *testing.T) {
+	built := watchFallbackClients(t)
+	srv, front, store := lostConnectionStore(t)
+
+	front.loseAnswer.Store(true)
+	front.dieAtFirstRequest.Store(nonceStoreRetries)
+	if err := store.Claim(t.Context(), "u", "nonce"); err != nil {
+		t.Fatalf("the claim whose answer was lost is refused: %v", err)
+	}
+	if len(*built) != 1 {
+		t.Fatalf("the fallback built %d clients, want 1", len(*built))
+	}
+	// One key: the lost answer's SET and the fresh try's SET are the same claim.
+	if keys := srv.Keys(); len(keys) != 1 {
+		t.Fatalf("the store holds %d keys, want the one claim: %v", len(keys), keys)
+	}
+	if err := store.Claim(t.Context(), "u", "nonce"); !errors.Is(err, serviceauth.ErrNonceReused) {
+		t.Errorf("another request with the same nonce returned %v, want ErrNonceReused", err)
+	}
+	requireClosed(t, *built)
+}
+
+// With every connection lost, the fresh try runs once per command and its client is closed.
+func TestServiceAuthNonceStoreTriesAFreshConnectionOnceAndClosesIt(t *testing.T) {
+	built := watchFallbackClients(t)
+	_, front, store := lostConnectionStore(t)
+
+	front.closeConnections()
+	front.dieAtFirstRequest.Store(1000)
+	if err := store.Claim(t.Context(), "u", "nonce"); err == nil {
+		t.Fatal("a claim with every connection lost succeeded")
+	}
+	if len(*built) != 1 {
+		t.Errorf("the fallback built %d clients for one failed claim, want 1", len(*built))
+	}
+	if dialled := 1000 - front.dieAtFirstRequest.Load(); dialled != nonceStoreRetries+1 {
+		t.Errorf("the claim dialled %d connections, want %d: one per pooled retry and one fresh try", dialled, nonceStoreRetries+1)
+	}
+	requireClosed(t, *built)
 }
 
 func TestServiceAuthNonceStoreRefusesWhileTheStoreIsDown(t *testing.T) {
