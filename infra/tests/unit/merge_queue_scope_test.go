@@ -274,14 +274,22 @@ func TestTheMergeGroupChangesComeFromTheCompareOfItsBase(t *testing.T) {
 
 // A job that ran only the mutants a merge group's changes reach proved those, not the commit, so
 // the record of what it read must say it cannot be reused: a later merge group of the same tree
-// over another base would otherwise skip mutants its own changes reach. The step is run with a
-// stand-in for ci_job_inputs.py that prints the watch status the record would read.
+// over another base would otherwise skip mutants its own changes reach. The step says so to the
+// record (--not-reusable) and writes nothing next to the watch: the watcher runs as root and
+// leaves its status file read-only to the job's user, and a step that wrote it failed every
+// scoped run of the merge queue with "Permission denied" (baf10b3fb). The step is run with a
+// stand-in for ci_job_inputs.py that prints the watch status the record would read and the
+// reason it was given, against a status file it may not write.
 func TestAScopedMergeGroupRunLeavesNoReusableRecord(t *testing.T) {
 	stub := t.TempDir()
 	if err := os.WriteFile(filepath.Join(stub, "python3"), []byte(`#!/usr/bin/env bash
 case "$2" in
 stop) exit 0 ;;
-record) while [ "$#" -gt 0 ]; do [ "$1" = --observed ] && cat "$2.status"; shift; done ;;
+record) while [ "$#" -gt 0 ]; do
+    [ "$1" = --observed ] && cat "$2.status"
+    [ "$1" = --not-reusable ] && echo "not reusable: $2"
+    shift
+  done ;;
 esac
 `), 0o755); err != nil {
 		t.Fatal(err)
@@ -308,7 +316,8 @@ esac
 			if err := os.MkdirAll(filepath.Join(temp, "inputs"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(temp, "inputs", "observed.status"), []byte("complete\n"), 0o644); err != nil {
+			status := filepath.Join(temp, "inputs", "observed.status")
+			if err := os.WriteFile(status, []byte("complete\n"), 0o444); err != nil {
 				t.Fatal(err)
 			}
 			cmd := exec.Command("bash", "-c", step.Run)
@@ -318,13 +327,16 @@ esac
 			if code != 0 {
 				t.Fatalf("%s's record step exited %d:\n%s", c.job, code, out)
 			}
+			if b, err := os.ReadFile(status); err != nil || string(b) != "complete\n" {
+				t.Fatalf("%s's record step changed the watcher's status file to %q (%v); it is the watcher's, read-only to the job", c.job, b, err)
+			}
 			return strings.TrimSpace(out)
 		}
 		if got := run(c.full); got != "complete" {
-			t.Errorf("%s run whole: the record reads the watch as %q, want complete", c.job, got)
+			t.Errorf("%s run whole: the record got %q, want the complete watch and no reason", c.job, got)
 		}
-		if got := run(c.narrow); got == "complete" {
-			t.Errorf("%s scoped to a merge group's changes: the record reads the watch as complete, so it would be reused", c.job)
+		if got := run(c.narrow); got != "complete\nnot reusable: scoped to the merge group's changes" {
+			t.Errorf("%s scoped to a merge group's changes: the record got %q, want it told the run is not reusable", c.job, got)
 		}
 	}
 }

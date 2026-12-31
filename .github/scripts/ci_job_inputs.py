@@ -503,6 +503,11 @@ def record(args):
     try:
         if args.job not in JOBS:
             raise Incomplete(f"{args.job} is not a reusable job")
+        if args.not_reusable:
+            # The step knows the run cannot stand for the commit (a run scoped to a merge
+            # group's changes). It says so here: the watch's status file is the watcher's, which
+            # runs as root, and the job may not write it.
+            raise Incomplete(args.not_reusable)
         keys = static_keys(tree, args.job)
         for spec in args.go or []:
             keys |= go_keys(root, spec)
@@ -544,6 +549,8 @@ def main(argv):
         parser.add_argument("--observed", required=True)
         parser.add_argument("--go", action="append")
         parser.add_argument("--out", required=True)
+        parser.add_argument("--not-reusable", default="",
+                            help="the reason the run cannot be reused; the record is then incomplete")
         return record(parser.parse_args(argv[2:]))
     print(__doc__, file=sys.stderr)
     return 2

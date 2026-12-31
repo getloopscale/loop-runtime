@@ -999,12 +999,14 @@ jobs:
           set -euo pipefail
           python3 .github/scripts/ci_job_inputs.py stop "${RUNNER_TEMP}/inputs/observed"
           # A run scoped to a merge group's changes proved the mutants those changes reach, not
-          # the commit: its record must never be reused.
+          # the commit: its record must never be reused. The record is told so; the watch's
+          # status file is the watcher's (root) and read-only here.
+          scoped=()
           if [ -n "$CHANGED" ]; then
-            echo "scoped to the merge group's changes" >"${RUNNER_TEMP}/inputs/observed.status"
+            scoped=(--not-reusable "scoped to the merge group's changes")
           fi
           python3 .github/scripts/ci_job_inputs.py record --job tenant-isolation --check-name tenant-isolation \
-            --root . --observed "${RUNNER_TEMP}/inputs/observed" --out "${RUNNER_TEMP}/inputs/record.json" \
+            --root . --observed "${RUNNER_TEMP}/inputs/observed" --out "${RUNNER_TEMP}/inputs/record.json" "${scoped[@]}" \
             --go 'api|on||./tests/integration/ ./internal/db/... ./internal/lock/... ./internal/gitops/' \
             --go 'cmd/loop-runtime-ops|on||.'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1581,12 +1583,14 @@ jobs:
           set -euo pipefail
           python3 .github/scripts/ci_job_inputs.py stop "${RUNNER_TEMP}/inputs/observed"
           # A run scoped to a merge group's changes proved the mutants those changes reach, not
-          # the commit: its record must never be reused.
+          # the commit: its record must never be reused. The record is told so; the watch's
+          # status file is the watcher's (root) and read-only here.
+          scoped=()
           if [ "${CHANGES:?the changes of the merge group, or all}" != all ]; then
-            echo "scoped to the merge group's changes" >"${RUNNER_TEMP}/inputs/observed.status"
+            scoped=(--not-reusable "scoped to the merge group's changes")
           fi
           python3 .github/scripts/ci_job_inputs.py record --job operator-admission --check-name "${CHECK_NAME}" \
-            --root . --observed "${RUNNER_TEMP}/inputs/observed" --out "${RUNNER_TEMP}/inputs/record.json" \
+            --root . --observed "${RUNNER_TEMP}/inputs/observed" --out "${RUNNER_TEMP}/inputs/record.json" "${scoped[@]}" \
             --go "operators|off||${PACKAGES}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
