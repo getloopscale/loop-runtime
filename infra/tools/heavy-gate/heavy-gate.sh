@@ -26,7 +26,8 @@
 #
 # start also runs ci.yml's changelog-fragments check (gate-changelog.sh) where it runs, without a
 # slot. result runs gate-collect.sh on each side, then gate-verdict.sh, once every job has ended,
-# and is RED when the changelog check did not pass.
+# and is RED when the changelog check did not pass. Each round that reaches a verdict is appended
+# once to /srv/test-runner/gate-ledger.tsv on the host (gate-record.sh); clean leaves the ledger.
 # HEAVY_GATE_HOST names the host (loopscale-ops), HEAVY_GATE_IMAGE the job image (go).
 # HEAVY_RUN_MIN_CPUS, when set, is the fewest CPUs any job of the gate runs on, on every side.
 set -euo pipefail
@@ -38,7 +39,8 @@ usage() { sed -n '7,11p' "$0" >&2; exit 2; }
 cmd=$1 name=$2
 [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "heavy-gate.sh: name '$name' is not lower case letters, digits and dashes" >&2; exit 2; }
 
-root=/srv/test-runner
+# HEAVY_GATE_ROOT: the directory on the host the jobs, their records and the ledger live in.
+root=${HEAVY_GATE_ROOT:-/srv/test-runner}
 
 # parts <repo> <sha> <suites>: the jobs of one side. infra is four jobs: infra-unit and
 # infra-charts, each running its package's shards at once (a tree without the shard files of CI,
@@ -151,6 +153,9 @@ start)
   base_ci=$(bash "$here/gate-base-ci.sh" "$base")
   # shellcheck disable=SC2029
   ssh "$host" "echo $base_ci > $root/$name.base-ci"
+  # When the round started, for the ledger result appends to (gate-record.sh).
+  # shellcheck disable=SC2029
+  ssh "$host" "echo \$(date +%s) $head $base $suites > $root/$name.started && rm -f $root/$name.recorded $root/$name.verdict"
   mapfile -t head_parts < <(parts "$repo" "$head" "$suites")
   mapfile -t base_parts < <(parts "$repo" "$base" "$suites")
   side head "$head" "$repo" "$(cache "$head")" 0 "$floor" "${head_parts[@]}"
@@ -173,15 +178,19 @@ result)
   base_ci=$(ssh "$host" "cat $root/$name.base-ci") || { echo "heavy-gate.sh: $name has no record of its base's CI" >&2; exit 2; }
   verdict_rc=0
   # shellcheck disable=SC2029
-  ssh "$host" "GATE_BASE_CI=$base_ci bash -s -- ${dirs[*]}" < "$here/gate-verdict.sh" || verdict_rc=$?
+  verdict=$(ssh "$host" "GATE_BASE_CI=$base_ci bash -s -- ${dirs[*]}" < "$here/gate-verdict.sh") || verdict_rc=$?
   # shellcheck disable=SC2029
   changelog=$(ssh "$host" "cat $root/$name.changelog") || changelog="rc=missing"
   if [ "${changelog%%$'\n'*}" != rc=0 ]; then
-    echo "RED: the changelog fragments check did not pass (ci.yml, changelog-fragments):"
-    echo "$changelog"
-    echo "VERDICT RED"
-    exit 1
+    verdict=$(printf '%s\n%s\n%s\n%s' "$verdict" "RED: the changelog fragments check did not pass (ci.yml, changelog-fragments):" "$changelog" "VERDICT RED")
+    verdict_rc=1
   fi
+  echo "$verdict"
+  # Every round that reached a verdict goes to the ledger on the host, once (gate-record.sh).
+  # shellcheck disable=SC2029
+  printf '%s\n' "$verdict" | ssh "$host" "cat > $root/$name.verdict"
+  # shellcheck disable=SC2029
+  ssh "$host" "bash -s -- $root $name $verdict_rc" < "$here/gate-record.sh" >&2
   exit "$verdict_rc" ;;
 clean)
   # shellcheck disable=SC2029
@@ -191,6 +200,6 @@ clean)
       done < $name-\$s.gate
       rm -rf $name-\$s $name-\$s-src $name-\$s.gate
     done
-    rm -f $name.changelog $name.base-ci" ;;
+    rm -f $name.changelog $name.base-ci $name.started $name.verdict $name.recorded" ;;
 *) usage ;;
 esac
