@@ -275,6 +275,9 @@ check dependent-delete-without-foreground DependentDelete invariant:CertifiedHas
 check dependent-delete-certify-on-prune DependentDelete invariant:CertifiedHasCapacity 10
 check dependent-delete-without-hold-router-objects DependentDelete invariant:HostServed 10
 check dependent-delete-abandon-before-prune DependentDelete invariant:RestoreLeavesNoCandidateObject 10
+check dependent-delete-without-release-after-rollback DependentDelete invariant:NoLiveChildDeleted 10
+check dependent-delete-stale-finish DependentDelete invariant:NoLiveChildDeleted 10
+check dependent-delete-without-wait-under-way DependentDelete invariant:NoLiveChildDeleted 10
 check dependent-delete-witness-restore DependentDelete invariant:RestoreNeverEnds 10
 check dependent-delete-witness-certified DependentDelete invariant:NeverCertified 10
 
