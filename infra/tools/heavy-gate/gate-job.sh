@@ -28,6 +28,10 @@
 #                 head changes: GATE-BLIND for each the gate gave no job of its own (#1976)
 #   mutants-<n>   one of those jobs: a package's mutants, or one MUTATIONTEST_SHARD of them, as
 #                 node_modules/.gate-mutant-parts names it
+#   affected-<module>
+#                 the fast gate's tests of one module: go test of the packages its plan lists in
+#                 node_modules/.gate-affected-parts ("<part> <module> <pattern>..."), without the
+#                 mutants (TestMutationsAreCaught), which the merge queue and the nightly run run
 #   ops, secrets  ci.yml's ops and secrets shards: cmd/loop-runtime-ops but its secret scan,
 #                 and the secret scan of the commits after GATE_BASE (SECRET_SCAN_SINCE)
 #   api-db-0..4   ci.yml's tenant-isolation job against PostgreSQL and Gitea, for a job with a
@@ -179,6 +183,19 @@ mutant_shard() {
   [ "$shard" != - ] || shard=""
   cd operators || return 2
   MUTATIONTEST_SHARD=$shard go test -count=1 -v -run '^TestMutationsAreCaught$' "./$pkg/"
+}
+
+# affected <part>: the packages the fast gate's plan (affected_packages.py fast) lists for the
+# part, in its module. A part the plan does not list is a blind spot, never a pass over nothing.
+affected() {
+  local row module patterns
+  row=$(awk -v j="$1" '$1 == j' "$root/node_modules/.gate-affected-parts" 2> /dev/null) && [ -n "$row" ] ||
+    { echo "GATE-BLIND: $1 is not in node_modules/.gate-affected-parts"; return 2; }
+  read -r _ module patterns <<< "$row"
+  [ -n "$patterns" ] || { echo "GATE-BLIND: the plan lists no package for $1"; return 2; }
+  cd "$module" || return 2
+  # shellcheck disable=SC2086 # the plan's package patterns, one word each
+  go test -count=1 -skip '^TestMutationsAreCaught$' $patterns
 }
 
 # ci.yml's ops shard: every package of cmd/loop-runtime-ops but the secret scan, which the
@@ -370,6 +387,7 @@ for s in ${GATE_SUITES:-infra pkg api}; do
     ops) (ops) > "$root/$s.log" 2>&1 ;;
     mutants) (mutants) > "$root/$s.log" 2>&1 ;;
     mutants-[0-9]*) (mutant_shard "$s") > "$root/$s.log" 2>&1 ;;
+    affected-*) (affected "$s") > "$root/$s.log" 2>&1 ;;
     # As the pull request the gate stands for: the scan reads a base on that event alone.
     secrets) (cd cmd/loop-runtime-ops && GITHUB_EVENT_NAME=pull_request SECRET_SCAN_SINCE=${GATE_BASE:?the secrets suite needs GATE_BASE} go test -count=1 ./internal/quality/trufflehogscan/) > "$root/$s.log" 2>&1 ;;
     pkg) (cd pkg && go test -count=1 ./...) > "$root/$s.log" 2>&1 ;;

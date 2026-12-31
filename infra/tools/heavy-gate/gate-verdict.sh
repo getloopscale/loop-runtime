@@ -13,7 +13,37 @@
 # CI ran the base's suites without a failure, so a test that fails on both sides here fails for
 # the gate's environment, not for the change: GATE-BLIND, with the test's name. When it is
 # "not-green", a failure both sides share is the base's own and the head may keep it.
+#
+# gate-verdict.sh --head-only <head-dir> [<docker-dir>]: the verdict of the fast gate, which runs
+# no base side. Any failure of the head or of its Docker job is RED, as is any GATE-BLIND line;
+# GREEN names what the fast gate leaves to the merge queue and the nightly run.
 set -uo pipefail
+if [ "${1:-}" = --head-only ]; then
+  shift
+  [ $# -ge 1 ] && [ $# -le 2 ] || { echo "usage: gate-verdict.sh --head-only <head-dir> [<docker-dir>]" >&2; exit 2; }
+  verdict=GREEN
+  red() { echo "RED: $1"; verdict=RED; }
+  for dir in "$@"; do
+    [ -f "$dir/gate.done" ] || red "$dir did not run to the end (no gate.done)"
+    for f in "$dir"/*.fails; do
+      [ -e "$f" ] || { red "$dir has no suite"; break; }
+      s=$(basename "$f" .fails)
+      [ -s "$dir/$s.blind" ] && red "$s has GATE-BLIND lines ($dir/$s.blind)"
+      echo "failures of $s:"
+      [ ! -s "$f" ] || { cat "$f"; red "$s fails"; }
+    done
+  done
+  # The infra suites' Docker tests run in the Docker job, and a head that ran infra needs it.
+  if [ -f "$1/infra.fails" ] && { [ $# -lt 2 ] || [ ! -f "$2/infra-docker.fails" ]; }; then
+    red "the head ran infra and no Docker job ran infra-docker"
+  fi
+  deferred=$(cat "$1"/*.deferred 2> /dev/null)
+  [ -z "$deferred" ] || printf 'deferred to CI:\n%s\n' "$deferred"
+  echo "not run by the fast gate: the base side, the mutants and the TLC models (the merge queue and the nightly run run them; heavy-gate.sh start --full runs the first two)"
+  echo "VERDICT $verdict"
+  [ $verdict = GREEN ]
+  exit
+fi
 [ $# -ge 2 ] && [ $# -le 3 ] || { echo "usage: gate-verdict.sh <head-dir> <base-dir> [<docker-dir>]" >&2; exit 2; }
 case ${GATE_BASE_CI-} in
   green | not-green) ;;

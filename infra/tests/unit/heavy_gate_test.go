@@ -799,7 +799,7 @@ func TestTheGateGivesOpsTheWholeHistoryOfTheBase(t *testing.T) {
 // slot of the ops host their go tests passed their timeouts where a runner slot passes them, so
 // the verdict would depend on the slot the part drew. The other parts take any slot.
 func TestTheGateGivesTheOperatorsAndDatabasePartsAFloorOfFiveCPUs(t *testing.T) {
-	for part, floor := range map[string]string{"operators": "5", "api-db-0": "5", "api-db-4": "5", "pkg": "", "ops": ""} {
+	for part, floor := range map[string]string{"operators": "5", "affected-operators": "5", "api-db-0": "5", "api-db-4": "5", "pkg": "", "ops": "", "affected-api": ""} {
 		_, manifest, out, code := dispatchPart(t, t.TempDir(), t.TempDir(), part)
 		if code != 0 {
 			t.Fatalf("gate-dispatch.sh %s exited %d:\n%s", part, code, out)
@@ -1035,7 +1035,7 @@ func startSides(t *testing.T, env ...string) (string, string, int) {
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "tools", "heavy-gate", "heavy-gate.sh"), "start", "g", g.dir, "HEAD", "HEAD", "infra api")
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "tools", "heavy-gate", "heavy-gate.sh"), "start", "--full", "g", g.dir, "HEAD", "HEAD", "infra api")
 	cmd.Env = append(append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "HEAVY_RUN_MIN_CPUS="), env...)
 	out, code := exitOf(t, cmd)
 	got, _ := os.ReadFile(sides)
