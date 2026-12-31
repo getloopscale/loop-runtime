@@ -193,6 +193,22 @@ func (d *docSet) result() ([]string, error) {
 	return d.docs, nil
 }
 
+// permanentChainCPU is the CPU target of the canonical ScaledObject of a fixed app, whose
+// equal bounds leave the target nothing to change.
+const permanentChainCPU = 80
+
+// chainedApp is app as the render scales it. With the permanent scale chain an app of fixed
+// replicas gets autoscaling with its replicas as both bounds, so its canonical ScaledObject
+// scales it like any other; the other renders keep the app as it is.
+func chainedApp(input RenderInput, app AppManifestInput) AppManifestInput {
+	if !input.PermanentScaleChain || app.Autoscaling != nil {
+		return app
+	}
+	n := replicasForApp(app)
+	app.Autoscaling = &AutoscalingConfig{MinReplicas: n, MaxReplicas: n, TargetCPU: permanentChainCPU}
+	return app
+}
+
 // maybeAutoscaler appends the autoscaler of an autoscaled app.
 //
 // Without progressive delivery it is the canonical KEDA ScaledObject in every mode, named after

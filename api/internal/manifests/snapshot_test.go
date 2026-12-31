@@ -35,7 +35,7 @@ const cellSnapshotDir = "testdata/cell-snapshot"
 var snapshotModalities = []string{
 	"direct-manual", "direct-autoscaled", "direct-scale-to-zero",
 	"canary-manual", "canary-autoscaled", "canary-scale-to-zero",
-	"worker-autoscaled", "canary-mixed", "cell-level-mixed",
+	"worker-autoscaled", "canary-mixed", "cell-level-mixed", "direct-paused",
 }
 
 // The secret versions the snapshot fixtures pin.
@@ -433,12 +433,13 @@ func TestSnapshotRefusesARootNameAboveALabel(t *testing.T) {
 func TestSnapshotRefusesANameTheCellCannotNamePerRoot(t *testing.T) {
 	in := snapshotInputs()["direct-manual"]
 	in.Apps = slices.Clone(in.Apps)
-	// shop-<app>-body-limit is the longest name the cell names per root.
-	in.Apps[0].Name = strings.Repeat("a", 39)
+	// shop-<app>-scaledobject, which the permanent scale chain gives every app, is the
+	// longest name the cell names per root.
+	in.Apps[0].Name = strings.Repeat("a", 37)
 	if _, err := RenderSnapshot(in); !errors.Is(err, ErrSnapshotInvalid) || !strings.Contains(err.Error(), "names it per root") {
-		t.Fatalf("a Middleware name of 55 characters: %v, want ErrSnapshotInvalid", err)
+		t.Fatalf("a ScaledObject name of 55 characters: %v, want ErrSnapshotInvalid", err)
 	}
-	in.Apps[0].Name = strings.Repeat("a", 38)
+	in.Apps[0].Name = strings.Repeat("a", 36)
 	mustSnapshot(t, in)
 }
 
@@ -453,19 +454,18 @@ func TestSnapshotRefusesAKindNoUnitHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := appSnapshot(scope, false, false, in.Apps[0], perApp[0], nil); err != nil {
+	if _, _, err := appSnapshot(scope, false, false, in.Apps[0], perApp[0]); err != nil {
 		t.Fatalf("the app's own documents: %v", err)
 	}
 	rollout := K8sDoc{Kind: "Rollout", Name: "shop-api-extra", YAML: "apiVersion: argoproj.io/v1alpha1\nkind: Rollout\nmetadata:\n  name: shop-api-extra\n"}
-	_, _, err = appSnapshot(scope, false, false, in.Apps[0], append(perApp[0], rollout), nil)
+	_, _, err = appSnapshot(scope, false, false, in.Apps[0], append(perApp[0], rollout))
 	if !errors.Is(err, ErrSnapshotInvalid) || !strings.Contains(err.Error(), "no unit holds a Rollout") {
 		t.Fatalf("want ErrSnapshotInvalid naming the Rollout, got %v", err)
 	}
 }
 
-// The interceptor's Service, which every app behind the interceptor shares, is one object of
-// the routes of the app with the smallest name among them, whatever the order of the apps.
-func TestSnapshotHangsTheSharedInterceptorServiceFromOneRoutesUnit(t *testing.T) {
+// The order of the apps does not change a snapshot's encoding.
+func TestSnapshotIgnoresTheOrderOfTheApps(t *testing.T) {
 	in := snapshotInputs()["direct-scale-to-zero"]
 	second := in.Apps[0]
 	second.Name = "aa-api"
@@ -473,19 +473,8 @@ func TestSnapshotHangsTheSharedInterceptorServiceFromOneRoutesUnit(t *testing.T)
 	in.Apps = append(slices.Clone(in.Apps), second)
 	reordered := in
 	reordered.Apps = []AppManifestInput{in.Apps[1], in.Apps[0]}
-	first := mustSnapshot(t, in)
-	if got := mustSnapshot(t, reordered); !bytes.Equal(first, got) {
+	if !bytes.Equal(mustSnapshot(t, in), mustSnapshot(t, reordered)) {
 		t.Fatal("the same apps in another order give another encoding")
-	}
-	var roots []string
-	for _, o := range decodeSnapshot(t, first).Objects {
-		meta, _ := o.Manifest["metadata"].(map[string]any)
-		if o.Manifest["kind"] == "Service" && meta["name"] == InterceptorService {
-			roots = append(roots, o.Root)
-		}
-	}
-	if want := resourceName(in.ProjectID, "aa-api") + "-routes"; len(roots) != 1 || roots[0] != want {
-		t.Fatalf("the interceptor's Service hangs from %v, want once from %s", roots, want)
 	}
 }
 

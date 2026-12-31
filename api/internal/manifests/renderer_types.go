@@ -24,7 +24,9 @@ type k8sDeployment struct {
 }
 
 type k8sDeploymentSpec struct {
-	Replicas                int                `json:"replicas"`
+	// Replicas is nil for a Deployment its canonical ScaledObject alone scales
+	// (RenderInput.PermanentScaleChain).
+	Replicas                *int               `json:"replicas,omitempty"`
 	ProgressDeadlineSeconds int                `json:"progressDeadlineSeconds,omitempty"`
 	MinReadySeconds         int                `json:"minReadySeconds,omitempty"`
 	Strategy                *k8sDeployStrategy `json:"strategy,omitempty"`
