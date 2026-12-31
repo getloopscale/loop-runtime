@@ -101,7 +101,7 @@ On(m) == m \in Mechanisms
 \* "worker"     the candidate's worker can fail
 \* "deadline"   the core ends an operation in flight without activating it (its
 \*              progress deadline, or a cancellation)
-\* "held"       another owner holds an object the candidate defers on the worker root
+\* "held"       another owner holds an object the candidate writes on the worker root
 \*              it shares with the confirmed revision, from before the certification,
 \*              and lets it go at some point or never
 \* "heldlate"   with "held": another owner can also take it while the candidate is in
@@ -1023,14 +1023,17 @@ Prepare ==
                                                 ELSE sc[u]]
                  /\ UNCHANGED att
        /\ urv' = [u \in Units |-> IF st[u] = "none" /\ u \in {s["srv"], s["wrk"]} THEN 1 ELSE urv[u]]
-       \* An object the candidate defers on the worker root it shares with the confirmed
-       \* revision may already be held by another owner (dconf). The cell defers objects
-       \* only on a root the confirmed revision has (sharedRoots): a fresh root, or one
-       \* reused from an abandoned candidate, defers nothing.
+       \* An object the candidate writes on the worker root it shares with the confirmed
+       \* revision may already be held by another owner (dconf). Only a root the confirmed
+       \* revision has is shared (sharedRoots): a fresh root, or one reused from an
+       \* abandoned candidate, is not.
        /\ \E c \in (IF On("held") /\ s["wrk"] = WrkOf(dec.confirmed) THEN BOOLEAN ELSE {FALSE}) :
             fl' = [fl EXCEPT !.dconf = c, !.dlate = FALSE, !.dseen = c]
-       \* A fresh worker root runs the candidate's values from its first object; one
-       \* the candidate reuses keeps the confirmed revision's until the confirmation.
+       \* A fresh worker root runs the candidate's values from its first object. On one
+       \* the candidate reuses, this module takes its values to land with the
+       \* confirmation: the cell's pass writes them earlier and the restore of an
+       \* abandoned candidate takes them back, with what only the candidate put there
+       \* (#1710), which DependentDelete.tla checks.
        /\ wk' = [wk EXCEPT !.bad = IF Feasible THEN @ ELSE @ \cup {s["wrk"]},
                            !.vals = IF fresh("wrk") THEN [@ EXCEPT ![s["wrk"]] = d] ELSE @]
   /\ auth' = [auth EXCEPT !.ver = @ + 1]
@@ -1500,11 +1503,12 @@ RollForward ==
   /\ UNCHANGED <<auth, core, plan, unitVars, cn, trafVars, scaleVars, barVars, secret, ns, fl>>
   /\ Mon
 
-\* A candidate that reuses the confirmed revision's worker root defers its
-\* values there: the restore could not take back an object only it has. The
-\* confirmation writes them from the candidate's own copy, in the step that names
-\* it confirmed (releaseapply.Applier.Confirm writes them before the record).
-\* Once the record names it, no later step of the revision writes them.
+\* The confirmation writes the candidate's values on a worker root it reuses from
+\* the candidate's own copy, in the step that names it confirmed
+\* (releaseapply.Applier.Confirm writes them before the record). Once the record
+\* names it, no later step of the revision writes them. The candidate's pass writes
+\* them first, and the restore of an abandoned candidate takes them back
+\* (DependentDelete.tla); this module leaves both steps out.
 CommitActivation ==
   /\ Open /\ dec.phase = "promoting" /\ dec.known = "confirmed"
   /\ wk.active = WrkOf(dec.candidate)
