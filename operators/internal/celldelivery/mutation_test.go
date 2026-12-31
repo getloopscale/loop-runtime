@@ -146,6 +146,15 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "a workload that would have no canary is delivered because of the cell", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "if r.Role != RoleServer || *r.MinReplicas == 0 {", To: "if false {"}},
 			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_worker_delivered_because_of_the_cell"},
+		{Name: "a worker or a server at zero is delivered because of the pause", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if *r.MinReplicas == 0 || r.Role != RoleServer {", To: "if false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_worker_delivered_because_of_the_pause"},
+		{Name: "a paused server runs beside a canary", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if paused != \"\" && len(canaryOf) > 0 {", To: "if paused != \"\" && len(canaryOf) > 0 && false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_paused_server_beside_a_canary"},
+		{Name: "a paused environment is not read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "\t\tcase DirectPaused:\n", To: "\t\tcase \"\":\n"}},
+			CaughtBy: []string{"TestAPausedEnvironmentDeliversItsServersDirectly"}, Cause: "a paused environment"},
 		{Name: "a cell both runs canaries and runs none", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "if cellLevel != \"\" && len(canaryOf) > 0 {", To: "if cellLevel != \"\" && len(canaryOf) > 0 && false {"}},
 			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_cell_that_runs_no_canary_beside_a_canary"},
