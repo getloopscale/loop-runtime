@@ -68,8 +68,8 @@ func TestRenderDeployment_DefaultReplicas(t *testing.T) {
 	// produces 50% (not 0%) availability during the kill window. To
 	// opt out set replicas: 1 in loopzero.yaml — see TestRenderDeployment_
 	// CustomReplicas for the explicit-override case.
-	if dep.Spec.Replicas != 2 {
-		t.Errorf("default replicas (HA): got %d, want 2", dep.Spec.Replicas)
+	if deploymentReplicaCount(t, dep) != 2 {
+		t.Errorf("default replicas (HA): got %d, want 2", deploymentReplicaCount(t, dep))
 	}
 }
 
@@ -87,8 +87,8 @@ func TestRenderDeployment_CustomReplicas(t *testing.T) {
 
 	dep := parseDeployment(t, mustRender(t, input))
 
-	if dep.Spec.Replicas != 3 {
-		t.Errorf("custom replicas: got %d, want 3", dep.Spec.Replicas)
+	if deploymentReplicaCount(t, dep) != 3 {
+		t.Errorf("custom replicas: got %d, want 3", deploymentReplicaCount(t, dep))
 	}
 }
 
@@ -230,8 +230,8 @@ func TestRenderDeployment_HPA_SetsReplicasToMin(t *testing.T) {
 
 	dep := parseDeployment(t, mustRender(t, input))
 
-	if dep.Spec.Replicas != 2 {
-		t.Errorf("with autoscaling, deployment replicas should equal minReplicas: got %d, want 2", dep.Spec.Replicas)
+	if deploymentReplicaCount(t, dep) != 2 {
+		t.Errorf("with autoscaling, deployment replicas should equal minReplicas: got %d, want 2", deploymentReplicaCount(t, dep))
 	}
 }
 
@@ -476,8 +476,8 @@ func TestRenderDeployment_ScaleToZero_DeploymentReplicasZero(t *testing.T) {
 
 	dep := parseDeployment(t, mustRender(t, input))
 
-	if dep.Spec.Replicas != 0 {
-		t.Errorf("with scale-to-zero, deployment replicas should be 0: got %d", dep.Spec.Replicas)
+	if deploymentReplicaCount(t, dep) != 0 {
+		t.Errorf("with scale-to-zero, deployment replicas should be 0: got %d", deploymentReplicaCount(t, dep))
 	}
 }
 
