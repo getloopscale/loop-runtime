@@ -9,11 +9,13 @@
 // on core) before it has a project, so its environment is born there. The team moves to Pro the
 // way a customer's does (UpgradeTeamToPro): starter allows 2 replicas. Then:
 //
-//  1. it deploys v1 of the probe app;
+//  1. it deploys v1 of the probe app, the journey's one build;
 //  2. it scales to 2 and 3. After each step the API reports that count, the active release is
 //     still v1's, and the cell runs exactly that many ready pods of the same Deployment;
-//  3. at 3 replicas it deploys v2 and rolls back. The rollback reactivates v1, the release v2
-//     superseded, and the environment keeps the scale of 3, in the API and in Ready pods;
+//  3. at 3 replicas it deploys v2 and rolls back. v2 is a redeploy of v1's source: the API
+//     reuses v1's image by digest (RedeployedTheSameImage), so v2 is a release of its own with
+//     nothing to build. v2 takes the saved scale of 3; the rollback reactivates v1, the release
+//     v2 superseded, and the environment keeps the scale of 3, in the API and in Ready pods;
 //  4. it scales back to 2;
 //  5. it pauses (POST /pause, under an Idempotency-Key). The API lists the environment paused
 //     with every component Paused, the canonical ScaledObject carries
@@ -26,8 +28,11 @@
 //     and a second resume answers 409 ENVIRONMENT_NOT_PAUSED.
 //
 // From step 2 to step 4 a RouteWatch asks the public URL for its version four times a second,
-// and every request must be answered 200 by the version that is serving: an error or any other
-// status fails the journey (JudgeRouteSwitch).
+// until the cell runs the step's scale on one Deployment, and every request must be answered 200
+// with v1's marker: an error or any other status fails the journey (JudgeRouteSwitch). v1 and
+// v2 run the same image and answer the same marker, so the watch proves no request failed
+// across the deploy and the rollback, and the API and the cell prove which release serves.
+// Which version answers after a switch is the cell operator rollback journey's to prove.
 //
 // Every wait has a named deadline, and the journey never deletes or edits a cell object itself.
 // At the end, whatever happened, it deletes the project, asks for the team's deletion, deletes
@@ -53,10 +58,10 @@ import (
 const (
 	// scalePauseProject is the account's one project.
 	scalePauseProject = "scale-pause"
-	// scalePauseBudget bounds the whole journey: two builds and releases, a rollback, four scale
-	// steps, the pause and its hold and the resume. It is a ceiling, not a measure: the waits
-	// that cannot be cut are the two builds, and every other step settles in seconds.
-	scalePauseBudget = 25 * time.Minute
+	// scalePauseBudget bounds the whole journey: one build, two releases and a rollback, four
+	// scale steps, the pause and its hold and the resume. It is a ceiling, not a measure: the
+	// build and the pauseHoldWindow are the long waits, and every other step settles in seconds.
+	scalePauseBudget = 12 * time.Minute
 	// proUpgradeTimeout bounds the wait for the engine to enforce Pro after the payment.
 	proUpgradeTimeout = 2 * time.Minute
 	// scaleStepTimeout bounds one change of the replica count, the new pods ready included.
@@ -88,7 +93,8 @@ var _ = Describe("Scale, pause and resume on an operator cell", Label("live", "d
 		tenantID  string
 		appURL    string
 		run       string
-		v1, v2    string
+		v1        string
+		v1Build   Build
 		v1Release string
 		releaseID string // the release that must stay active through a change of scale
 		workload  Workload
@@ -129,9 +135,10 @@ var _ = Describe("Scale, pause and resume on an operator cell", Label("live", "d
 		return scale, nil
 	}
 
-	// deploy builds version, waits until its release is ACTIVE and returns the release id and
-	// when the API was seen reporting it.
-	deploy := func(step, version string) (string, time.Time) {
+	// deploy submits a build of version, waits until its release is ACTIVE and returns the
+	// release id, when the API was seen reporting it, and the build. The probe app's bundle is
+	// the same bytes for the same version, so a second deploy of a version reuses its image.
+	deploy := func(step, version string) (string, time.Time, Build) {
 		GinkgoHelper()
 		manifest, err := ProbeAppManifest(scalePauseProject)
 		must(step+": the manifest", err)
@@ -146,8 +153,10 @@ var _ = Describe("Scale, pause and resume on an operator cell", Label("live", "d
 			}},
 		})
 		must(step+": submit the build", err)
-		must(step, WaitFor(ctx, "build "+buildID+" succeeds", buildTimeout, pollInterval, func(ctx context.Context) (bool, string) {
-			build, err := engine.GetBuild(ctx, buildID)
+		var build Build
+		must(step, WaitFor(ctx, "build "+buildID+" succeeds", buildTimeout, stepPoll, func(ctx context.Context) (bool, string) {
+			var err error
+			build, err = engine.GetBuild(ctx, buildID)
 			if err != nil {
 				return false, err.Error()
 			}
@@ -156,7 +165,8 @@ var _ = Describe("Scale, pause and resume on an operator cell", Label("live", "d
 			}
 			return BuildOutcome(build.Status) == "succeeded", "build status " + build.Status
 		}))
-		return activeRelease(ctx, engine, step+": the release of build "+buildID+" is ACTIVE", func(_, id string) bool { return id == buildID }, &appURL)
+		id, at := activeRelease(ctx, engine, step+": the release of build "+buildID+" is ACTIVE", func(_, id string) bool { return id == buildID }, &appURL)
+		return id, at, build
 	}
 
 	// watchFrom starts a watch of the public URL.
@@ -164,15 +174,13 @@ var _ = Describe("Scale, pause and resume on an operator cell", Label("live", "d
 		return WatchRoute(ctx, env.HTTPClient, appURL, routeWatchInterval, routeRequestTimeout)
 	}
 
-	// judge keeps a watch going for the steady window after switchedAt, stops it and fails the
-	// step on any request not answered 200 by from or to, or answered by from after switchedAt.
-	judge := func(step string, watch *RouteWatch, from, to string, switchedAt time.Time) {
+	// judge stops a watch and fails the step on any request not answered 200 with v1's marker.
+	// Each step calls it once the cell runs the step's scale on one Deployment, so the watch
+	// covers the whole change, the old pods going away included, with no fixed window.
+	judge := func(step string, watch *RouteWatch, since time.Time) {
 		GinkgoHelper()
-		if wait := time.Until(switchedAt.Add(routeSteadyWindow)); wait > 0 {
-			must(step+": keep watching", Pause(ctx, wait))
-		}
 		samples := watch.Stop()
-		must(step, JudgeRouteSwitch(samples, from, to, switchedAt))
+		must(step, JudgeRouteSwitch(samples, v1, v1, since))
 		By(fmt.Sprintf("%s: %s answered %d requests, none failed", step, appURL, len(samples)))
 	}
 
@@ -245,7 +253,7 @@ var _ = Describe("Scale, pause and resume on an operator cell", Label("live", "d
 		Expect(err).ToNot(HaveOccurred())
 		stripe := NewStripeTestMode(account)
 		run = fmt.Sprintf("%d", time.Now().UnixNano())
-		v1, v2 = "scale-v1-"+run, "scale-v2-"+run
+		v1 = "scale-v1-" + run
 
 		email := SinkAddress("scale-pause", time.Now())
 		password, err := NewPassword()
@@ -307,7 +315,7 @@ var _ = Describe("Scale, pause and resume on an operator cell", Label("live", "d
 	})
 
 	It("step 1: deploys v1 of the probe app on cell-1", func() {
-		v1Release, _ = deploy("step 1", v1)
+		v1Release, _, v1Build = deploy("step 1", v1)
 		releaseID = v1Release
 		var err error
 		workload, err = TenantDeployment(ctx, kubectl, operatorDeliveryCell, tenantID, ProbeApp)
@@ -320,16 +328,17 @@ var _ = Describe("Scale, pause and resume on an operator cell", Label("live", "d
 		started := time.Now()
 		scaleTo("step 2", 2)
 		scaleTo("step 2", rollbackKeptScale)
-		judge("step 2", watch, v1, v1, started)
+		judge("step 2", watch, started)
 	})
 
 	It("step 3: a deploy and a rollback keep the changed scale, with no failed request", func() {
 		watch := watchFrom()
-		v2Release, switchedAt := deploy("step 3: deploy v2", v2)
+		v2Release, switchedAt, v2Build := deploy("step 3: deploy v2", v1)
 		Expect(v2Release).ToNot(Equal(v1Release), "step 3: v2 has a release of its own")
-		judge("step 3: deploy v2", watch, v1, v2, switchedAt)
+		must("step 3: deploy v2", RedeployedTheSameImage(v1Build, v2Build, ProbeApp))
 		releaseID = v2Release
 		keepsScale("step 3: v2", rollbackKeptScale)
+		judge("step 3: deploy v2", watch, switchedAt)
 
 		watch = watchFrom()
 		reactivated, err := engine.Rollback(ctx, scalePauseProject, ProbeEnvironment)
@@ -337,16 +346,16 @@ var _ = Describe("Scale, pause and resume on an operator cell", Label("live", "d
 		Expect(reactivated).To(Equal(v1Release),
 			"step 3: the rollback target is the last release that was ACTIVE, v1's, which v2 superseded")
 		_, switchedAt = activeRelease(ctx, engine, "step 3: release "+v1Release+" is ACTIVE again", func(id, _ string) bool { return id == v1Release }, &appURL)
-		judge("step 3: roll back", watch, v2, v1, switchedAt)
 		releaseID = v1Release
 		keepsScale("step 3: the rollback", rollbackKeptScale)
+		judge("step 3: roll back", watch, switchedAt)
 	})
 
 	It("step 4: scales back to 2 with no failed request", func() {
 		watch := watchFrom()
 		started := time.Now()
 		scaleTo("step 4", persistedScale)
-		judge("step 4", watch, v1, v1, started)
+		judge("step 4", watch, started)
 	})
 
 	It("step 5: pauses with no pod left and a URL that answers paused without waking the app", func() {
@@ -445,7 +454,7 @@ func activeRelease(ctx context.Context, engine *Engine, step string, wanted func
 	GinkgoHelper()
 	var id string
 	var at time.Time
-	err := WaitFor(ctx, step, releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+	err := WaitFor(ctx, step, releaseTimeout, stepPoll, func(ctx context.Context) (bool, string) {
 		status, err := engine.Status(ctx, scalePauseProject, ProbeEnvironment)
 		if err != nil {
 			return false, err.Error()

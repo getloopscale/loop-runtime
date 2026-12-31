@@ -62,8 +62,8 @@
       "measured_on": "not measured yet: the journey is new and this is its own budget, 15 minutes (cellOperatorDeployBudget in infra/tests/livetest/dogfood); replace it with the longest of its first rounds"
     },
     "cells: scale-pause-resume": {
-      "seconds": 1500,
-      "measured_on": "not measured yet: the journey is new and this is its own budget, 25 minutes (scalePauseBudget in infra/tests/livetest/dogfood); replace it with the longest of its first rounds plus 30%"
+      "seconds": 420,
+      "measured_on": "not measured yet: an estimate of 420 s for one build of the probe app and its release (about 120 s, from build-cache-reuse and cell-operator-deploy on c2d2737), a redeploy that reuses the image, a rollback, four scale steps, the 60 s pause hold and the resume; replace it with the longest of its first rounds plus 30%"
     }
   }
 }
