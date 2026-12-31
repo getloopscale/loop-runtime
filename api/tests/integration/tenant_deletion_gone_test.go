@@ -33,6 +33,9 @@ const (
 	goneTeamAccount  = "acct-gone-team"
 	goneTeamKept     = "tn-gone-team-kept"
 	goneTeam         = "tn-gone-team-deleted"
+	// goneTeamService is the shared secret of a trusted service acting for a user, such as the
+	// console or the journeys, which call the API with X-Service-Auth.
+	goneTeamService = "gone-team-service-secret"
 )
 
 // tokenUsers authenticates a bearer token as the user it names.
@@ -54,6 +57,7 @@ func goneTeamRouter(t *testing.T) http.Handler {
 	crossTenant := &db.PgxAdapter{Pool: workerPool(t)}
 	return server.NewRouter(server.Config{
 		Logger: slog.Default(),
+		Auth:   mwauth.NewAuthenticator(mwauth.Config{ServiceSecret: goneTeamService}),
 		TokenValidator: tokenUsers{
 			"owner-token":    {UserID: goneTeamOwner, Email: goneTeamOwner + "@e2e.test"},
 			"stranger-token": {UserID: goneTeamStranger, Email: goneTeamStranger + "@e2e.test"},
@@ -167,6 +171,46 @@ func TestTenantDeletionOfAGoneTeamAnswers410ToTheUserWhoAskedForIt(t *testing.T)
 	if got.status != http.StatusGone || got.code != "TENANT_DELETED" {
 		t.Fatalf("once the team is gone GET %s answered the user who asked for its deletion %d %s, want 410 TENANT_DELETED",
 			deletion, got.status, got.body)
+	}
+}
+
+// askGoneTeamAsService asks as a trusted service acting for the user, with the shared secret and
+// the user and the team it names, as the console and the journeys do.
+func askGoneTeamAsService(t *testing.T, router http.Handler, path, userID string) goneTeamAnswer {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Header.Set("X-Service-Auth", goneTeamService)
+	req.Header.Set("X-Loop-Runtime-User-ID", userID)
+	req.Header.Set("X-Loop-Runtime-Email", userID+"@e2e.test")
+	req.Header.Set("X-Loop-Runtime-Tenant", goneTeam)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &refusal)
+	return goneTeamAnswer{status: rec.Code, code: refusal.Code, body: rec.Body.String()}
+}
+
+// A service acting for the user gets the same answers: on staging the journeys ask this way, and
+// a route that took only a user's token refused them with 401.
+func TestTenantDeletionOfAGoneTeamAnswersAServiceActingForAUserAsItAnswersTheUser(t *testing.T) {
+	router := goneTeamRouter(t)
+	goneTeamSeed(t)
+	deletion := "/api/v1/tenants/" + goneTeam + "/deletion"
+
+	if got := askGoneTeam(t, router, http.MethodDelete, "/api/v1/tenants/"+goneTeam, "owner-token"); got.status != http.StatusAccepted {
+		t.Fatalf("the owner's DELETE answered %d %s, want 202", got.status, got.body)
+	}
+	if got := askGoneTeamAsService(t, router, deletion, goneTeamOwner); got.status != http.StatusOK || !strings.Contains(got.body, `"pending_deletion"`) {
+		t.Fatalf("during the grace period GET %s for the owner answered %d %s, want 200 pending_deletion", deletion, got.status, got.body)
+	}
+	purgeGoneTeam(t)
+	if got := askGoneTeamAsService(t, router, deletion, goneTeamOwner); got.status != http.StatusGone || got.code != "TENANT_DELETED" {
+		t.Fatalf("once the team is gone GET %s for the owner answered %d %s, want 410 TENANT_DELETED", deletion, got.status, got.body)
+	}
+	if got := askGoneTeamAsService(t, router, deletion, goneTeamStranger); got.status != http.StatusForbidden || got.code != "TENANT_NOT_FOUND" {
+		t.Fatalf("once the team is gone GET %s for the stranger answered %d %s, want 403 TENANT_NOT_FOUND", deletion, got.status, got.body)
 	}
 }
 
