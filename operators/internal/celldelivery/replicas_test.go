@@ -38,8 +38,8 @@ var (
 )
 
 // The apply of an autoscaled Deployment declares its replicas until another writer set them
-// through an update, the HPA through /scale; from then on the field is that writer's. A
-// Deployment without a ScaledObject keeps its replicas whatever wrote them.
+// through an update, the HPA through /scale; from then on the field is that writer's, with a
+// ScaledObject in the revision or without one (the HPA of a candidate being given up).
 func TestTheReplicasOfAnAutoscaledDeploymentGoToTheWriterThatScaledIt(t *testing.T) {
 	scaled := map[string]string{"web": "web"}
 	cases := map[string]struct {
@@ -50,8 +50,10 @@ func TestTheReplicasOfAnAutoscaledDeploymentGoToTheWriterThatScaledIt(t *testing
 		"created by the apply":               {"web", "web", nil, true},
 		"replicas the apply owns alone":      {"web", "web", liveManagedBy(appliedReplicas, statusOnly), true},
 		"replicas the HPA wrote":             {"web", "web", liveManagedBy(appliedReplicas, scaledReplicas), false},
-		"a Deployment without ScaledObject":  {"jobs", "jobs", liveManagedBy(appliedReplicas, scaledReplicas), true},
-		"another Deployment of the workload": {"web", "other", liveManagedBy(appliedReplicas, scaledReplicas), true},
+		"a Deployment without ScaledObject":  {"jobs", "jobs", liveManagedBy(appliedReplicas), true},
+		"another Deployment of the workload": {"web", "other", liveManagedBy(appliedReplicas), true},
+		// The HPA of a candidate being given up: the restore leaves them, as the guard does.
+		"a Deployment without ScaledObject the HPA scaled": {"jobs", "jobs", liveManagedBy(appliedReplicas, scaledReplicas), false},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

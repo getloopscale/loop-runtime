@@ -354,11 +354,12 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	return sooner(certified, retired), nil
 }
 
-// leaveReplicas drops the replicas of a Deployment a ScaledObject scales (scaled, by root)
-// when the live one already runs, so a write of the root leaves them to the autoscaler.
+// leaveReplicas prepares the replicas of a Deployment as celldelivery.LeaveReplicasToTheAutoscaler
+// decides on the live one: left to the autoscaler that set them, of a ScaledObject of the root
+// (scaled, by root) or of a candidate being given up, so a write of the root leaves them to it.
 // The write and its dry run prepare the object the same way.
 func (a *Applier) leaveReplicas(ctx context.Context, obj *unstructured.Unstructured, root string, scaled map[string]string) error {
-	if scaled[root] != obj.GetName() || obj.GetKind() != "Deployment" {
+	if obj.GetKind() != "Deployment" {
 		return nil
 	}
 	live := &appsv1.Deployment{}
