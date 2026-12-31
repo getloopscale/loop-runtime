@@ -445,7 +445,9 @@ data_plane_keys() {
 core_helmfile() {
   local release="$1"
   shift
-  [[ -n $release ]] && grep -v '^#' "$HERE/core-selectors.txt" | grep -qxF -- "$release" ||
+  local selectors
+  selectors=$(grep -v '^#' "$HERE/core-selectors.txt") || fail "infra/prod-host/core-selectors.txt names no release"
+  [[ -n $release ]] && grep -qxF -- "$release" <<< "$selectors" ||
     fail "'$release' is not a release prod-host syncs (infra/prod-host/core-selectors.txt)"
   PATH="$TOOLS:$PATH" KUBECONFIG="$CONFIG_DIR/k3s.yaml" LOOP_RUNTIME_CORE_CONTEXT=default \
     HELM_CACHE_HOME="$HELM_HOME/cache" HELM_CONFIG_HOME="$HELM_HOME/config" \
