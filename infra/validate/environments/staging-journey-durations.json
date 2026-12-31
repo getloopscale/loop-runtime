@@ -60,6 +60,10 @@
     "cells: cell-operator-deploy": {
       "seconds": 900,
       "measured_on": "not measured yet: the journey is new and this is its own budget, 15 minutes (cellOperatorDeployBudget in infra/tests/livetest/dogfood); replace it with the longest of its first rounds"
+    },
+    "cells: scale-pause-resume": {
+      "seconds": 1500,
+      "measured_on": "not measured yet: the journey is new and this is its own budget, 25 minutes (scalePauseBudget in infra/tests/livetest/dogfood); replace it with the longest of its first rounds plus 30%"
     }
   }
 }
