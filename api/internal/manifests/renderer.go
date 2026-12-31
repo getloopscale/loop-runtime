@@ -196,9 +196,11 @@ type RenderInput struct {
 	// Paused renders the environment paused (slice 3 of the operator plan): every app's
 	// canonical ScaledObject carries cellapi.PausedReplicasAnnotation at
 	// cellapi.PausedReplicas, and every route of the environment leads to the
-	// cellapi.PausedServiceName Service. Only the operator's snapshot (RenderSnapshot) reads
-	// it; the delivery renderer sets it from the environment's pause
-	// (ports.DeliveryPauseState.Effective) and the changes the starting operation carries.
+	// cellapi.PausedServiceName Service, which the cell keeps. It needs PermanentScaleChain,
+	// which gives every app that ScaledObject. Only the operator's snapshot
+	// (RenderSnapshot) is rendered with it; the delivery renderer sets it from the
+	// environment's pause (ports.DeliveryPauseState.Effective) and the changes the starting
+	// operation carries.
 	Paused bool
 
 	// PermanentScaleChain renders the canonical ScaledObject for every workload, a fixed
@@ -264,6 +266,12 @@ func renderAppDocs(input RenderInput, pinSecrets bool) ([][]K8sDoc, []K8sDoc, er
 	if input.Plan == "" {
 		return nil, nil, fmt.Errorf("manifests.Render: Plan is required: resolve it with ResolvePlan, so every render of a release names the same PriorityClass (#682)")
 	}
+	if input.Paused && !input.PermanentScaleChain {
+		return nil, nil, fmt.Errorf("manifests.Render: Paused needs PermanentScaleChain: only the canonical ScaledObject of every app holds it at zero, and only the paused Service takes its routes")
+	}
+	if input.PermanentScaleChain && input.ProgressiveDelivery {
+		return nil, nil, fmt.Errorf("manifests.Render: PermanentScaleChain is the direct path's: an Argo Rollout is scaled by an HPA of its own, not by the canonical ScaledObject")
+	}
 	for _, app := range input.Apps {
 		if app.Type == ServiceTypeRun {
 			return nil, nil, fmt.Errorf("%w: app %q", ErrRunRendered, app.Name)
@@ -287,7 +295,7 @@ func renderAppDocs(input RenderInput, pinSecrets bool) ([][]K8sDoc, []K8sDoc, er
 		if !appIsRouted(app.Type) {
 			render = renderWorkerApp
 		}
-		raw, err := render(scope, app)
+		raw, err := render(scope, chainedApp(input, app))
 		if err != nil {
 			return nil, nil, fmt.Errorf("manifests: app %q: %w", app.Name, err)
 		}

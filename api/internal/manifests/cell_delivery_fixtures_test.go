@@ -25,7 +25,8 @@ const fixtureDigest = "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0
 // cellDeliveryModalities are the renders the fixtures hold, one per modality
 // combination the matrix names: direct and canary delivery, each with manual,
 // autoscaled and scale-to-zero scaling (a canary that scales to zero hands its
-// HPA from the Rollout to KEDA), and a worker.
+// HPA from the Rollout to KEDA), a worker, and a fixed app on the permanent scale
+// chain, running and paused.
 func cellDeliveryModalities() map[string]RenderInput {
 	server := func(scaling *AutoscalingConfig) []AppManifestInput {
 		return []AppManifestInput{{
@@ -53,7 +54,15 @@ func cellDeliveryModalities() map[string]RenderInput {
 		return in
 	}
 	hpa := &AutoscalingConfig{MinReplicas: 2, MaxReplicas: 5, TargetCPU: 70, TargetMemory: 80}
+	// The operator's snapshot scales every app by its canonical ScaledObject and holds the
+	// paused Service (RenderSnapshot); direct-paused is the same environment paused.
+	chained := input("direct-chain", false, server(nil))
+	chained.PermanentScaleChain = true
+	paused := input("direct-paused", false, server(nil))
+	paused.PermanentScaleChain, paused.Paused = true, true
 	return map[string]RenderInput{
+		"direct-chain":         chained,
+		"direct-paused":        paused,
 		"direct-manual":        input("direct-manual", false, server(nil)),
 		"direct-autoscaled":    input("direct-auto", false, server(hpa)),
 		"direct-scale-to-zero": input("direct-zero", false, server(&AutoscalingConfig{MinReplicas: 0, MaxReplicas: 3})),

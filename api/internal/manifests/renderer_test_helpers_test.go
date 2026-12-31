@@ -18,3 +18,13 @@ func mustRender(t *testing.T, input RenderInput) string {
 	}
 	return out
 }
+
+// deploymentReplicaCount is the replica count a rendered Deployment carries; the render fails
+// the test when it carries none.
+func deploymentReplicaCount(t *testing.T, d k8sDeployment) int {
+	t.Helper()
+	if d.Spec.Replicas == nil {
+		t.Fatalf("Deployment %s carries no replicas", d.Metadata.Name)
+	}
+	return *d.Spec.Replicas
+}
