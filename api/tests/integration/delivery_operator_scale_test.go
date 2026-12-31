@@ -208,8 +208,28 @@ func (f operatorScaleFixture) paused(t *testing.T) {
 	f.ended(t, answer.OperationID, ports.DeliveryTransitionSucceeded)
 }
 
-// A deploy and a rollback of a paused environment render it paused when they are asked for:
-// neither resumes it in silence.
+// renderedRevision runs a pass of the decision worker and returns the revision the operation
+// holds then: an operation asked for with a snapshot of a configuration version that no longer
+// holds is rendered when it starts.
+func (f operatorScaleFixture) renderedRevision(t *testing.T, operationID string) int64 {
+	t.Helper()
+	if _, err := f.worker.Pass(context.Background()); err != nil {
+		t.Fatalf("decision pass: %v", err)
+	}
+	var revision *int64
+	if err := f.admin.QueryRow(context.Background(), `SELECT revision FROM delivery_operations
+		WHERE environment_uid = $1 AND operation_id = $2`, f.env.UID, operationID).Scan(&revision); err != nil {
+		t.Fatalf("operation %s: %v", operationID, err)
+	}
+	if revision == nil {
+		t.Fatalf("operation %s has no revision after a decision pass", operationID)
+	}
+	return *revision
+}
+
+// A deploy and a rollback of a paused environment are rendered paused: neither resumes it in
+// silence. The pause raised the environment's configuration version, so the outbox drops the
+// snapshot each was asked with and the decision worker renders it when it starts.
 func TestADeployAndARollbackOfAPausedEnvironmentStayPaused(t *testing.T) {
 	f := newOperatorScaleFixture(t)
 	v1 := f.deployed(t, "v1", ports.DeliveryTransitionSucceeded)
@@ -240,20 +260,19 @@ func TestADeployAndARollbackOfAPausedEnvironmentStayPaused(t *testing.T) {
 	if paused == unpaused {
 		t.Fatal("the paused render is the unpaused one: the render does not tell a pause apart")
 	}
-	if got := f.revisionSnapshotDigest(t, f.env, answer.Revision); got != paused {
-		t.Fatalf("the deploy's revision %d holds %s, want the paused render %s (unpaused is %s)", answer.Revision, got, paused, unpaused)
+	deployRevision := f.renderedRevision(t, answer.OperationID)
+	if got := f.revisionSnapshotDigest(t, f.env, deployRevision); got != paused {
+		t.Fatalf("the deploy's revision %d holds %s, want the paused render %s (unpaused is %s)", deployRevision, got, paused, unpaused)
 	}
 	f.ended(t, answer.OperationID, ports.DeliveryTransitionSucceeded)
 
 	if _, err := f.orch.Rollback(asTenant(doutTenant), f.rollbackTo(v1)); err != nil {
 		t.Fatalf("rollback of a paused environment: %v", err)
 	}
-	_, _, _, revision := f.rollbackOperation(t)
+	rollbackID, _, _, _ := f.rollbackOperation(t)
+	rollbackRevision := f.renderedRevision(t, rollbackID)
 	paused, unpaused = pausedRender(v1)
-	if revision == nil {
-		t.Fatal("the rollback has no revision")
-	}
-	if got := f.revisionSnapshotDigest(t, f.env, *revision); got != paused {
-		t.Fatalf("the rollback's revision %d holds %s, want v1's paused render %s (unpaused is %s)", *revision, got, paused, unpaused)
+	if got := f.revisionSnapshotDigest(t, f.env, rollbackRevision); got != paused {
+		t.Fatalf("the rollback's revision %d holds %s, want v1's paused render %s (unpaused is %s)", rollbackRevision, got, paused, unpaused)
 	}
 }
