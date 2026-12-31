@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 )
@@ -278,4 +279,139 @@ func TestACondemnedUIDLeavesTheRecordOnlyOnceGone(t *testing.T) {
 
 func condemnation(env string, live *unstructured.Unstructured, root types.UID) barrier.Condemned {
 	return barrier.Condemned{Version: "v1", Resource: "configmaps", Namespace: env, Name: live.GetName(), UID: live.GetUID(), Owner: root}
+}
+
+// A leader of an operator from before condemnations (a rollback) leads between two that know
+// them. It refuses no apply of a condemned UID and finishes no deletion, so it may have kept
+// the object a revision of its own declares; it leaves the condemned keys as they were, as
+// keys it does not know. The next leader that knows them releases them instead of finishing
+// their deletions: a prune that still finds the object undeclared condemns it again, on a
+// decision of its own.
+func TestALeaderAfterARollbackReleasesTheCondemnationsItCannotTrust(t *testing.T) {
+	env := environment(t, "condemned-rollback")
+	ctx := context.Background()
+	w := writer(t, env)
+	root := owner(t, env, "root")
+	live := dependent(t, w, env, "dep", root)
+	if err := adminStore().Condemn(ctx, env, 1, condemnation(env, live, root)); err != nil {
+		t.Fatal(err)
+	}
+	// The older operator takes over: it writes its generation and keeps every key it does not
+	// know as it is.
+	cm := &corev1.ConfigMap{}
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: platformNamespace, Name: barrier.Name(env)}, cm); err != nil {
+		t.Fatal(err)
+	}
+	cm.Data["generation"] = "2"
+	if err := admin.Update(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+	// The operator that knows condemnations comes back as generation 3.
+	if err := adminStore().Advance(ctx, env, 3); err != nil {
+		t.Fatal(err)
+	}
+	w.Generation = 3
+	left, err := w.FinishCondemned(ctx)
+	if err != nil || len(left) != 0 {
+		t.Fatalf("finish after a rollback: left %v, %v; want nothing left", left, err)
+	}
+	if !exists(t, env, "dep") {
+		t.Fatal("the leader after the rollback deleted an object the older operator may have kept for its revision")
+	}
+	if c := condemned(t, env); len(c) != 0 {
+		t.Fatalf("condemned %v, want the condemnations of before the rollback released", c)
+	}
+}
+
+// A leader that takes over from one that knows condemnations finishes them: only a leader
+// that ignores them makes them untrustworthy.
+func TestALeaderAfterAnotherThatKnowsCondemnationsFinishesThem(t *testing.T) {
+	env := environment(t, "condemned-takeover")
+	ctx := context.Background()
+	w := writer(t, env)
+	root := owner(t, env, "root")
+	live := dependent(t, w, env, "dep", root)
+	if err := adminStore().Condemn(ctx, env, 1, condemnation(env, live, root)); err != nil {
+		t.Fatal(err)
+	}
+	if err := adminStore().Advance(ctx, env, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := adminStore().Advance(ctx, env, 3); err != nil {
+		t.Fatal(err)
+	}
+	w.Generation = 3
+	if left, err := w.FinishCondemned(ctx); err != nil || len(left) != 0 {
+		t.Fatalf("finish after two takeovers: left %v, %v; want nothing left", left, err)
+	}
+	if exists(t, env, "dep") {
+		t.Fatal("the condemned object is still there after two leaders that know condemnations")
+	}
+}
+
+// A leader whose generation is no longer the current one finishes no condemnation: the leader
+// after it may be an operator from before condemnations that kept the object.
+func TestAStaleLeaderFinishesNoCondemnation(t *testing.T) {
+	env := environment(t, "condemned-stale-finish")
+	ctx := context.Background()
+	w := writer(t, env)
+	root := owner(t, env, "root")
+	live := dependent(t, w, env, "dep", root)
+	if err := adminStore().Condemn(ctx, env, 1, condemnation(env, live, root)); err != nil {
+		t.Fatal(err)
+	}
+	if err := adminStore().Advance(ctx, env, 2); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := w.FinishCondemned(ctx); !errors.Is(err, barrier.ErrStaleGeneration) || len(left) != 0 {
+		t.Fatalf("finish by generation 1 under generation 2: left %v, %v; want ErrStaleGeneration", left, err)
+	}
+	if !exists(t, env, "dep") {
+		t.Fatal("a stale leader deleted a condemned object")
+	}
+}
+
+// A deletion already under way when an operator from before condemnations took over is still
+// waited for by the leader after it: the condemnation stays, untrusted, until the object is
+// gone, and no apply keeps the object meanwhile.
+func TestALeaderAfterARollbackWaitsForADeletionUnderWay(t *testing.T) {
+	env := environment(t, "condemned-rollback-terminating")
+	ctx := context.Background()
+	w := writer(t, env)
+	root := owner(t, env, "root")
+	live := dependent(t, w, env, "dep", root, "barrier-test.runtime.getloopscale.com/keep")
+	if gone, err := w.Delete(ctx, live, root); err != nil || gone {
+		t.Fatalf("delete of an object a finalizer keeps: gone %v, %v; want not gone yet", gone, err)
+	}
+	cm := &corev1.ConfigMap{}
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: platformNamespace, Name: barrier.Name(env)}, cm); err != nil {
+		t.Fatal(err)
+	}
+	cm.Data["generation"] = "2"
+	if err := admin.Update(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+	if err := adminStore().Advance(ctx, env, 3); err != nil {
+		t.Fatal(err)
+	}
+	w.Generation = 3
+	if left, err := w.FinishCondemned(ctx); err != nil || len(left) != 1 {
+		t.Fatalf("finish after a rollback while the object terminates: left %v, %v; want it waited for", left, err)
+	}
+	again := desired(env, "dep", map[string]any{"a": "1"})
+	again.SetOwnerReferences(live.GetOwnerReferences())
+	if _, err := w.Apply(ctx, again, stableManager); !errors.Is(err, barrier.ErrCondemned) {
+		t.Fatalf("apply of the terminating object after the rollback: %v, want ErrCondemned", err)
+	}
+	kept := liveConfigMap(t, env, "dep")
+	kept.SetFinalizers(nil)
+	if err := admin.Update(ctx, kept); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := w.FinishCondemned(ctx); err != nil || len(left) != 0 {
+		t.Fatalf("finish once the object is gone: left %v, %v; want none", left, err)
+	}
+	if c := condemned(t, env); len(c) != 0 {
+		t.Fatalf("condemned %v, want the UID cleared once gone", c)
+	}
 }
