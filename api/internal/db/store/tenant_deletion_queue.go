@@ -37,10 +37,14 @@ func (q *PostgresTenantDeletionQueue) ClaimDue(ctx context.Context, batch int32,
 	}
 	out := make([]ports.TenantDeletionClaim, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, ports.TenantDeletionClaim{
+		c := ports.TenantDeletionClaim{
 			TenantID: r.TenantID, RequestedBy: r.RequestedBy, Reason: r.Reason, Force: r.Force,
 			Attempts: int(r.AttemptCount), StartedAt: r.StartedAt.Time, LeaseToken: pgtypeUUIDToString(r.LeaseToken),
-		})
+		}
+		if r.RequestedByUserID != nil {
+			c.RequestedByUserID = *r.RequestedByUserID
+		}
+		out = append(out, c)
 	}
 	return out, nil
 }
@@ -197,6 +201,7 @@ func (q *PostgresTenantDeletionQueue) Purge(ctx context.Context, c ports.TenantD
 	}
 	if _, err := gen.InsertTenantTombstone(ctx, tx, generated.InsertTenantTombstoneParams{
 		TenantID: c.TenantID, TenantSlug: slug, RequestedBy: c.RequestedBy, Reason: c.Reason, ResourcesCleaned: cleaned,
+		RequestedByUserID: dbconv.StringEmptyToNilPtr(c.RequestedByUserID),
 	}); err != nil {
 		return nil, fmt.Errorf("tenant deletion queue: write the tombstone of %s: %w", c.TenantID, err)
 	}

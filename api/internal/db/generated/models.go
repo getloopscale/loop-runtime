@@ -893,34 +893,36 @@ type TenantMember struct {
 }
 
 type TenantTombstone struct {
-	TenantID         string             `json:"tenant_id"`
-	TenantSlug       string             `json:"tenant_slug"`
-	DeletedAt        pgtype.Timestamptz `json:"deleted_at"`
-	RequestedBy      string             `json:"requested_by"`
-	Reason           string             `json:"reason"`
-	ResourcesCleaned []byte             `json:"resources_cleaned"`
-	ResourcesFailed  []byte             `json:"resources_failed"`
-	AnonymizedAt     pgtype.Timestamptz `json:"anonymized_at"`
+	TenantID          string             `json:"tenant_id"`
+	TenantSlug        string             `json:"tenant_slug"`
+	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
+	RequestedBy       string             `json:"requested_by"`
+	Reason            string             `json:"reason"`
+	ResourcesCleaned  []byte             `json:"resources_cleaned"`
+	ResourcesFailed   []byte             `json:"resources_failed"`
+	AnonymizedAt      pgtype.Timestamptz `json:"anonymized_at"`
+	RequestedByUserID *string            `json:"requested_by_user_id"`
 }
 
 type TenantsPendingDeletion struct {
-	TenantID      string             `json:"tenant_id"`
-	RequestedAt   pgtype.Timestamptz `json:"requested_at"`
-	RequestedBy   string             `json:"requested_by"`
-	Reason        string             `json:"reason"`
-	GraceUntil    pgtype.Timestamptz `json:"grace_until"`
-	Force         bool               `json:"force"`
-	AttemptCount  int32              `json:"attempt_count"`
-	LastError     *string            `json:"last_error"`
-	LastErrorAt   pgtype.Timestamptz `json:"last_error_at"`
-	State         string             `json:"state"`
-	Step          string             `json:"step"`
-	StartedAt     pgtype.Timestamptz `json:"started_at"`
-	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
-	LeaseUntil    pgtype.Timestamptz `json:"lease_until"`
-	LeaseToken    pgtype.UUID        `json:"lease_token"`
-	LastErrorCode *string            `json:"last_error_code"`
-	LastErrorKind *string            `json:"last_error_kind"`
+	TenantID          string             `json:"tenant_id"`
+	RequestedAt       pgtype.Timestamptz `json:"requested_at"`
+	RequestedBy       string             `json:"requested_by"`
+	Reason            string             `json:"reason"`
+	GraceUntil        pgtype.Timestamptz `json:"grace_until"`
+	Force             bool               `json:"force"`
+	AttemptCount      int32              `json:"attempt_count"`
+	LastError         *string            `json:"last_error"`
+	LastErrorAt       pgtype.Timestamptz `json:"last_error_at"`
+	State             string             `json:"state"`
+	Step              string             `json:"step"`
+	StartedAt         pgtype.Timestamptz `json:"started_at"`
+	NextAttemptAt     pgtype.Timestamptz `json:"next_attempt_at"`
+	LeaseUntil        pgtype.Timestamptz `json:"lease_until"`
+	LeaseToken        pgtype.UUID        `json:"lease_token"`
+	LastErrorCode     *string            `json:"last_error_code"`
+	LastErrorKind     *string            `json:"last_error_kind"`
+	RequestedByUserID *string            `json:"requested_by_user_id"`
 }
 
 type UsageRecord struct {

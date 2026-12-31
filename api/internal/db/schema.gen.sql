@@ -5690,7 +5690,8 @@ CREATE TABLE public.tenant_tombstones (
     reason text NOT NULL,
     resources_cleaned jsonb DEFAULT '{}'::jsonb NOT NULL,
     resources_failed jsonb,
-    anonymized_at timestamp with time zone
+    anonymized_at timestamp with time zone,
+    requested_by_user_id text
 );
 
 ALTER TABLE ONLY public.tenant_tombstones FORCE ROW LEVEL SECURITY;
@@ -5730,6 +5731,7 @@ CREATE TABLE public.tenants_pending_deletion (
     lease_token uuid,
     last_error_code text,
     last_error_kind text,
+    requested_by_user_id text,
     CONSTRAINT tenants_pending_deletion_last_error_kind_check CHECK ((last_error_kind = ANY (ARRAY['waiting'::text, 'error'::text]))),
     CONSTRAINT tenants_pending_deletion_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'deleting'::text])))
 );

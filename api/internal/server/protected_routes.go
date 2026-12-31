@@ -427,7 +427,26 @@ func registerTenantRoutes(r chi.Router, cfg Config, ch routeChains) {
 		WithScheduler(cfg.TenantDeletionScheduler)
 	r.With(ch.limited(audited("tenant.deleted", "tenant"))...).Delete("/api/v1/tenants/{id}", h.Delete)
 	r.With(ch.limited(audited("tenant.restored", "tenant"))...).Post("/api/v1/tenants/{id}/restore", h.Restore)
-	r.Get("/api/v1/tenants/{id}/deletion", h.Deletion)
+}
+
+// registerTenantDeletionStatusRoute mounts GET /api/v1/tenants/{id}/deletion outside the routes
+// that resolve the caller's team: the handler authorizes the caller against the team in the path,
+// which the purge may have removed with every membership (#2030). The user who asked for the
+// deletion learns the team is gone, and anyone else learns nothing of it.
+func registerTenantDeletionStatusRoute(r chi.Router, cfg Config, authn *mwauth.Authenticator) {
+	if cfg.TenantDeletionStore == nil || cfg.TokenValidator == nil || cfg.MemberStore == nil {
+		return
+	}
+	h := tenantshttp.NewTenantHandler(cfg.TenantDeletionStore, cfg.Logger, cfg.Auth.ValidateAdminAPIKey, cfg.TenantDeletionGracePeriod).
+		WithMembers(cfg.MemberStore)
+	r.Group(func(r chi.Router) {
+		r.Use(authn.IdentityOnly(cfg.TokenValidator))
+		r.Use(mwaudit.AuditLog(cfg.Logger, cfg.AuditWriter))
+		if cfg.Guards.RateLimiter != nil {
+			r.Use(cfg.Guards.RateLimiter.ReadMiddleware())
+		}
+		r.Get("/api/v1/tenants/{id}/deletion", h.Deletion)
+	})
 }
 
 // registerBillingRoutes: T1.6 (find_billing_route_not_wired).

@@ -261,6 +261,8 @@ func NewRouter(cfg Config) *chi.Mux {
 		r.Get(artifactshttp.ContentRoute, cfg.Artifacts.Content.Serve)
 	}
 
+	registerTenantDeletionStatusRoute(r, cfg, authn)
+
 	// Protected routes (auth required)
 	//
 	// The router's widest surface: turned off, EVERY client route disappears at

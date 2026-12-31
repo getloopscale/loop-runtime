@@ -111,9 +111,9 @@ WHERE tenant_id = ANY($1::text[]);
 -- (matches legacy behavior). Callers immediately GetPendingDeletion to
 -- read back the canonical record.
 INSERT INTO tenants_pending_deletion
-  (tenant_id, requested_by, reason, grace_until, force)
+  (tenant_id, requested_by, reason, grace_until, force, requested_by_user_id)
 VALUES
-  ($1, $2, $3, $4, $5)
+  ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (tenant_id) DO NOTHING;
 
 -- name: CancelPendingDeletion :execrows
@@ -159,7 +159,7 @@ WHERE tenant_id IN (
     LIMIT @batch
     FOR UPDATE SKIP LOCKED
 )
-RETURNING tenant_id, requested_by, reason, force, attempt_count, started_at, lease_token;
+RETURNING tenant_id, requested_by, requested_by_user_id, reason, force, attempt_count, started_at, lease_token;
 
 -- name: SetTenantDeletionStep :execrows
 UPDATE tenants_pending_deletion SET step = @step
@@ -238,16 +238,16 @@ DELETE FROM usage_records WHERE tenant_id = @tenant_id;
 -- The tombstone of a purge, in the purge's transaction. RETURNING says whether this
 -- transaction wrote it: a tenant is purged once.
 INSERT INTO tenant_tombstones
-  (tenant_id, tenant_slug, requested_by, reason, resources_cleaned, resources_failed)
+  (tenant_id, tenant_slug, requested_by, requested_by_user_id, reason, resources_cleaned, resources_failed)
 VALUES
-  (@tenant_id, @tenant_slug, @requested_by, @reason, @resources_cleaned, NULL)
+  (@tenant_id, @tenant_slug, @requested_by, @requested_by_user_id, @reason, @resources_cleaned, NULL)
 RETURNING tenant_id, deleted_at;
 
 -- name: GetTenantSlug :one
 SELECT slug FROM tenants WHERE id = @tenant_id;
 
 -- name: GetTenantTombstone :one
-SELECT tenant_id, deleted_at, reason FROM tenant_tombstones WHERE tenant_id = @tenant_id;
+SELECT tenant_id, deleted_at, reason, requested_by_user_id FROM tenant_tombstones WHERE tenant_id = @tenant_id;
 
 -- name: CountTenantProjects :one
 SELECT count(*)::bigint FROM projects WHERE tenant_id = @tenant_id;

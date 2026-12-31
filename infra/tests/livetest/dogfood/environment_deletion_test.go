@@ -470,10 +470,11 @@ func TestTenantDeletionStatusReadsEachState(t *testing.T) {
 	}
 }
 
-// Once the team is gone its deletion answers 410 TENANT_DELETED: that is deleted too.
+// Once the team is gone its deletion answers the user who asked for it 410 TENANT_DELETED, with
+// the body api/internal/tenants/tenantshttp writes: that is deleted too (#2030).
 func TestTenantDeletionStatusReadsGoneAsDeleted(t *testing.T) {
 	stub, env := newEngineStub(t)
-	stub.answers[tenantDeletionKey] = stubAnswer{410, `{"code":"TENANT_DELETED"}`}
+	stub.answers[tenantDeletionKey] = stubAnswer{410, `{"code":"TENANT_DELETED","message":"This team was deleted; its deletion is complete.","id":"tn-1","status":"deleted","completed_at":"2026-12-31T18:04:17Z"}`}
 	got, err := NewEngine(env, "token-1").TenantDeletionStatus(context.Background(), "tn-1")
 	if err != nil || got != "deleted" {
 		t.Errorf("TenantDeletionStatus = %q, %v, want deleted", got, err)
@@ -485,6 +486,9 @@ func TestTenantDeletionStatusRefusesWhatItDoesNotKnow(t *testing.T) {
 		"unknown state": {200, `{"status":"archived"}`},
 		"another 410":   {410, `{"code":"GONE"}`},
 		"a 404":         {404, `{"code":"TENANT_NOT_FOUND"}`},
+		// What the API answers a caller who does not belong to the team, existing or gone: never
+		// the end of a deletion (#2030).
+		"a 403 to a non-member": {403, `{"code":"TENANT_NOT_FOUND","message":"You are not a member of the requested team"}`},
 	} {
 		stub, env := newEngineStub(t)
 		stub.answers[tenantDeletionKey] = answer
