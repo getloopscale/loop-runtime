@@ -17,9 +17,10 @@ import (
 )
 
 // ErrDeletionWaiting is an attempt that stopped because the deletion waits on something
-// other processes finish: the environment's workflow runs to settle, or its cells to confirm
-// the retirement. The worker tries again soon, without counting it as a failure.
-var ErrDeletionWaiting = errors.New("the deletion waits for the environment's runs or cells")
+// other processes finish: the environment's workflow runs to settle, its cells to confirm
+// the retirement, or the domain provisioner to remove its custom domains. The worker tries
+// again soon, without counting it as a failure.
+var ErrDeletionWaiting = errors.New("the deletion waits for the environment's runs, cells or custom domains")
 
 // RetirementOutbox is the delivery outbox as the deletion of an environment needs it. It runs
 // on the worker pool: the deletion functions are the worker role's.

@@ -34,7 +34,8 @@ const (
 	deletionMinBackoff     = 10 * time.Second
 	deletionMaxBackoff     = 15 * time.Minute
 	// deletionWaitInterval is the wait of an attempt that stopped on ErrDeletionWaiting: the
-	// runs or cells it waits on finish by themselves, so it is not a failure to back off from.
+	// runs, cells or domain removals it waits on finish by themselves, so it is not a failure
+	// to back off from.
 	deletionWaitInterval = 10 * time.Second
 )
 

@@ -38,6 +38,7 @@ type ProjectDeleterDeps struct {
 	Repositories      ProjectDeleteRepositories // nil-safe: when nil, the project's repository stays connected
 	Registry          ProjectDeleteRegistry     // nil-safe: when nil, the project's image repositories stay
 	Demands           ProjectDeleteDemands      // nil-safe: when nil, environment_demands rows stay
+	Domains           ProjectDeleteDomains      // nil-safe: when nil, the project's custom domains stay
 	// Retirement deletes the environments the cells' operators deliver before they leave the
 	// tenant. nil-safe: when nil, no environment is registered for delivery (no outbox).
 	Retirement *EnvironmentRetirement
@@ -111,6 +112,7 @@ type ProjectDeleter struct {
 	repositories      ProjectDeleteRepositories
 	registry          ProjectDeleteRegistry
 	demands           ProjectDeleteDemands
+	domains           ProjectDeleteDomains
 	retirement        *EnvironmentRetirement
 }
 
@@ -129,6 +131,7 @@ func NewProjectDeleter(deps ProjectDeleterDeps) *ProjectDeleter {
 		repositories:      deps.Repositories,
 		registry:          deps.Registry,
 		demands:           deps.Demands,
+		domains:           deps.Domains,
 		retirement:        deps.Retirement,
 	}
 }
@@ -136,6 +139,7 @@ func NewProjectDeleter(deps ProjectDeleterDeps) *ProjectDeleter {
 // Steps of a deletion, in order, as Delete reports them through ProjectDeleteInput.Progress.
 const (
 	StepStopDeploys          = "stop_deploys"
+	StepCustomDomains        = "custom_domains"
 	StepDeliveryRetirement   = "delivery_retirement"
 	StepTenantEnvironments   = "tenant_environments"
 	StepGitOpsPaths          = "gitops_paths"
@@ -150,21 +154,25 @@ const (
 //
 //  1. stop_deploys: per environment, under its lock, cancel the active builds and the
 //     releases in flight and delete the environment target; then cancel the workflows.
-//  2. delivery_retirement: per environment its cells' operators deliver, the deletion
+//  2. custom_domains: hand the custom domains of the project, or of the environment, to the
+//     domain provisioner, which takes their routes, certificates and zones away before it
+//     deletes their rows; the attempt waits, and is taken again, until none is left. The
+//     releases are cancelled by then, so the provisioner pushes nothing for them.
+//  3. delivery_retirement: per environment its cells' operators deliver, the deletion
 //     through the delivery outbox (EnvironmentRetirement): the attempt waits, and is taken
 //     again, until every cell confirmed the retirement. The environment stays on the tenant
 //     until then, because its entry's deletion marker is what the cells retire it under.
-//  3. tenant_environments: take the environments off the tenant. The operator then deletes
+//  4. tenant_environments: take the environments off the tenant. The operator then deletes
 //     their Argo CD Applications, and resources-finalizer takes the workloads down. No prune
 //     sync is asked for: a cell whose Argo CD does not reconcile held every delete on
 //     preprod, after the GitOps paths were gone and before this step (#1011).
-//  4. gitops_paths: remove each environment's path from the tenant's GitOps repository.
+//  5. gitops_paths: remove each environment's path from the tenant's GitOps repository.
 //
 // For the whole project, then:
 //
-//  5. project_links: the scaling configuration and the repository link.
-//  6. registry_repositories: the image repositories the registry holds under the project id (#1018).
-//  7. project_row: the project row. Its builds, releases and rollbacks keep their rows with
+//  6. project_links: the scaling configuration and the repository link.
+//  7. registry_repositories: the image repositories the registry holds under the project id (#1018).
+//  8. project_row: the project row. Its builds, releases and rollbacks keep their rows with
 //     project_ref set to NULL (#908, #909).
 func (d *ProjectDeleter) Delete(ctx context.Context, req ProjectDeleteInput) (*ProjectDeleteOutput, error) {
 	progress := req.Progress
@@ -192,11 +200,22 @@ func (d *ProjectDeleter) Delete(ctx context.Context, req ProjectDeleteInput) (*P
 		result.CancelledBuilds += cancelled
 	}
 
+	// Every step that waits is carried as far as it goes on each attempt: domains the
+	// provisioner still removes do not hold back the retirement, nor one environment that waits
+	// on its cells the others.
+	var waiting []error
+	if d.domains != nil {
+		progress(StepCustomDomains)
+		switch err := d.removeCustomDomains(ctx, req, name); {
+		case errors.Is(err, ErrDeletionWaiting):
+			waiting = append(waiting, err)
+		case err != nil:
+			return nil, err
+		}
+	}
+
 	if d.retirement != nil {
 		progress(StepDeliveryRetirement)
-		// Every environment's deletion is carried as far as it goes on each attempt: one
-		// that waits on its cells does not hold back the others.
-		var waiting []error
 		for _, env := range envs {
 			err := d.retirement.Retire(ctx, req, name, env)
 			switch {
@@ -206,9 +225,9 @@ func (d *ProjectDeleter) Delete(ctx context.Context, req ProjectDeleteInput) (*P
 				return nil, err
 			}
 		}
-		if len(waiting) > 0 {
-			return nil, errors.Join(waiting...)
-		}
+	}
+	if len(waiting) > 0 {
+		return nil, errors.Join(waiting...)
 	}
 
 	progress(StepTenantEnvironments)

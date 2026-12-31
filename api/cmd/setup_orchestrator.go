@@ -596,6 +596,7 @@ func setupOrchestrator(
 		Repositories:      projectRepositories,
 		Registry:          projectRegistry,
 		Demands:           &store.PostgresEnvironmentDemandCleaner{DB: dbAdapter},
+		Domains:           stores.DomainStore,
 		Retirement:        retirement,
 	})
 

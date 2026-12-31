@@ -141,6 +141,8 @@ type fakeCFZoneChecker struct {
 	statuses   map[string]string
 	deleteErr  error
 	triggerErr error
+	// deletedZones are the zones DeleteZone was called for, in order.
+	deletedZones []string
 }
 
 func (f *fakeCFZoneChecker) GetZoneStatus(_ context.Context, zoneID string) (string, error) {
@@ -153,7 +155,8 @@ func (f *fakeCFZoneChecker) GetZoneStatus(_ context.Context, zoneID string) (str
 func (f *fakeCFZoneChecker) TriggerActivationCheck(_ context.Context, _ string) error {
 	return f.triggerErr
 }
-func (f *fakeCFZoneChecker) DeleteZone(_ context.Context, _ string) error {
+func (f *fakeCFZoneChecker) DeleteZone(_ context.Context, zoneID string) error {
+	f.deletedZones = append(f.deletedZones, zoneID)
 	return f.deleteErr
 }
 
@@ -491,10 +494,15 @@ func TestDomainProvisioner_RemoveCFManaged_DeletesZone(t *testing.T) {
 	// Act
 	provisioner.ProcessOnce(context.Background())
 
-	// Assert: domain deleted (no release = direct delete, but CF zone delete happens
-	// only in the gitops path which requires a release)
+	// Assert: with no release there is nothing to push, and the removal still deletes the
+	// zone before the row. A project deletion cancels the releases before it removes the
+	// project's domains, so this is the path every one of them takes.
 	if len(store.deletedDomains) != 1 || store.deletedDomains[0] != "cf-remove.com" {
 		t.Errorf("expected cf-remove.com deleted, got %v", store.deletedDomains)
+	}
+	if len(cfZone.deletedZones) != 1 || cfZone.deletedZones[0] != zoneID {
+		t.Errorf("the Cloudflare zone of a domain removed with no release was not deleted: deleted zones %v, want [%s]",
+			cfZone.deletedZones, zoneID)
 	}
 }
 
