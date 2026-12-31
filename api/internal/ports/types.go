@@ -407,6 +407,8 @@ type DeletionRecord struct {
 	// TenantDeletionDeleting once a worker claimed it.
 	State     string     `json:"state"`
 	StartedAt *time.Time `json:"started_at,omitempty"`
+	// Blocker is what the last attempt stopped at, nil when nothing stopped it (#2002).
+	Blocker *TenantDeletionBlocker `json:"blocker,omitempty"`
 }
 
 // TenantDeletionStore provides access to tenant deletion data in PostgreSQL.

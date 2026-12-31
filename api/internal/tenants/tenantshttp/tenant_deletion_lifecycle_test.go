@@ -36,7 +36,7 @@ func serve(t *testing.T, h http.Handler, method, path string, uc *auth.UserConte
 // The grace period is the platform's, so staging can run the customer's path in minutes.
 func TestTheDeletionGracePeriodIsTheConfiguredOne(t *testing.T) {
 	store := newFakeDeletionStore()
-	h := tenantshttp.NewTenantHandler(store, slog.Default(), func(string) bool { return false }, 7*time.Minute)
+	h := tenantshttp.NewTenantHandler(store, slog.Default(), func(string) bool { return false }, 7*time.Minute).WithScheduler(&fakeScheduler{store: store})
 	r := chi.NewRouter()
 	r.Delete("/api/v1/tenants/{id}", h.Delete)
 

@@ -1,0 +1,1 @@
+`infra/staging/dev-loop.sh` runs a journey alone when it is given no component: the journey runs from the commit under test against the images staging runs, under the shared platform lock and with the status stub, and nothing is swapped. A fix to a journey or to a script `validate.sh` runs is proven on staging before it is merged (#2007)

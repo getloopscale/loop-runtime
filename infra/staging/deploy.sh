@@ -460,7 +460,24 @@ stamp() {
   done
 }
 
+# keep_previous_log <file>: what infra/staging/keep-previous-log.sh does, which validate.sh runs.
+# This copy is inline because the timer runs an installed deploy.sh, away from the checkout's
+# scripts, whenever the commit did not change it.
+keep_previous_log() {
+  local file="$1" kept target n=1
+  [[ -s "$file" ]] || return 0
+  kept="${file%.log}.$(date -u -r "$file" +%Y%m%dT%H%M%SZ)"
+  target="$kept.log"
+  while [[ -e "$target" ]]; do
+    n=$((n + 1))
+    target="$kept-$n.log"
+  done
+  mv -- "$file" "$target"
+}
+
 deploy_log="$LOGS/$sha.log"
+# A round of the same commit after the rebuild truncated the log of the one before it.
+keep_previous_log "$deploy_log"
 # Created private before anything writes to it: systemd runs this with umask 022,
 # and the log holds the output of the whole bring-up (#633).
 install -m 600 /dev/null "$deploy_log"

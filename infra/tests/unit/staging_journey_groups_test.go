@@ -295,9 +295,90 @@ func TestStagingValidateRunsTwoGroupsAtATimeByTheHostPressure(t *testing.T) {
 	if admission["JOURNEY_GROUPS_MAX_PARALLEL"] != "2" {
 		t.Errorf("JOURNEY_GROUPS_MAX_PARALLEL=%q: staging runs two groups at a time at most", admission["JOURNEY_GROUPS_MAX_PARALLEL"])
 	}
+	if admission["JOURNEY_GROUPS_BASE_PARALLEL"] != "2" || !strings.HasSuffix(admission["JOURNEY_GROUPS_EXTRA_ADMIT_CMD"], "/staging/host2-gate.sh check") {
+		t.Errorf("groups beyond two are not let in by the zone host's gate: base %q, command %q",
+			admission["JOURNEY_GROUPS_BASE_PARALLEL"], admission["JOURNEY_GROUPS_EXTRA_ADMIT_CMD"])
+	}
 	for _, ceiling := range []string{"JOURNEY_GROUPS_MAX_CPU_PRESSURE", "JOURNEY_GROUPS_MAX_MEMORY_PRESSURE", "JOURNEY_GROUPS_START_GAP"} {
 		if v, err := strconv.ParseFloat(admission[ceiling], 64); err != nil || v <= 0 {
 			t.Errorf("%s=%q: want a positive number", ceiling, admission[ceiling])
 		}
+	}
+}
+
+// peakGroups runs five groups that record how many run at once, with the extra admission
+// command given, and returns the output and the highest count seen.
+func peakGroups(t *testing.T, extra string, env ...string) (string, int) {
+	t.Helper()
+	dir := t.TempDir()
+	group := `touch ` + dir + `/"$1"
+ls ` + dir + ` | grep -c . >>` + dir + `.peak
+sleep 0.6
+rm -f ` + dir + `/"$1"
+`
+	env = append([]string{"JOURNEY_GROUPS_MAX_PARALLEL=4", "JOURNEY_GROUPS_BASE_PARALLEL=2",
+		"JOURNEY_GROUPS_EXTRA_POLL=0.1", "JOURNEY_GROUPS_EXTRA_ADMIT_CMD=" + extra}, env...)
+	out, err := journeyGroupsWith(t, env, group, "a", "b", "c", "d", "e")
+	if err != nil {
+		t.Fatalf("journey-groups.sh failed: %v\n%s", err, out)
+	}
+	peak := 0
+	for _, seen := range strings.Fields(readOrEmpty(dir + ".peak")) {
+		n, _ := strconv.Atoi(seen)
+		peak = max(peak, n)
+	}
+	return out, peak
+}
+
+func TestJourneyGroupsBeyondTheBaseWaitForTheExtraAdmission(t *testing.T) {
+	out, peak := peakGroups(t, "echo host 2 under pressure; exit 1")
+	if peak > 2 {
+		t.Errorf("%d groups ran at once while the extra admission refused, want 2 at most", peak)
+	}
+	if !strings.Contains(out, "host 2 under pressure") || !strings.Contains(out, "groups beyond 2 held by: ") {
+		t.Errorf("the hold is not named in the output:\n%s", out)
+	}
+	printed := 0
+	for _, line := range strings.Split(out, "\n") {
+		if line == "host 2 under pressure" {
+			printed++
+		}
+	}
+	if printed != 1 {
+		t.Errorf("the command's output is printed again with the same exit code:\n%s", out)
+	}
+}
+
+func TestJourneyGroupsBeyondTheBaseRunOnceTheExtraAdmissionLetsThemIn(t *testing.T) {
+	_, peak := peakGroups(t, "exit 0")
+	if peak < 3 {
+		t.Errorf("at most %d groups ran at once with the extra admission open, want more than the base of 2", peak)
+	}
+}
+
+// The command keeps reading while the groups it let in run, after the last one started.
+func TestJourneyGroupsReadTheExtraAdmissionToTheEndOfTheRound(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	// a and b end first; c, d and e still run, more than the base, once e started.
+	group := `echo "start $1" >>` + log + `
+case "$1" in a|b) sleep 0.4 ;; *) sleep 1.2 ;; esac
+`
+	env := []string{"JOURNEY_GROUPS_MAX_PARALLEL=4", "JOURNEY_GROUPS_BASE_PARALLEL=2",
+		"JOURNEY_GROUPS_EXTRA_POLL=0.1", "JOURNEY_GROUPS_EXTRA_ADMIT_CMD=echo read >>" + log}
+	if out, err := journeyGroupsWith(t, env, group, "a", "b", "c", "d", "e"); err != nil {
+		t.Fatalf("journey-groups.sh failed: %v\n%s", err, out)
+	}
+	lines := strings.Split(readOrEmpty(log), "\n")
+	last := -1
+	for i, line := range lines {
+		if line == "start e" {
+			last = i
+		}
+	}
+	if last < 0 {
+		t.Fatalf("group e never started:\n%s", strings.Join(lines, "\n"))
+	}
+	if after := strings.Count(strings.Join(lines[last:], "\n"), "read"); after < 3 {
+		t.Errorf("the extra admission ran %d times after the last group started, want it read while the groups beyond the base run:\n%s", after, strings.Join(lines, "\n"))
 	}
 }

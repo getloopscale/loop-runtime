@@ -423,7 +423,8 @@ func registerTenantRoutes(r chi.Router, cfg Config, ch routeChains) {
 		"no database — the TenantDeletionStore is built inside the `dbAdapter` block (setup_server.go)") {
 		return
 	}
-	h := tenantshttp.NewTenantHandler(cfg.TenantDeletionStore, cfg.Logger, cfg.Auth.ValidateAdminAPIKey, cfg.TenantDeletionGracePeriod)
+	h := tenantshttp.NewTenantHandler(cfg.TenantDeletionStore, cfg.Logger, cfg.Auth.ValidateAdminAPIKey, cfg.TenantDeletionGracePeriod).
+		WithScheduler(cfg.TenantDeletionScheduler)
 	r.With(ch.limited(audited("tenant.deleted", "tenant"))...).Delete("/api/v1/tenants/{id}", h.Delete)
 	r.With(ch.limited(audited("tenant.restored", "tenant"))...).Post("/api/v1/tenants/{id}/restore", h.Restore)
 	r.Get("/api/v1/tenants/{id}/deletion", h.Deletion)

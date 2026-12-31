@@ -557,10 +557,23 @@ var _ = Describe("MCP platform", Label("live", "dogfood", "mcp-platform"), Order
 			return status == http.StatusOK, fmt.Sprintf("HTTP %d", status)
 		})).To(Succeed())
 		// The release went active, so the probes passed; with /health answering 404 they
-		// can only have requested the declared path (#404).
-		status, err := CallApp(ctx, env.HTTPClient, appURL, "/health")
-		Expect(err).ToNot(HaveOccurred())
-		Expect(status).To(Equal(http.StatusNotFound), "the app answers /health, so the deploy does not prove the probes use %s", mcpHealthPath)
+		// can only have requested the declared path (#404). The answer must be the app's own:
+		// on 1f9665974 the edge answered 503 "no available server" 57 ms after the app served
+		// /ready, and that says nothing about the probes.
+		var health AppReply
+		Expect(WaitFor(ctx, "spec 6: the app itself answers GET "+appURL+"/health", 2*time.Minute, pollInterval, func(ctx context.Context) (bool, string) {
+			answer, err := AppAnswer(ctx, env.HTTPClient, appURL, "/health")
+			if err != nil {
+				return false, err.Error()
+			}
+			health = answer
+			if !answer.FromApp {
+				// Waited through, never hidden: the rate of these is #2022's measure.
+				GinkgoWriter.Println(EdgeAnswerLine(time.Now(), "/health", answer))
+			}
+			return answer.FromApp, answer.String()
+		})).To(Succeed())
+		Expect(health.Status).To(Equal(http.StatusNotFound), "the app answers /health with %s, so the deploy does not prove the probes use %s", health, mcpHealthPath)
 	})
 
 	It("spec 7: get_runtime_logs brings back a request the app just served", func() {

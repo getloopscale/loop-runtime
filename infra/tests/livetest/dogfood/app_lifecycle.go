@@ -754,6 +754,52 @@ func ProbeVariable(ctx context.Context, client *http.Client, appURL, name string
 	return answer, nil
 }
 
+// EnvProbeHeader marks every answer the probe app gives itself (fixtures/env-probe/server.js),
+// so a journey tells it from an answer the edge gave in its place.
+const EnvProbeHeader = "X-Env-Probe"
+
+// AppReply is one answer to a request for the deployed app.
+type AppReply struct {
+	Status  int
+	FromApp bool
+	Body    string
+}
+
+// String reads the answer as the status, who gave it, and the first line of its body.
+func (a AppReply) String() string {
+	from := "the edge"
+	if a.FromApp {
+		from = "the app"
+	}
+	body, _, _ := strings.Cut(strings.TrimSpace(a.Body), "\n")
+	if len(body) > 200 {
+		body = body[:200]
+	}
+	return fmt.Sprintf("HTTP %d from %s: %s", a.Status, from, body)
+}
+
+// EdgeAnswerLine is the log line of an answer the edge gave in the app's place after the
+// release went active: EDGE-<status>-AFTER-ACTIVE, the time, the request and the answer.
+func EdgeAnswerLine(at time.Time, pathAndQuery string, answer AppReply) string {
+	return fmt.Sprintf("EDGE-%d-AFTER-ACTIVE at %s GET %s: %s", answer.Status, at.UTC().Format("2006-01-02T15:04:05.000Z"), pathAndQuery, answer)
+}
+
+// AppAnswer requests a path of the deployed app and returns the answer, with whether the
+// probe app gave it or the edge did in its place.
+func AppAnswer(ctx context.Context, client *http.Client, appURL, pathAndQuery string) (AppReply, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(appURL, "/")+pathAndQuery, nil)
+	if err != nil {
+		return AppReply{}, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return AppReply{}, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return AppReply{Status: resp.StatusCode, FromApp: resp.Header.Get(EnvProbeHeader) != "", Body: string(raw)}, err
+}
+
 // CallApp requests a path of the deployed app and returns the status.
 func CallApp(ctx context.Context, client *http.Client, appURL, pathAndQuery string) (int, error) {
 	status, _, err := getApp(ctx, client, strings.TrimRight(appURL, "/")+pathAndQuery)

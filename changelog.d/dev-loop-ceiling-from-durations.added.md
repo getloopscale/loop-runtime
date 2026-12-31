@@ -1,0 +1,1 @@
+`infra/staging/dev-loop.sh` takes the ceiling of any journey of the official validate from the time its journey group is recorded to take on staging (`staging-journey-durations.json`) plus 20%, so a round of a journey other than `j10` and `cell-operator-deploy` no longer needs `DEV_LOOP_JOURNEY_SECONDS` (#2008)

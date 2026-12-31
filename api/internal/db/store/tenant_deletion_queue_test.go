@@ -33,6 +33,7 @@ func seedDeletionTenant(t *testing.T, ctx context.Context, pool *pgxpool.Pool, t
 	cleanup := func() {
 		for _, q := range []string{
 			`DELETE FROM custom_domains WHERE tenant_id=$1`,
+			`DELETE FROM usage_records WHERE tenant_id=$1`,
 			`DELETE FROM projects WHERE tenant_id=$1`,
 			`DELETE FROM tenants_pending_deletion WHERE tenant_id=$1`,
 			`DELETE FROM subscriptions WHERE tenant_id=$1`,
@@ -74,7 +75,7 @@ func claimFor(t *testing.T, ctx context.Context, q *PostgresTenantDeletionQueue,
 			mine, found = c, true
 			continue
 		}
-		_ = q.Defer(ctx, c, time.Now(), "released by a test")
+		_ = q.Defer(ctx, c, time.Now(), testBlocker)
 	}
 	return mine, found
 }
@@ -152,7 +153,7 @@ func TestAWorkerWhoseLeaseWasTakenOverChangesNothing(t *testing.T) {
 	}
 	for name, err := range map[string]error{
 		"SetStep": q.SetStep(ctx, first, "projects"),
-		"Defer":   q.Defer(ctx, first, time.Now(), "stale"),
+		"Defer":   q.Defer(ctx, first, time.Now(), testBlocker),
 	} {
 		if !errors.Is(err, ports.ErrTenantDeletionLeaseLost) {
 			t.Errorf("%s by the first worker: %v, want ErrTenantDeletionLeaseLost", name, err)
@@ -311,7 +312,7 @@ func TestRestoresAndWorkersRacingNeverRestoreAPurgedTenantNorPurgeTwice(t *testi
 				}
 				for _, c := range claims {
 					if !isRaceTenant(c.TenantID) {
-						_ = q.Defer(ctx, c, time.Now(), "released by a test")
+						_ = q.Defer(ctx, c, time.Now(), testBlocker)
 						continue
 					}
 					time.Sleep(time.Duration(rand.IntN(250)) * time.Millisecond)

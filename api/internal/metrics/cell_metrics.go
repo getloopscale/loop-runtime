@@ -57,6 +57,14 @@ var (
 		Help: "Edge host-to-cell lookups served by /internal/edge/route, labelled by outcome.",
 	}, []string{"outcome"})
 
+	// EdgeRouteSnapshotsInvalid counts the delivery snapshots the edge index could not read.
+	// Each keeps its tenant at the routes of its last readable listing while the other
+	// tenants are routed as usual (#2025). Alert: LoopRuntimeEdgeRouteSnapshotInvalid.
+	EdgeRouteSnapshotsInvalid = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "loop_runtime_edge_route_snapshots_invalid_total",
+		Help: "Delivery snapshots the edge route index could not read; their tenants keep their last known routes.",
+	})
+
 	// ClusterCredentialStatus mirrors each ClusterCredential's status.connected, which the
 	// platform operator sets from a request to the cell's /healthz. placement.K8sCellStore
 	// writes it on every read of the cells. Alert: ClusterCredentialDisconnected.

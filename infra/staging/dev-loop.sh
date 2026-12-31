@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # Copyright 2025-2026 The LoopRuntime Authors
 #
-# dev-loop.sh [--dry-run] [--keep] <sha> <journey> <component>...
+# dev-loop.sh [--dry-run] [--keep] <sha> <journey> [<component>...]
 #
 # One round of the inner loop on the staging host. The dev images of <sha>, which
 # .github/workflows/dev-image.yml published as ghcr.io/getloopscale/<image>:dev-<sha7>, replace the
@@ -12,6 +12,16 @@
 # manifest, so the next deploy sees no drift once the images are back. --keep leaves the dev
 # images in place; the next deploy and the 06:00 rebuild undo them.
 # The round writes no status to GitHub: validate's status calls go to a stub on 127.0.0.1.
+#
+# The journey "impact" runs no journey filter: validate.sh picks the declared journey groups the
+# paths changed since the commit staging runs reach (journey-impact.sh), runs them side by side as
+# their own identities and binds the fixture's installation, as the official round does. That is
+# how a batch is proven before its merge (batch-proof.sh). Its ceiling is the official round's
+# budget (journey-plan.sh budget over every recorded group).
+#
+# With no component, the round swaps nothing: the journey runs from the commit under test against
+# the images staging runs. That proves a fix to a journey or to a script validate.sh runs, which
+# needs no image, without waiting for a merge, a deploy and the official round.
 #
 # DEV_LOOP_ENV="<component>:<KEY>=<value> ..." sets settings the deployed chart does not give
 # the commit on the component's containers for the round, over the ConfigMap the chart loads;
@@ -33,7 +43,10 @@
 # rebuild's window, does not start.
 #
 # The journey's ceiling is about twice its measured time (journey_seconds below), so a round
-# that overruns gives staging back soon. A journey with no measure needs DEV_LOOP_JOURNEY_SECONDS.
+# that overruns gives staging back soon. Any other journey of the official validate takes the
+# time its journey groups are recorded to take on staging (DEV_LOOP_DURATIONS, by default
+# infra/validate/environments/staging-journey-durations.json) plus the 20% journey-groups.sh
+# allows before it warns. A journey in no group needs DEV_LOOP_JOURNEY_SECONDS.
 #
 # The API renders the snapshot the cell operator applies, so naming either swaps both: an API of
 # the branch beside the cell operator of develop is refused by the cell for its operator level.
@@ -42,7 +55,7 @@
 # that would change something.
 set -euo pipefail
 
-usage() { echo "usage: $0 [--dry-run] [--keep] <sha> <journey> <component>..." >&2; exit 2; }
+usage() { echo "usage: $0 [--dry-run] [--keep] <sha> <journey> [<component>...]" >&2; exit 2; }
 
 dry=false keep=false
 while [[ "${1:-}" == --* ]]; do
@@ -53,7 +66,7 @@ while [[ "${1:-}" == --* ]]; do
   esac
   shift
 done
-[[ $# -ge 3 ]] || usage
+[[ $# -ge 2 ]] || usage
 sha="$1" journey="$2"
 shift 2
 components=("$@")
@@ -75,7 +88,39 @@ rebuild_window="${DEV_LOOP_REBUILD_WINDOW_UTC:-05:30}"
 lock_wait="${DEV_LOOP_LOCK_WAIT_SECONDS:-3600}"
 # Measured on staging on 2026-12-29: j10 29 to 36 s, cell-operator-deploy 355 s (steps 1 to 7).
 declare -A journey_seconds=([j10]=90 [cell-operator-deploy]=720)
+durations="${DEV_LOOP_DURATIONS:-$(dirname "${BASH_SOURCE[0]}")/../validate/environments/staging-journey-durations.json}"
+# group_ceiling <label filter>: the recorded seconds of every group that holds a journey of the
+# filter, summed once per group, plus 20% and rounded up; nothing when a journey is in no group.
+group_ceiling() {
+  [[ -r "$durations" ]] || return 0
+  python3 -I -c '
+import json, math, sys
+groups = json.load(open(sys.argv[1]))["groups"]
+total, seen = 0, set()
+for journey in (j.strip() for j in sys.argv[2].split("||")):
+    found = [g for g in groups if journey in (x.strip() for x in g.split(":", 1)[1].split("||"))]
+    if not found:
+        sys.exit(0)
+    for g in found:
+        if g not in seen:
+            seen.add(g)
+            total += groups[g]["seconds"]
+print(math.ceil(total * 1.2))
+' "$durations" "$1"
+}
+# impact_ceiling: the official round's budget, from every group the durations file records.
+impact_ceiling() {
+  local -a groups=()
+  [[ -r "$durations" ]] || return 0
+  mapfile -t groups < <(python3 -I -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["groups"]))' "$durations")
+  bash "$(dirname "${BASH_SOURCE[0]}")/journey-plan.sh" budget "$durations" "${DEV_LOOP_PLACES:-2}" "${groups[@]}"
+}
 journey_max="${DEV_LOOP_JOURNEY_SECONDS:-${journey_seconds[$journey]:-}}"
+if [[ -z "$journey_max" && "$journey" == impact ]]; then
+  journey_max=$(impact_ceiling)
+elif [[ -z "$journey_max" ]]; then
+  journey_max=$(group_ceiling "$journey")
+fi
 [[ "$journey_max" =~ ^[0-9]+$ ]] || {
   echo "dev-loop: journey '$journey' has no measured ceiling; set DEV_LOOP_JOURNEY_SECONDS to about twice its time" >&2
   exit 2
@@ -109,7 +154,7 @@ done
 
 started=$(date +%s)
 mark() { printf 'dev-loop: %4ds %s\n' "$(( $(date +%s) - started ))" "$*"; }
-mark "components: ${components[*]}; journey $journey, ceiling ${journey_max}s"
+mark "components: ${components[*]:-none, the journey alone}; journey $journey, ceiling ${journey_max}s"
 # Runs a command that changes the platform, or prints it under --dry-run. What it runs gets no
 # lock descriptor, so a leftover child never keeps the locks after the round.
 change() {
@@ -415,10 +460,22 @@ journey_status=0
 # The journey runs on the dev image on purpose, so validate's refusal of a platform with a dev
 # image left on it reads an empty directory of the round; the official validate reads the real one.
 mkdir -p "$work/no-dev-images-left"
+# A named journey runs as one group with no fixture binding and no screen; the impact round
+# starts from the commit staging runs as its last green and full round, so validate.sh picks the
+# groups by the paths changed since it.
+# DEV_LOOP_BIND_FIXTURE=yes binds the fixture's installation to the round's identity, as the
+# official round does, for the journeys that push to the fixture (failed-spec-rerun.sh).
+round_env=(VALIDATE_JOURNEYS="$journey" VALIDATE_BIND_CMD=true VALIDATE_SCREENS_CMD=true)
+[[ "${DEV_LOOP_BIND_FIXTURE:-}" != yes ]] || round_env=(VALIDATE_JOURNEYS="$journey" VALIDATE_SCREENS_CMD=true)
+if [[ "$journey" == impact ]]; then
+  round_env=()
+  mkdir -p "$work/state/validate/impact"
+  echo "$staging_runs" >"$work/state/validate/impact/last-green"
+  echo "$staging_runs $(date +%s)" >"$work/state/validate/impact/last-full"
+fi
 (cd "$work/src" && change timeout --kill-after=30 "$journey_max" env DEPLOY_STATE_DIR="$work/state" \
   VALIDATE_DEV_IMAGES_LEFT_DIR="$work/no-dev-images-left" \
   DEPLOY_GITHUB_API="http://127.0.0.1:${stub_port}" GITHUB_APP_API=https://api.github.com \
-  VALIDATE_JOURNEYS="$journey" VALIDATE_BIND_CMD=true VALIDATE_SCREENS_CMD=true \
-  bash infra/validate/validate.sh staging "$sha") || journey_status=$?
+  "${round_env[@]}" bash infra/validate/validate.sh staging "$sha") || journey_status=$?
 mark "journey $journey exit $journey_status; log $work/state/logs/${sha}.validate.log"
 exit "$journey_status"

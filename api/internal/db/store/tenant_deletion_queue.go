@@ -66,13 +66,14 @@ func (q *PostgresTenantDeletionQueue) SetStep(ctx context.Context, c ports.Tenan
 
 // Defer ends the attempt: records why the deletion is not done, when to look again, and
 // releases the lease. ports.ErrTenantDeletionLeaseLost when another worker holds it.
-func (q *PostgresTenantDeletionQueue) Defer(ctx context.Context, c ports.TenantDeletionClaim, next time.Time, reason string) error {
+func (q *PostgresTenantDeletionQueue) Defer(ctx context.Context, c ports.TenantDeletionClaim, next time.Time, b ports.TenantDeletionBlocker) error {
 	token, err := leaseTokenUUID(c)
 	if err != nil {
 		return err
 	}
 	n, err := generated.New().DeferTenantDeletion(ctx, db.Generated(q.DB), generated.DeferTenantDeletionParams{
-		LastError: &reason, NextAttemptAt: dbconv.TimeToTimestamptz(next), TenantID: c.TenantID, LeaseToken: token,
+		LastError: &b.Message, LastErrorCode: &b.Code, LastErrorKind: &b.Kind,
+		NextAttemptAt: dbconv.TimeToTimestamptz(next), TenantID: c.TenantID, LeaseToken: token,
 	})
 	if err != nil {
 		return fmt.Errorf("tenant deletion queue: defer %s: %w", c.TenantID, err)
@@ -145,6 +146,19 @@ func (q *PostgresTenantDeletionQueue) Purge(ctx context.Context, c ports.TenantD
 	} else if n > 0 {
 		return nil, fmt.Errorf("tenant deletion queue: purge %s: %d custom domains: %w", c.TenantID, n, ports.ErrTenantStillHasDomains)
 	}
+	// Usage the Account's subscription can still bill waits for the console's reporter, which
+	// finds a record's subscription through its team (#2002); usage nothing can bill any more
+	// goes with the team and is counted in its tombstone.
+	if n, err := gen.CountBillableUnreportedUsage(ctx, tx, c.TenantID); err != nil {
+		return nil, fmt.Errorf("tenant deletion queue: read the unreported usage of %s: %w", c.TenantID, err)
+	} else if n > 0 {
+		return nil, fmt.Errorf("tenant deletion queue: purge %s: %d usage records: %w", c.TenantID, n, ports.ErrTenantHasUnreportedUsage)
+	}
+	unbilled, err := gen.CountUnreportedUsage(ctx, tx, c.TenantID)
+	if err != nil {
+		return nil, fmt.Errorf("tenant deletion queue: count the unreported usage of %s: %w", c.TenantID, err)
+	}
+	counts["usage_records_unbilled"] = unbilled
 	moved, err := gen.MoveAccountSubscriptionOffTenant(ctx, tx, c.TenantID)
 	if err != nil {
 		return nil, fmt.Errorf("tenant deletion queue: move the Account's subscription off %s: %w", c.TenantID, err)
@@ -152,8 +166,10 @@ func (q *PostgresTenantDeletionQueue) Purge(ctx context.Context, c ports.TenantD
 	counts["subscriptions_moved"] = moved
 	if n, err := gen.CountLiveStripeSubscriptionsOfTenant(ctx, tx, c.TenantID); err != nil {
 		return nil, fmt.Errorf("tenant deletion queue: read the subscription of %s: %w", c.TenantID, err)
-	} else if n > 0 {
+	} else if n.Live > n.Ending {
 		return nil, fmt.Errorf("tenant deletion queue: purge %s: %w", c.TenantID, ports.ErrTenantHoldsLiveSubscription)
+	} else if n.Ending > 0 {
+		return nil, fmt.Errorf("tenant deletion queue: purge %s: %w", c.TenantID, ports.ErrTenantSubscriptionEnding)
 	}
 	usage, err := gen.PurgeTenantUsageRecords(ctx, tx, c.TenantID)
 	if err != nil {

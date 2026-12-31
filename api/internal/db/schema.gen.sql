@@ -5639,6 +5639,7 @@ CREATE TABLE public.subscriptions (
     amount_minor bigint,
     currency text,
     delinquent_since timestamp with time zone,
+    cancel_at_period_end boolean DEFAULT false NOT NULL,
     CONSTRAINT subscriptions_delinquent_since_check CHECK (((status = ANY (ARRAY['past_due'::text, 'unpaid'::text])) = (delinquent_since IS NOT NULL))),
     CONSTRAINT subscriptions_plan_check CHECK ((plan = ANY (ARRAY['starter'::text, 'pro'::text, 'team'::text, 'enterprise'::text]))),
     CONSTRAINT subscriptions_status_check CHECK ((status = ANY (ARRAY['active'::text, 'trialing'::text, 'past_due'::text, 'unpaid'::text, 'canceled'::text, 'incomplete'::text, 'incomplete_expired'::text, 'paused'::text])))
@@ -5727,6 +5728,9 @@ CREATE TABLE public.tenants_pending_deletion (
     next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
     lease_until timestamp with time zone,
     lease_token uuid,
+    last_error_code text,
+    last_error_kind text,
+    CONSTRAINT tenants_pending_deletion_last_error_kind_check CHECK ((last_error_kind = ANY (ARRAY['waiting'::text, 'error'::text]))),
     CONSTRAINT tenants_pending_deletion_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'deleting'::text])))
 );
 

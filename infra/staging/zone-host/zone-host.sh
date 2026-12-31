@@ -20,10 +20,12 @@
 #   zone-host.sh link <staging|zone> <peer-public-key> <peer-public-address> <vpc-cidr> <vpc-network-mtu>
 #       This host's end of the tunnel (staging 10.78.0.1, zone 10.78.0.2). Accepts WireGuard
 #       from the peer's public address only and VXLAN from the peer's tunnel address only.
-#       Local processes not running as root may not send into the tunnel: the sandboxes'
-#       rootless Docker on the staging host has no business on the other host. The match
-#       names the other users, since `! --uid-owner 0` also matches the kernel's own
-#       packets (ICMP replies, the VXLAN's outer packets), which have no owner. The VXLAN
+#       Local processes not running as root may not open a connection into the tunnel: the
+#       sandboxes' rootless Docker on the staging host has no business on the other host. The
+#       match names the other users, since `! --uid-owner 0` also matches the kernel's own
+#       packets (ICMP replies, the VXLAN's outer packets), which have no owner, and only new
+#       connections, so a service of another user that the peer connects to (the node
+#       exporter) still answers. The VXLAN
 #       socket listens on every address, so its port is dropped on every interface but the
 #       tunnel: a frame from anywhere else would land on the VPC's bridge.
 #   zone-host.sh attach
@@ -52,6 +54,19 @@
 #       On the staging host: the ssh client configuration for the zone host's engine (its host
 #       key pinned) and /etc/loop-runtime-staging/zone-docker-hosts.json, the provisioner's
 #       --zone-docker-hosts.
+#   zone-host.sh isolate
+#       On the zone host: the cgroup every staging container there runs in, apart from what
+#       else the machine runs. loopscale-staging.slice caps them (STAGING_SLICE_CPU_QUOTA of
+#       the machine's CPU, memory reclaimed above STAGING_SLICE_MEMORY_HIGH and never more than
+#       STAGING_SLICE_MEMORY_MAX) and gives them a low CPU and IO weight, and the Docker
+#       engine's daemon.json puts every container it starts there (cgroup-parent), its other
+#       keys kept. A running container moves only when it starts again, so this prints that
+#       the engine must restart and does not restart it. Refuses the staging host.
+#   zone-host.sh exporter
+#       On the zone host: prometheus-node-exporter at NODE_EXPORTER_VERSION, listening on the
+#       tunnel address alone and reached from the staging host's tunnel address alone, with
+#       the pressure collector, so the staging host reads the zone host's CPU and memory
+#       pressure (infra/staging/host2-gate.sh). Refuses the staging host.
 #
 # Every command is idempotent. HOST_ROOT prefixes every path, for the tests.
 set -euo pipefail
@@ -90,6 +105,19 @@ ZONE_USER=loopscale-zone
 DOCKER_KEYRING="$ROOT/etc/apt/keyrings/docker.asc"
 # Docker's release signing key (https://docs.docker.com/engine/install/ubuntu/).
 DOCKER_KEY_FINGERPRINT=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+
+# The staging containers' share of the zone host, which also runs the single host production
+# (infra/prod-host): 4 of its 8 CPUs and 14 of its 31 GiB at most, so production keeps the
+# rest whatever a validate does there.
+STAGING_SLICE=loopscale-staging.slice
+STAGING_SLICE_CPU_QUOTA=400%
+STAGING_SLICE_MEMORY_HIGH=12G
+STAGING_SLICE_MEMORY_MAX=14G
+STAGING_SLICE_WEIGHT=50
+DOCKER_DAEMON_JSON="$ROOT/etc/docker/daemon.json"
+# Ubuntu 24.04's package (apt-cache policy prometheus-node-exporter, 2026-12-31).
+NODE_EXPORTER_VERSION=1.7.0-1ubuntu0.3
+NODE_EXPORTER_PORT=9100
 
 fail() { echo "zone-host.sh: $*" >&2; exit 1; }
 [[ $EUID -eq 0 || -n $ROOT ]] || fail "run as root"
@@ -147,9 +175,9 @@ Address = $self/30
 ListenPort = $PORT
 MTU = $WG_MTU
 PostUp = wg set %i private-key $KEY
-PostUp = iptables -I OUTPUT -o %i -m owner --uid-owner 1-4294967294 -j REJECT
+PostUp = iptables -I OUTPUT -o %i -m conntrack --ctstate NEW -m owner --uid-owner 1-4294967294 -j REJECT
 PostUp = iptables -I INPUT -p udp --dport $VXLAN_PORT ! -i %i -j DROP
-PostDown = iptables -D OUTPUT -o %i -m owner --uid-owner 1-4294967294 -j REJECT
+PostDown = iptables -D OUTPUT -o %i -m conntrack --ctstate NEW -m owner --uid-owner 1-4294967294 -j REJECT
 PostDown = iptables -D INPUT -p udp --dport $VXLAN_PORT ! -i %i -j DROP
 
 [Peer]
@@ -391,6 +419,77 @@ PY
   mv -f "$ZONE_FILE.new" "$ZONE_FILE"
 }
 
+# zone_host_only: fails unless link made this machine the zone end of the tunnel.
+zone_host_only() {
+  [[ -s $STATE ]] || fail "$STATE is missing: run link first"
+  # shellcheck disable=SC1090
+  source "$STATE"
+  [[ $LINK_SELF == "$ZONE_ADDRESS" ]] || fail "this is the staging end of the tunnel ($LINK_SELF): $1 runs on the zone host only"
+}
+
+isolate() {
+  [[ $# -eq 0 ]] || fail "usage: zone-host.sh isolate"
+  zone_host_only isolate
+  install -d -m 755 "$ROOT/etc/systemd/system" "$(dirname "$DOCKER_DAEMON_JSON")"
+  cat >"$ROOT/etc/systemd/system/$STAGING_SLICE" <<EOF
+# Written by infra/staging/zone-host/zone-host.sh isolate: every staging container on this
+# machine, through the Docker engine's cgroup-parent.
+[Unit]
+Description=LoopScale staging containers on the zone host
+
+[Slice]
+CPUQuota=$STAGING_SLICE_CPU_QUOTA
+CPUWeight=$STAGING_SLICE_WEIGHT
+MemoryHigh=$STAGING_SLICE_MEMORY_HIGH
+MemoryMax=$STAGING_SLICE_MEMORY_MAX
+IOWeight=$STAGING_SLICE_WEIGHT
+EOF
+  python3 -I - "$DOCKER_DAEMON_JSON" "$STAGING_SLICE" <<'PYEOF' || fail "cannot write $DOCKER_DAEMON_JSON"
+import json, os, sys
+path, parent = sys.argv[1:]
+config = {}
+if os.path.exists(path):
+    with open(path) as f:
+        text = f.read().strip()
+    if text:
+        config = json.loads(text)
+if not isinstance(config, dict):
+    sys.exit(f"{path} does not hold a JSON object")
+config["cgroup-parent"] = parent
+with open(path + ".new", "w") as f:
+    json.dump(config, f, indent=2, sort_keys=True)
+    f.write("\n")
+os.replace(path + ".new", path)
+PYEOF
+  systemctl daemon-reload
+  systemctl start "$STAGING_SLICE"
+  echo "zone-host.sh: $STAGING_SLICE is in place; the engine puts containers there from its next start (systemctl restart docker, then start the node containers again)"
+}
+
+exporter() {
+  [[ $# -eq 0 ]] || fail "usage: zone-host.sh exporter"
+  zone_host_only exporter
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y -qq "prometheus-node-exporter=$NODE_EXPORTER_VERSION" >/dev/null ||
+    fail "cannot install prometheus-node-exporter $NODE_EXPORTER_VERSION"
+  install -d -m 755 "$ROOT/etc/default" "$ROOT/etc/systemd/system/prometheus-node-exporter.service.d"
+  printf 'ARGS="--web.listen-address=%s:%s --collector.disable-defaults --collector.pressure --collector.time --collector.loadavg --collector.meminfo --collector.cpu --collector.diskstats"\n' \
+    "$ZONE_ADDRESS" "$NODE_EXPORTER_PORT" >"$ROOT/etc/default/prometheus-node-exporter"
+  # The listen address exists only once the tunnel is up.
+  cat >"$ROOT/etc/systemd/system/prometheus-node-exporter.service.d/50-zone-tunnel.conf" <<EOF
+[Unit]
+Requires=wg-quick@$IFACE.service
+After=wg-quick@$IFACE.service
+
+[Service]
+Restart=on-failure
+RestartSec=5
+EOF
+  ufw allow in on "$IFACE" proto tcp from "$STAGING_ADDRESS" to "$ZONE_ADDRESS" port "$NODE_EXPORTER_PORT" comment 'zone host pressure for the staging host' >/dev/null
+  systemctl daemon-reload
+  systemctl enable --quiet prometheus-node-exporter
+  systemctl restart prometheus-node-exporter
+}
+
 cmd="${1:-}"
 [[ $# -gt 0 ]] && shift
 case "$cmd" in
@@ -403,5 +502,7 @@ case "$cmd" in
   client-key) client_key ;;
   docker-access) docker_access "$@" ;;
   engine-client) engine_client "$@" ;;
-  *) fail "usage: zone-host.sh <pubkey|link|attach|watch|engine|client-key|docker-access|engine-client> ..." ;;
+  isolate) isolate "$@" ;;
+  exporter) exporter "$@" ;;
+  *) fail "usage: zone-host.sh <pubkey|link|attach|watch|engine|client-key|docker-access|engine-client|isolate|exporter> ..." ;;
 esac

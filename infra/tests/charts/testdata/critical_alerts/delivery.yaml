@@ -1,0 +1,31 @@
+# Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool: the critical
+# alert on the delivery snapshots the edge index cannot read (api/cmd/setup_edge_route.go). One
+# case makes it fire and one keeps it silent.
+rule_files:
+  - rules/delivery.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimeEdgeRouteSnapshotInvalid: the index refuses a snapshot on every refresh.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_edge_route_snapshots_invalid_total{job="loop-runtime-api",instance="10.0.0.5:8080"}'
+        values: '0+2x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: LoopRuntimeEdgeRouteSnapshotInvalid
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations:
+              summary: "The edge index cannot read a delivery snapshot"
+              description: "The API's edge index refused a delivery snapshot in the last 5 minutes. Its tenant keeps the routes of its last readable listing: a new or moved app of that tenant gets no route and answers 404."
+              runbook: "Read the API's log for 'edge routes of a tenant kept at their last readable snapshot': it names the tenant and the reason. Find the environment's last revision in delivery_revisions and why its snapshot is not a render of the current schema."
+  # LoopRuntimeEdgeRouteSnapshotInvalid: stays silent while the counter does not move.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_edge_route_snapshots_invalid_total{job="loop-runtime-api",instance="10.0.0.5:8080"}'
+        values: '3x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: LoopRuntimeEdgeRouteSnapshotInvalid
+        exp_alerts: []

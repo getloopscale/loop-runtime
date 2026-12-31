@@ -24,7 +24,7 @@ import (
 // somebody tried to delete.
 func TestTenantsDeleteDeclaresTenantIDAsResourceID(t *testing.T) {
 	// Arrange.
-	h := NewTenantHandler(&fakeTenantDeletionStore{}, slog.Default(), func(string) bool { return false }, 24*time.Hour)
+	h := NewTenantHandler(&fakeTenantDeletionStore{}, slog.Default(), func(string) bool { return false }, 24*time.Hour).WithScheduler(schedulerFor(&fakeTenantDeletionStore{}))
 	req := httptest.NewRequest(http.MethodDelete, "/api/v1/tenants/tn-victim", nil)
 	req = routestest.WithChiParam(req, "id", "tn-victim")
 	req = routestest.WithAuditSlot(routestest.WithAuth(req, routestest.DefaultUserContext()))

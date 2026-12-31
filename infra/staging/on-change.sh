@@ -19,8 +19,8 @@
 # This script is an input of every step. The step runs again when any of these holds:
 #   - nothing is recorded for it;
 #   - the hash of its inputs differs from the one recorded when it last succeeded;
-#   - it last ran more than STAGING_RELEASE_MAX_AGE seconds ago (6 hours by default), so
-#     a change made outside the deploy lasts that long at most;
+#   - it last ran more than STAGING_RELEASE_MAX_AGE seconds ago (24 hours by default, as in
+#     sync-changed.sh), so a change made outside the deploy lasts that long at most;
 #   - an input cannot be read (a cluster's UID, a probe that fails).
 # The record is written only after the command succeeds, and only the hash is written:
 # a probe may print what a secret holds.
@@ -56,7 +56,7 @@ if [[ "${1:-}" != -- ]] || (( $# < 2 )); then echo "$usage" >&2; exit 2; fi
 shift
 
 state="${STAGING_RELEASE_STATE:-}"
-max_age="${STAGING_RELEASE_MAX_AGE:-21600}"
+max_age="${STAGING_RELEASE_MAX_AGE:-86400}"
 kubectl_bin="${ON_CHANGE_KUBECTL:-kubectl}"
 
 [[ -n "$state" ]] || exec "$@"

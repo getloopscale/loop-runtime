@@ -36,7 +36,7 @@
 // are answered, so the route says nothing about the platform's own variables.
 //
 // Every request is one JSON line on stdout, which is what the runtime log
-// stream is checked against.
+// stream is checked against. Every answer carries X-Env-Probe: answered.
 //
 // No dependency: node's standard library only.
 "use strict";
@@ -183,6 +183,9 @@ function stream(res, url) {
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://env-probe");
+  // Every answer of the app carries this mark, so a journey tells it from one the edge gave in
+  // its place (app_lifecycle.go EnvProbeHeader).
+  res.setHeader("X-Env-Probe", "answered");
   console.log(JSON.stringify({ msg: "request", method: req.method, path: url.pathname, marker: url.searchParams.get("marker") }));
 
   if (req.method === "POST" && url.pathname === "/hook") {

@@ -20,6 +20,8 @@ type validateDeployedRun struct {
 	err       error
 	validated string
 	state     string
+	// rerun is what the run asked to rerun alone, one commit per line (failed-spec-rerun.sh).
+	rerun string
 }
 
 // validateDeployed runs validate-deployed.sh with a checkout at a commit of its own and, when
@@ -50,9 +52,15 @@ func validateDeployed(t *testing.T, handed string, validateExit string) validate
 		t.Fatal(err)
 	}
 	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra/staging/validate-deployed.sh"))
-	cmd.Env = append(os.Environ(), "DEPLOY_STATE_DIR="+state, "DEPLOY_VALIDATE_RUN_CMD="+validate)
+	reruns := filepath.Join(t.TempDir(), "reruns")
+	rerun := filepath.Join(t.TempDir(), "rerun")
+	if err := os.WriteFile(rerun, []byte("#!/usr/bin/env bash\necho \"$*\" >> "+reruns+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Env = append(os.Environ(), "DEPLOY_STATE_DIR="+state, "DEPLOY_VALIDATE_RUN_CMD="+validate, "DEPLOY_RERUN_CMD="+rerun)
 	out, err := cmd.CombinedOutput()
-	return validateDeployedRun{out: string(out), err: err, validated: strings.TrimSpace(readOrEmpty(validated)), state: state}
+	return validateDeployedRun{out: string(out), err: err, validated: strings.TrimSpace(readOrEmpty(validated)), state: state,
+		rerun: strings.TrimSpace(readOrEmpty(reruns))}
 }
 
 func TestValidateDeployedValidatesTheHandedCommitOnce(t *testing.T) {
@@ -116,5 +124,20 @@ func TestTheValidateUnitHoldsThePlatformLock(t *testing.T) {
 	}
 	if strings.Contains(readRepoFile(t, "infra", "staging", "systemd", "loop-runtime-staging-deploy.timer"), "validate") {
 		t.Errorf("a timer starts the validation")
+	}
+}
+
+// A red round starts the diagnostic rerun of its failed specs alone (failed-spec-rerun.sh), outside
+// the validate unit, so the lock is free for it; a green round and a round stopped from outside,
+// which reports exit 143, start none.
+func TestValidateDeployedStartsTheRerunOfTheFailedSpecsOfARedRoundOnly(t *testing.T) {
+	red := validateDeployed(t, "head", "1")
+	if red.rerun != red.validated || red.rerun == "" {
+		t.Errorf("a red round asked to rerun %q, want the validated commit %q:\n%s", red.rerun, red.validated, red.out)
+	}
+	for _, exit := range []string{"0", "143"} {
+		if r := validateDeployed(t, "head", exit); r.rerun != "" {
+			t.Errorf("a round that exited %s asked to rerun %q", exit, r.rerun)
+		}
 	}
 }

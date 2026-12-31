@@ -294,7 +294,7 @@ COMMIT
 	if err != nil {
 		t.Fatalf("uninstall: %v\n%s", err, out)
 	}
-	for _, gone := range []string{"var/lib/loopscale-prod", "etc/rancher/k3s", "usr/local/bin/k3s", "etc/systemd/system/loopscale-prod-k3s.service"} {
+	for _, gone := range []string{"var/lib/loopscale-prod", "etc/rancher/k3s", "usr/local/bin/k3s", "etc/systemd/system/loopscale-prod-k3s.service", "etc/systemd/system/kubepods.slice.d"} {
 		if _, err := os.Stat(h.path(gone)); err == nil {
 			t.Errorf("%s is still there after uninstall", gone)
 		}

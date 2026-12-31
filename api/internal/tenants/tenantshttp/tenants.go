@@ -13,6 +13,7 @@ package tenantshttp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -55,6 +56,21 @@ type TenantHandler struct {
 	// gracePeriod is how long a team owner's deletion request can be restored before the
 	// tenant deletion worker carries it out (#874).
 	gracePeriod time.Duration
+	// scheduler records a deletion request against the Account's billing (#2002). Without it
+	// no deletion is scheduled.
+	scheduler ports.TenantDeletionScheduler
+}
+
+// LastTeamHasLiveSubscriptionCode is the code of the refusal to delete the last team of an
+// Account whose subscription still bills. It is a stability contract with the CLI and the
+// dashboard.
+const LastTeamHasLiveSubscriptionCode = "LAST_TEAM_HAS_LIVE_SUBSCRIPTION"
+
+// WithScheduler gives the handler what records a deletion request against the Account's
+// billing (#2002).
+func (h *TenantHandler) WithScheduler(s ports.TenantDeletionScheduler) *TenantHandler {
+	h.scheduler = s
+	return h
 }
 
 // NewTenantHandler creates a new handler for tenant lifecycle operations.
@@ -133,17 +149,41 @@ func (h *TenantHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		reason = "admin_evict"
 	}
 
-	record, err := h.deletionStore.RequestDeletion(ctx, DeletionRequest{
+	// The last team of an Account whose Stripe subscription still bills, and will go on, cannot
+	// be purged without dropping the record of a subscription that keeps charging (#2002): the
+	// owner learns it now, before the grace period starts, and not after the team's apps are
+	// gone. A subscription cancelled at the end of its period is accepted: the purge waits for
+	// it to end. The scheduler reads the Account's billing and records the request under one
+	// lock on the Account, and the check fails closed.
+	if h.scheduler == nil {
+		h.logger.Error("tenant deletion refused: the handler has no deletion scheduler", "tenant", tenantID)
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrPlatformDegraded.Wrap(
+			"the team's billing could not be read; retry or contact support"))
+		return
+	}
+	record, err := h.scheduler.ScheduleDeletion(ctx, DeletionRequest{
 		TenantID:    tenantID,
 		RequestedBy: uc.Email,
 		Reason:      reason,
 		GraceUntil:  graceUntil,
 		Force:       force,
 	})
+	if errors.Is(err, ports.ErrLastTeamOfLiveSubscription) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": LastTeamHasLiveSubscriptionCode,
+			"message": "This is the last team of your account, and the account's subscription is still active. " +
+				"To delete it, first cancel the subscription under Settings > Billing > Manage billing, then delete the team again. " +
+				"The team is removed once the subscription ends with its billing period.",
+			"tenant_id": tenantID,
+		})
+		return
+	}
 	if err != nil {
-		h.logger.Error("failed to request tenant deletion",
-			"tenant", tenantID, "error", err)
-		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+		h.logger.Error("tenant deletion refused: the request could not be recorded", "tenant", tenantID, "error", err)
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrPlatformDegraded.Wrap(
+			"the team's billing could not be read; retry or contact support"))
 		return
 	}
 
@@ -260,6 +300,11 @@ type TenantDeletionStatus struct {
 	StartedAt         *time.Time `json:"started_at,omitempty"`
 	ProjectsRemaining int64      `json:"projects_remaining"`
 	CompletedAt       *time.Time `json:"completed_at,omitempty"`
+	// LastError is the failure the last attempt stopped at, retried with backoff; some name
+	// what the owner must do (#2002).
+	LastError *ports.TenantDeletionBlocker `json:"last_error,omitempty"`
+	// WaitingFor is what the deletion waits for, which ends on its own.
+	WaitingFor *ports.TenantDeletionBlocker `json:"waiting_for,omitempty"`
 }
 
 // The values of TenantDeletionStatus.Status.
@@ -323,6 +368,14 @@ func (h *TenantHandler) deletionStatus(ctx context.Context, tenantID string) (*T
 		}
 		if record.State == ports.TenantDeletionDeleting {
 			status.Status = DeletionStatusDeleting
+		}
+		if b := record.Blocker; b != nil {
+			switch b.Kind {
+			case ports.TenantDeletionWaiting:
+				status.WaitingFor = b
+			case ports.TenantDeletionFailed:
+				status.LastError = b
+			}
 		}
 		return status, nil
 	}

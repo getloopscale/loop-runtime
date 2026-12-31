@@ -201,6 +201,9 @@ type Config struct {
 	TenantDeletionStore tenantshttp.TenantDeletionStore
 	// TenantDeletionGracePeriod is config.TenantDeletionGracePeriod (#874).
 	TenantDeletionGracePeriod time.Duration
+	// TenantDeletionScheduler records a team's deletion request against its Account's billing
+	// on the cross-tenant pool; DELETE /api/v1/tenants/{id} schedules nothing without it (#2002).
+	TenantDeletionScheduler ports.TenantDeletionScheduler
 	// BillingHandler — T1.6 of deep-review-remediation-plan (closes
 	// find_billing_route_not_wired HIGH). Wires GET /api/v1/billing and
 	// POST /api/v1/billing/portal. Nil-safe: when nil, the routes are

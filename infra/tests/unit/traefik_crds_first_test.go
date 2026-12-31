@@ -20,9 +20,22 @@ import (
 
 func runTraefikCRDs(t *testing.T, crdField string, contexts ...string) (calls, out string, err error) {
 	t.Helper()
+	return runTraefikCRDsWith(t, crdField, "", "", contexts...)
+}
+
+// runTraefikCRDsWith answers helm list with deployed, the JSON of the release on every cell, and
+// helm get manifest with manifest; helm template renders "the vendored CRDs".
+func runTraefikCRDsWith(t *testing.T, crdField, deployed, manifest string, contexts ...string) (calls, out string, err error) {
+	t.Helper()
 	bin := t.TempDir()
 	log := filepath.Join(bin, "calls")
-	writeStub(t, bin, "helm", `echo "helm $*" >>"`+log+`"`)
+	writeStub(t, bin, "helm", `echo "helm $*" >>"`+log+`"
+case "$1 $2" in
+  "list "*) printf '%s' "${DEPLOYED:-[]}" ;;
+  "get manifest") printf '%s\n' "$MANIFEST" ;;
+  "template "*) printf '%s\n' "the vendored CRDs" ;;
+esac
+`)
 	writeStub(t, bin, "kubectl", `echo "kubectl $*" >>"`+log+`"
 case "$*" in
   *"get crd middlewares.traefik.io"*) printf '%s' "$CRD_FIELD" ;;
@@ -30,7 +43,7 @@ esac
 `)
 	cmd := exec.Command("bash", append([]string{"infra/staging/traefik-crds.sh"}, contexts...)...)
 	cmd.Dir = repoRoot()
-	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "CRD_FIELD="+crdField,
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "CRD_FIELD="+crdField, "DEPLOYED="+deployed, "MANIFEST="+manifest,
 		"RETRY_ATTEMPTS=1", "RETRY_PAUSE_SECONDS=0")
 	o, err := cmd.CombinedOutput()
 	data, _ := os.ReadFile(log)
@@ -47,6 +60,38 @@ func TestTraefikCRDsInstallsTheVendoredCRDsOnEachCell(t *testing.T) {
 		if !strings.Contains(calls, want) {
 			t.Errorf("no %q among the calls:\n%s", want, calls)
 		}
+	}
+}
+
+// Every deploy upgraded the release, so its Helm revision moved and sync-changed.sh synced
+// traefik-crds on both cells again, with the rest of the cell helmfile run that came with it
+// (deploy logs of 3c809f6 and 4249fb0, 2026-12-30). A cell whose deployed release holds what the
+// vendored chart renders, and whose CRD knows the field, is left alone.
+const deployedTraefikCRDs = `[{"name":"traefik-crds","namespace":"kube-system","status":"deployed"}]`
+
+func TestTraefikCRDsLeavesACellThatRunsTheVendoredCRDs(t *testing.T) {
+	calls, out, err := runTraefikCRDsWith(t, "boolean", deployedTraefikCRDs, "the vendored CRDs", "cell-0", "cell-1")
+	if err != nil {
+		t.Fatalf("traefik-crds.sh: %v\n%s", err, out)
+	}
+	if strings.Contains(calls, "helm upgrade") {
+		t.Errorf("a cell that runs the vendored CRDs and knows disableResponseBuffer was upgraded again:\n%s", calls)
+	}
+}
+
+func TestTraefikCRDsUpgradesACellThatRunsOtherCRDs(t *testing.T) {
+	for name, c := range map[string]struct{ deployed, manifest, field string }{
+		"older manifest":        {deployedTraefikCRDs, "the CRDs of traefik 43.2.0", "boolean"},
+		"failed release":        {`[{"name":"traefik-crds","namespace":"kube-system","status":"failed"}]`, "the vendored CRDs", "boolean"},
+		"no release":            {"[]", "", "boolean"},
+		"CRD without the field": {deployedTraefikCRDs, "the vendored CRDs", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls, out, _ := runTraefikCRDsWith(t, c.field, c.deployed, c.manifest, "cell-0")
+			if !strings.Contains(calls, "helm upgrade --install traefik-crds infra/helm/traefik-crds --namespace kube-system --kube-context cell-0") {
+				t.Errorf("the cell was not upgraded to the vendored CRDs:\n%s\n%s", calls, out)
+			}
+		})
 	}
 }
 

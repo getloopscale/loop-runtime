@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -26,7 +27,8 @@ type fakeTenant struct {
 	crGone    bool
 	crDeletes int
 	purges    int
-	deferred  []string
+	deferred  []ports.TenantDeletionBlocker
+	nexts     []time.Time
 	steps     []string
 	purgeErr  error
 	schedErr  error
@@ -47,10 +49,11 @@ func (f *fakeTenant) SetStep(_ context.Context, _ ports.TenantDeletionClaim, ste
 	return nil
 }
 
-func (f *fakeTenant) Defer(_ context.Context, _ ports.TenantDeletionClaim, _ time.Time, reason string) error {
+func (f *fakeTenant) Defer(_ context.Context, _ ports.TenantDeletionClaim, next time.Time, b ports.TenantDeletionBlocker) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.deferred = append(f.deferred, reason)
+	f.deferred = append(f.deferred, b)
+	f.nexts = append(f.nexts, next)
 	return nil
 }
 
@@ -164,11 +167,50 @@ func TestATenantDeletionWhoseLeaseWasTakenOverStopsWithoutDeferring(t *testing.T
 	}
 }
 
-func TestAFailedTenantDeletionAttemptIsDeferredWithItsError(t *testing.T) {
-	f := &fakeTenant{projects: []ports.TenantProjectRef{{ID: "p-1", Name: "web"}}, schedErr: errors.New("database is down")}
+// An unexpected failure is recorded for the owner as an internal error that is retried, with
+// no detail of it: the full error goes to the worker's log (#2002).
+func TestAFailedTenantDeletionAttemptIsDeferredAsAnInternalError(t *testing.T) {
+	f := &fakeTenant{projects: []ports.TenantProjectRef{{ID: "p-1", Name: "web"}}, schedErr: errors.New("database is down at 10.0.0.7")}
 	runOnce(t, f)
-	if len(f.deferred) != 1 || f.deferred[0] != "open the deletion of project web: database is down" {
-		t.Fatalf("deferred %v, want the failure", f.deferred)
+	if len(f.deferred) != 1 {
+		t.Fatalf("deferred %v, want the failure once", f.deferred)
+	}
+	b := f.deferred[0]
+	if b.Kind != ports.TenantDeletionFailed || b.Code != ports.DeletionBlockedInternal || b.Message == "" || strings.Contains(b.Message, "10.0.0.7") {
+		t.Fatalf("recorded %+v, want an internal error without the failure's detail", b)
+	}
+}
+
+// What the purge refuses on is recorded with the code the owner reads: a live subscription
+// and a custom domain are failures to act on; usage not yet reported to Stripe and a
+// subscription that ends with its period are waits, looked at again without backoff (#2002).
+func TestWhatThePurgeRefusesOnIsRecordedForTheOwner(t *testing.T) {
+	for err, want := range map[error]ports.TenantDeletionBlocker{
+		ports.ErrTenantHoldsLiveSubscription: {Kind: ports.TenantDeletionFailed, Code: ports.DeletionBlockedLiveSubscription},
+		ports.ErrTenantStillHasDomains:       {Kind: ports.TenantDeletionFailed, Code: ports.DeletionBlockedCustomDomains},
+		ports.ErrTenantHasUnreportedUsage:    {Kind: ports.TenantDeletionWaiting, Code: ports.DeletionBlockedUnreportedUsage},
+		ports.ErrTenantSubscriptionEnding:    {Kind: ports.TenantDeletionWaiting, Code: ports.DeletionBlockedSubscriptionEnding},
+		ports.ErrTenantStillHasProjects:      {Kind: ports.TenantDeletionWaiting, Code: ports.DeletionBlockedProjectCreated},
+	} {
+		f := &fakeTenant{crGone: true, purgeErr: fmt.Errorf("purge: %w", err)}
+		before := time.Now()
+		runOnce(t, f)
+		if len(f.deferred) != 1 || f.deferred[0].Kind != want.Kind || f.deferred[0].Code != want.Code || f.deferred[0].Message == "" {
+			t.Fatalf("on %v recorded %+v, want %s %s with a message", err, f.deferred, want.Kind, want.Code)
+		}
+		if want.Kind == ports.TenantDeletionWaiting && f.nexts[0].Sub(before) > deletionWait+time.Second {
+			t.Errorf("on %v the next look is %v away, want the wait of %v", err, f.nexts[0].Sub(before), deletionWait)
+		}
+	}
+	f := &fakeTenant{projects: []ports.TenantProjectRef{{ID: "p-1", Name: "web"}}}
+	runOnce(t, f)
+	if len(f.deferred) != 1 || f.deferred[0].Code != ports.DeletionBlockedProjects || f.deferred[0].Kind != ports.TenantDeletionWaiting {
+		t.Fatalf("with a project to delete recorded %+v, want a wait on %s", f.deferred, ports.DeletionBlockedProjects)
+	}
+	f = &fakeTenant{}
+	runOnce(t, f)
+	if len(f.deferred) != 1 || f.deferred[0].Code != ports.DeletionBlockedTenantObject {
+		t.Fatalf("with the Tenant object still there recorded %+v, want a wait on %s", f.deferred, ports.DeletionBlockedTenantObject)
 	}
 }
 

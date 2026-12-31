@@ -103,9 +103,12 @@ func TestTheStagingEndOfTheZoneLinkTakesTheTunnelFromTheZoneHostOnly(t *testing.
 	for _, want := range []string{
 		"Address = 10.78.0.1/30", "ListenPort = 51821", "MTU = 1420",
 		"PublicKey = " + zonePeerKey, "Endpoint = " + stagingVar(t, "ZONE_HOST_PUBLIC_IP") + ":51821", "AllowedIPs = 10.78.0.2/32",
-		// The sandboxes' rootless Docker runs as another user and stays out of the tunnel; the
-		// kernel's own packets, which have no owner, still go.
-		"iptables -I OUTPUT -o %i -m owner --uid-owner 1-4294967294 -j REJECT",
+		// The sandboxes' rootless Docker runs as another user and opens no connection into the
+		// tunnel; the kernel's own packets, which have no owner, still go, and so do the answers
+		// of a service the peer connected to, such as the node exporter, which runs as its own
+		// user: rejecting them dropped its SYN-ACK.
+		"iptables -I OUTPUT -o %i -m conntrack --ctstate NEW -m owner --uid-owner 1-4294967294 -j REJECT",
+		"iptables -D OUTPUT -o %i -m conntrack --ctstate NEW -m owner --uid-owner 1-4294967294 -j REJECT",
 		// The VXLAN listens on every address: only the tunnel may reach it.
 		"iptables -I INPUT -p udp --dport 4789 ! -i %i -j DROP",
 	} {

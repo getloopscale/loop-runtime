@@ -91,9 +91,12 @@ func TestTheTenantOperatorRegistersAnEnvironmentOfAnOperatorCellInTheCell(t *tes
 	startTenantOperator(ctx, t, mgmtCfg)
 	mustCreate(ctx, t, mgmt, wiredTenantCR())
 
+	// The registry writer registers the environment before it creates the namespace, naming
+	// none on the first pass, and names the namespace once it exists: the registration is
+	// awaited until it names one, not taken at its first write.
 	var reg *loopruntimev1.EnvironmentRegistration
 	deadline := time.Now().Add(2 * time.Minute)
-	for reg == nil {
+	for reg == nil || len(reg.Spec.Namespaces) == 0 {
 		var list loopruntimev1.EnvironmentRegistrationList
 		if err := cell.Admin.List(ctx, &list, client.InNamespace(celltest.PlatformNamespace)); err != nil {
 			t.Fatal(err)
@@ -105,6 +108,9 @@ func TestTheTenantOperatorRegistersAnEnvironmentOfAnOperatorCellInTheCell(t *tes
 		}
 		if reg == nil && time.Now().After(deadline) {
 			t.Fatalf("no registration of the environment reached the cell: %s", environmentState(ctx, t, mgmt))
+		}
+		if reg != nil && len(reg.Spec.Namespaces) == 0 && time.Now().After(deadline) {
+			t.Fatalf("the registration never named the environment's namespace: %+v; %s", reg.Spec, environmentState(ctx, t, mgmt))
 		}
 		time.Sleep(250 * time.Millisecond)
 	}

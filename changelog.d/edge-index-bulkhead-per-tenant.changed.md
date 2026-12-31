@@ -1,0 +1,1 @@
+One team's delivery snapshot that the edge cannot read no longer stops the routes of every other team. That team keeps the routes of its last readable snapshot, the API logs an error naming the team and the reason, and `loop_runtime_edge_route_snapshots_invalid_total` counts it, with the critical alert `LoopRuntimeEdgeRouteSnapshotInvalid` (#2025)

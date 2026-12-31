@@ -15,6 +15,18 @@ spec:
   groups:
     - name: loop-runtime.delivery
       rules:
+        # The edge index skips a delivery snapshot it cannot read and keeps that tenant at the
+        # routes of its last readable listing, so the others stay routed (#2025). It is
+        # counted on every refresh, every 30 seconds, while the snapshot stays unreadable.
+        - alert: LoopRuntimeEdgeRouteSnapshotInvalid
+          expr: |
+            sum(increase(loop_runtime_edge_route_snapshots_invalid_total[5m])) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: "The edge index cannot read a delivery snapshot"
+            description: "The API's edge index refused a delivery snapshot in the last 5 minutes. Its tenant keeps the routes of its last readable listing: a new or moved app of that tenant gets no route and answers 404."
+            runbook: "Read the API's log for 'edge routes of a tenant kept at their last readable snapshot': it names the tenant and the reason. Find the environment's last revision in delivery_revisions and why its snapshot is not a render of the current schema."
         # 15 minutes: the drain waits for the evidence of every pending write, which on EKS
         # comes from the control plane's audit log in CloudWatch; the kind cell ends an
         # environment within seconds of its drain (TestAnalysisRunNeverOutlivesDeletion logs

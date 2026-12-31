@@ -414,6 +414,16 @@ func wireAdmin(sc *server.Config, w serverWiring) {
 	}
 	sc.Admin.Pinner = pinner
 	sc.Admin.ReleaseInspector = newAdminReleaseInspector(w.crossTenant)
+	// A team's deletion request is recorded against the Account's billing, which the request's
+	// tenant scope cannot see (#2002).
+	sc.TenantDeletionScheduler = newTenantDeletionScheduler(w.crossTenant)
+}
+
+// newTenantDeletionScheduler records a team's deletion request against its Account's billing:
+// the Account's other teams and its subscription, which the request's tenant scope cannot see
+// (#2002).
+func newTenantDeletionScheduler(crossTenant db.DBTX) *store.TenantDeletionSchedulerSqlc {
+	return store.NewTenantDeletionSchedulerSqlc(crossTenant)
 }
 
 // newAdminCellPinner builds the database half of the pin. It reads the tenant
