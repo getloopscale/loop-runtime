@@ -199,7 +199,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestARestoreThatFailsLeavesTheCandidateOnRecord"},
 		Cause:    "after a failed restore the record's candidate is 0"},
 	{Name: "the abandonment restores nothing", Edits: []mutationtest.Edit{
-		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tend, err := a.writeShared(ctx, release, rec, rec.Confirmed)", To: "\tif false {\n\t\tend, err := a.writeShared(ctx, release, rec, rec.Confirmed)"}},
+		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tcandidate, _, _, err := a.sharedObjects(ctx, release, rec, rec.Candidate)", To: "\tif false {\n\t\tcandidate, _, _, err := a.sharedObjects(ctx, release, rec, rec.Candidate)"}},
 		CaughtBy: []string{"TestAnAbandonedCandidateLeavesTheConfirmedReplicasOnASharedRoot"},
 		Cause:    "want revision 1's 2"},
 	{Name: "the copy is taken from the spec at the confirmation", Edits: []mutationtest.Edit{
