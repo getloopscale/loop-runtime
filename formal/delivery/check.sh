@@ -85,7 +85,7 @@ list_checks=${FORMAL_LIST_CHECKS:-false}
 # a job of their own.
 group_of() {
   case "$1" in
-    ChildWrites|AckAttempt|RouteHysteresis|FirstRoute|PreviewRoute|PendingConfiguration|CandidateOutcome) echo delivery ;;
+    ChildWrites|AckAttempt|FinalizerRelease|RouteHysteresis|FirstRoute|PreviewRoute|PendingConfiguration|CandidateOutcome) echo delivery ;;
     # The slowest checks of the delivery models each lead a group of their own, so no job
     # carries two of them (measured times in formal.yml).
     DeliveryProtocol)
@@ -271,6 +271,12 @@ check ack-attempt AckAttempt pass 10
 check ack-without-uid AckAttempt property:AckSound 10
 check ack-without-digest AckAttempt property:AckSound 10
 check ack-without-lease AckAttempt property:AckSound 10
+
+# The operator's removal of a finalizer that names no attempt (#1528).
+check finalizer-release FinalizerRelease pass 10
+check finalizer-release-by-generation FinalizerRelease invariant:RootKept 10
+check finalizer-release-without-uid FinalizerRelease invariant:HoldReleasedOnRecord 10
+check finalizer-release-cleanup-by-label FinalizerRelease invariant:CleanupHoldMarkedOnRecord 10
 
 # Status version: the outbox orders statuses by a version it keeps, and certifies ACTIVE.
 check status-version StatusVersion pass 15
