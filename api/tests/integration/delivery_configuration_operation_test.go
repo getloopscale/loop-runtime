@@ -736,8 +736,8 @@ func TestDeliveryASnapshotRenderedAtTheCurrentVersionIsUsed(t *testing.T) {
 	}
 }
 
-// The terminal event carries the configuration the change asked for as it was asked, nulls
-// included.
+// The terminal event carries the configuration the change asked for as it was asked, a zero
+// bound included. Every kind's configuration is canonical, so no configuration holds a null.
 func TestDeliveryTheEventKeepsTheConfigurationAsAskedFor(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "kinds-event-null", "cell-0")
@@ -745,7 +745,7 @@ func TestDeliveryTheEventKeepsTheConfigurationAsAskedFor(t *testing.T) {
 	f.ask(t, operationRequest(env, ports.DeliveryOperationDeploy, d1, "v1"))
 	f.succeed(t, env, d1)
 	in := change(env, ports.DeliveryOperationScale, sc, 1)
-	in.Configuration = json.RawMessage(`{"hostname":null,"tls":{"issuer":null}}`)
+	in.Configuration = json.RawMessage(`{"app":"web","min_replicas":0,"max_replicas":2}`)
 	f.ask(t, in)
 	f.rendered(t, env, "scale")
 	f.succeed(t, env, sc)
@@ -754,7 +754,7 @@ func TestDeliveryTheEventKeepsTheConfigurationAsAskedFor(t *testing.T) {
 		t.Fatalf("events = %+v, want one", ev)
 	}
 	got, _ := json.Marshal(ev[0].Payload["configuration"])
-	if string(got) != `{"hostname":null,"tls":{"issuer":null}}` {
+	if string(got) != `{"app":"web","max_replicas":2,"min_replicas":0}` {
 		t.Fatalf("configuration in the event = %s, want it as asked for", got)
 	}
 }
