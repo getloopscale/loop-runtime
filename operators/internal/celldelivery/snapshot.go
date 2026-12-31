@@ -875,12 +875,22 @@ func (s Snapshot) ScaledDeployments() map[string]string {
 // does not, then keeps the ones the Deployment holds until the autoscaler writes them: one
 // that dropped a field its manager owned alone would take the Deployment to one replica, which
 // the scale guard refuses while the pause holds it at zero.
+//
+// A Deployment no ScaledObject of root scales gives its replicas up the same way once another
+// writer set them through an update: the HPA of a revision that is being given up, whose
+// ScaledObject goes after the restore. Under the scale guard, a Deployment whose ScaledObject
+// is there takes no count outside its bounds, and one without takes no change of count at
+// all, so an apply that took them back would be refused, or would conflict with that writer,
+// for good.
 func LeaveReplicasToTheAutoscaler(obj *unstructured.Unstructured, root string, scaled map[string]string, live *appsv1.Deployment) {
-	if obj.GroupVersionKind() != deploymentGVK || scaled[root] != obj.GetName() || live == nil {
+	if obj.GroupVersionKind() != deploymentGVK || live == nil {
 		return
 	}
 	if scaledByAnother(live) {
 		unstructured.RemoveNestedField(obj.Object, "spec", "replicas")
+		return
+	}
+	if scaled[root] != obj.GetName() {
 		return
 	}
 	if _, declared, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "replicas"); !declared && live.Spec.Replicas != nil {
