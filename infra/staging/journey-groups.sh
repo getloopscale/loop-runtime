@@ -25,6 +25,13 @@
 # whatever the pressure when no other group runs, so a loaded host slows the round and never
 # stops it. Each hold is named in the output as it starts and ends.
 #
+# JOURNEY_GROUPS_EXTRA_ADMIT_CMD names a command that lets in the groups beyond the first
+# JOURNEY_GROUPS_BASE_PARALLEL: their load lands on a second machine that also serves
+# production (infra/staging/host2-gate.sh). Whenever at least that many groups run, the command
+# runs every JOURNEY_GROUPS_EXTRA_POLL seconds (default 30), to the end of the round, so it keeps
+# reading that machine while the groups it let in run; a group beyond the base starts only once
+# it exits 0. Its output is printed when its exit code changes.
+#
 # JOURNEY_GROUPS_DURATIONS names the file that records how long each group takes
 # (journey-plan.sh), and JOURNEY_GROUPS_DEADLINE the time, in seconds since the epoch, by which
 # the round must end. A group whose recorded time would take it past the deadline is not started:
@@ -94,6 +101,57 @@ admit() {
   [[ -z "$waited" ]] || echo "$label let in after $(( SECONDS - held_at ))s held by the host's pressure"
 }
 
+extra_cmd=${JOURNEY_GROUPS_EXTRA_ADMIT_CMD:-}
+base=${JOURNEY_GROUPS_BASE_PARALLEL:-$max_parallel}
+extra_poll=${JOURNEY_GROUPS_EXTRA_POLL:-30}
+if [[ -n "$extra_cmd" ]]; then
+  [[ "$base" =~ ^[1-9][0-9]*$ ]] || { echo "journey-groups.sh: JOURNEY_GROUPS_BASE_PARALLEL is not a positive number: $base" >&2; exit 2; }
+  [[ "$extra_poll" =~ $number ]] || { echo "journey-groups.sh: JOURNEY_GROUPS_EXTRA_POLL is not a number of seconds: $extra_poll" >&2; exit 2; }
+fi
+
+# extra_admits: runs the extra admission command once, printing its output when its exit code
+# is not the last one's, and returns that code.
+extra_last=""
+extra_admits() {
+  local out code
+  out=$(bash -c "$extra_cmd" 2>&1)
+  code=$?
+  if [[ "$code" != "$extra_last" ]]; then
+    [[ -z "$out" ]] || echo "$out"
+    if (( code == 0 )); then echo "groups beyond $base let in by: $extra_cmd"; else echo "groups beyond $base held by: $extra_cmd (exit $code)"; fi
+  fi
+  extra_last=$code
+  return "$code"
+}
+
+# nap: sleeps JOURNEY_GROUPS_EXTRA_POLL seconds, or less when a group ends meanwhile.
+nap() {
+  local from=$EPOCHREALTIME running
+  running=$(jobs -rp | wc -l)
+  while above "$extra_poll" "$(awk -v from="$from" -v now="$EPOCHREALTIME" 'BEGIN { print now - from }')"; do
+    (( $(jobs -rp | wc -l) == running )) || return 0
+    sleep 0.2
+  done
+}
+
+# slot: returns once one more group may run, by the cap and, beyond the base, the extra
+# admission command.
+slot() {
+  local running
+  while :; do
+    running=$(jobs -rp | wc -l)
+    if [[ -z "$extra_cmd" ]] || (( running < base )); then
+      (( running < max_parallel )) && return
+      wait -n
+      continue
+    fi
+    if extra_admits && (( running < max_parallel )); then
+      return
+    fi
+    nap
+  done
+}
+
 if [[ -n "$pressure_dir" ]]; then
   stall cpu >/dev/null || exit 2
   stall memory >/dev/null || exit 2
@@ -122,9 +180,7 @@ fi
 declare -a pids=() filters=("$@")
 
 for i in "${!filters[@]}"; do
-  while (( $(jobs -rp | wc -l) >= max_parallel )); do
-    wait -n
-  done
+  slot
   admit "$i" "${filters[$i]}"
   if [[ -n "$deadline" ]]; then
     expected=$(recorded "${filters[$i]}")
@@ -151,6 +207,13 @@ for i in "${!filters[@]}"; do
   pids+=("$!")
   last_start=$EPOCHREALTIME
 done
+# The extra admission command keeps reading while the groups it let in run.
+if [[ -n "$extra_cmd" ]]; then
+  while (( $(jobs -rp | wc -l) >= base )); do
+    extra_admits
+    nap
+  done
+fi
 (( ${#pids[@]} == 0 )) || wait "${pids[@]}"
 
 failed=0

@@ -376,7 +376,8 @@ JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || 
 # a deadline of its own, counted on JOURNEY_PLAN_PLACES groups at a time (plan_round below);
 # elsewhere they start in this order.
 export JOURNEY_GROUPS_MAX_PARALLEL JOURNEY_GROUPS_PRESSURE_DIR JOURNEY_GROUPS_MAX_CPU_PRESSURE \
-  JOURNEY_GROUPS_MAX_MEMORY_PRESSURE JOURNEY_GROUPS_START_GAP
+  JOURNEY_GROUPS_MAX_MEMORY_PRESSURE JOURNEY_GROUPS_START_GAP JOURNEY_GROUPS_BASE_PARALLEL \
+  JOURNEY_GROUPS_EXTRA_ADMIT_CMD
 JOURNEY_GROUPS=(
 "sample: j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || webhook-inbox"
 "pair: gitops-pair"

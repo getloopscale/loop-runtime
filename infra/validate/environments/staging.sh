@@ -32,6 +32,12 @@ JOURNEY_GROUPS_PRESSURE_DIR=/proc/pressure
 JOURNEY_GROUPS_MAX_CPU_PRESSURE=60
 JOURNEY_GROUPS_MAX_MEMORY_PRESSURE=5
 JOURNEY_GROUPS_START_GAP=30
+# Groups beyond these two may run only while infra/staging/host2-gate.sh check lets them in: their
+# builds and apps land on the zone host's nodes, and that machine also runs production, so the gate
+# reads its pressure and production's latency, cordons the zone's nodes and at last drains their
+# builds when production could feel it. JOURNEY_GROUPS_MAX_PARALLEL above 2 turns it on.
+JOURNEY_GROUPS_BASE_PARALLEL=2
+JOURNEY_GROUPS_EXTRA_ADMIT_CMD="bash $(dirname "${BASH_SOURCE[0]}")/../../staging/host2-gate.sh check"
 # The round's budget counts two groups at a time (journey-plan.sh budget), as many as run at
 # once.
 JOURNEY_PLAN_PLACES=2

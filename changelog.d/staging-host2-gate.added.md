@@ -1,0 +1,1 @@
+Journey groups beyond the staging host's two places run only while `infra/staging/host2-gate.sh check` lets them in. It reads the zone host's pressure and production's latency, cordons the zone's nodes under pressure, deletes their builds when the pressure outlasts the cordon, and uncordons after three quiet readings (#2021).
