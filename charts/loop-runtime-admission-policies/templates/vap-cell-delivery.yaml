@@ -747,7 +747,9 @@ spec:
 # the environment's label or the delivery label (#1202): a namespace of an environment gone with something stored
 # under its name, created again only to be deleted. Which names may be is the barrier's
 # cleanup webhook's to decide, against the environment's record; this policy holds the
-# labels, which a policy can read.
+# labels, which a policy can read. The one other namespace it deletes is a delivery namespace
+# of an environment the cell retires, which loop-runtime-cell-operator-retired-namespaces holds
+# to a tombstone on the environment's registration.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -769,9 +771,11 @@ spec:
         (has(object.metadata.labels) && 'barrier.runtime.getloopscale.com/cleanup' in object.metadata.labels &&
          !('runtime.getloopscale.com/environment' in object.metadata.labels) &&
          !('{{ .Values.cellDelivery.namespaceLabel }}' in object.metadata.labels)) :
-        (has(oldObject.metadata.labels) && 'barrier.runtime.getloopscale.com/cleanup' in oldObject.metadata.labels &&
-         !('runtime.getloopscale.com/environment' in oldObject.metadata.labels) &&
-         !('{{ .Values.cellDelivery.namespaceLabel }}' in oldObject.metadata.labels))
+        ((has(oldObject.metadata.labels) && 'barrier.runtime.getloopscale.com/cleanup' in oldObject.metadata.labels &&
+          !('runtime.getloopscale.com/environment' in oldObject.metadata.labels) &&
+          !('{{ .Values.cellDelivery.namespaceLabel }}' in oldObject.metadata.labels)) ||
+         (has(oldObject.metadata.labels) && oldObject.metadata.labels[?'{{ .Values.cellDelivery.namespaceLabel }}'].orValue('') == 'true' &&
+          oldObject.metadata.labels[?'runtime.getloopscale.com/environment'].orValue('') != ''))
       message: "The cell operator creates and deletes only namespaces marked for cleanup, never one of an environment."
       reason: Forbidden
 ---
@@ -782,6 +786,62 @@ metadata:
 spec:
   policyName: loop-runtime-cell-operator-cleanup-namespaces
   validationActions: [Deny]
+---
+# The cell operator deletes a delivery namespace only to retire its environment, once core has
+# recorded the deletion: the environment's registration carries a tombstone whose epoch covers
+# the registration's. The binding selects every registration of the platform namespace, and the
+# policy is checked against each one: a registration of another environment says nothing, and
+# the environment's own refuses without that tombstone. A cell with no registration at all
+# admits (parameterNotFoundAction Allow): the API server looks the parameters up before it
+# evaluates the match conditions, so Deny would refuse every user's DELETE of a namespace then,
+# not only the operator's, and the barrier's cleanup admission still holds the operator's
+# DELETE to the environment's record. With any registration present, a missing one is the
+# same as one of another environment. The rule covers every delivery namespace once the
+# environment controller writes a namespace's registration before the namespace; until then a
+# delivery namespace whose provisioning stopped before its registration is held only by the
+# operator, which deletes nothing but on a tombstoned registration (package cellretirement).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-cell-operator-retired-namespaces
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: runtime.getloopscale.com/v1
+    kind: EnvironmentRegistration
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["DELETE"]
+        resources: ["namespaces"]
+  matchConditions:
+    - name: cell-operator-only
+      expression: "request.userInfo.username == '{{ $operator }}'"
+    - name: delivery-namespace
+      expression: >-
+        has(oldObject.metadata.labels) &&
+        oldObject.metadata.labels[?'{{ .Values.cellDelivery.namespaceLabel }}'].orValue('') == 'true'
+  validations:
+    - expression: >-
+        params.spec.identity.environmentUID != oldObject.metadata.labels[?'runtime.getloopscale.com/environment'].orValue('') ||
+        (has(params.spec.tombstone) && params.spec.tombstone.deletedUpToEpoch >= params.spec.epoch)
+      messageExpression: >-
+        'The cell operator deletes a delivery namespace only to retire its environment: the registration ' +
+        params.metadata.name + ' has no tombstone covering its epoch ' + string(params.spec.epoch) + '.'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-cell-operator-retired-namespaces
+spec:
+  policyName: loop-runtime-cell-operator-retired-namespaces
+  validationActions: [Deny]
+  paramRef:
+    namespace: loop-runtime-system
+    selector: {}
+    parameterNotFoundAction: Allow
 ---
 # A namespace marked for cleanup never takes the delivery label, by anyone: it would open the
 # cell operator's writes in it again (loop-runtime-cell-operator-namespaces). And the cleanup

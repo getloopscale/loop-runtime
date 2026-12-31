@@ -25,6 +25,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/registrycleanup"
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 	"github.com/getloopscale/loop-runtime/api/internal/tenantregistry"
+	"github.com/getloopscale/loop-runtime/api/internal/tenants"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
@@ -89,7 +90,12 @@ func cellBootRefusal(discovered int) error {
 // startHousekeepingLoops runs, under the background loops lease, the loops an install
 // without a delivery plane keeps (backgroundloops.BuildHousekeeping).
 func startHousekeepingLoops(ctx context.Context, bgWg *sync.WaitGroup, bgAdapter *db.PgxAdapter, stores *StoreDeps, logger *slog.Logger) {
-	loops := backgroundloops.BuildHousekeeping(backgroundloops.Deps{WorkerPool: bgAdapter, EventStore: stores.PgEventStore}, logger)
+	loops := backgroundloops.BuildHousekeeping(backgroundloops.Deps{
+		WorkerPool: bgAdapter, EventStore: stores.PgEventStore,
+		// No projects and no Tenant objects without a delivery plane: a deleted team goes
+		// straight to the purge (#874).
+		TenantProjectDeletions: tenants.NoDeliveryPlane{}, TenantObjects: tenants.NoDeliveryPlane{},
+	}, logger)
 	bgWg.Add(len(loops))
 	for _, loop := range loops {
 		go func() {
@@ -203,6 +209,10 @@ func startLeaderLoops(
 	}
 	if orchDeps != nil {
 		deps.ProjectDeleter = orchDeps.ProjectDeleter
+		deps.TenantProjectDeletions = orchDeps.ProjectDeletions
+		if k8sDeps.TenantCRMgr != nil {
+			deps.TenantObjects = k8sDeps.TenantCRMgr
+		}
 		deps.TenantRepositories = orchDeps.TenantRepositories
 		withSBOMReconciler(cfg, &deps, orchDeps.BuildRegistry, logger)
 	}

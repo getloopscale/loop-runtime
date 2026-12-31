@@ -218,6 +218,13 @@ func deployRefusal(build deploycontracts.ActivationBuild, err error) error {
 				build.ProjectID, build.Environment, build.ID),
 			Cause: err,
 		}
+	case errors.Is(err, ports.ErrDeliveryEnvironmentDeleting):
+		return &loopruntimeerrors.LoopRuntimeError{
+			Code: loopruntimeerrors.ErrProjectBeingDeleted.Code,
+			Message: fmt.Sprintf("%s/%s is being deleted; the deploy of build %s was not asked for",
+				build.ProjectID, build.Environment, build.ID),
+			Cause: err,
+		}
 	}
 	return fmt.Errorf("deploy build %s to %s/%s: %w", build.ID, build.ProjectID, build.Environment, err)
 }

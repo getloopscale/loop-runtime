@@ -11,7 +11,7 @@ package store
 //     cascade)
 //   - TenantDeletionStoreSqlc replaces PostgresTenantDeletionStore
 //     (soft-delete lifecycle per MEET-052: RequestDeletion +
-//     CancelDeletion + GetPendingDeletion + WriteTombstone)
+//     CancelDeletion + GetPendingDeletion + GetTombstone)
 //
 // T1.4 of plan 2026-05-29-sqlc-migration-plan v1.3
 // (Phase 1 pilot — multi-tenant SoT + admin bulk + soft-delete
@@ -112,8 +112,20 @@ func (s *TenantStoreSqlc) DeleteTenantsFKOrdered(ctx context.Context, tenantIDs 
 		return counts, fmt.Errorf("tenant store: begin eviction tx: %w", err)
 	}
 	defer func() { _ = pgtx.Rollback(ctx) }() // no-op after a successful Commit
-	dbtx := s.gen(&db.PgxTxAdapter{Tx: pgtx})
+	counts, err = s.evictInTx(ctx, s.gen(&db.PgxTxAdapter{Tx: pgtx}), tenantIDs)
+	if err != nil {
+		return TenantDeletionCounts{}, err
+	}
+	if err := pgtx.Commit(ctx); err != nil {
+		return TenantDeletionCounts{}, fmt.Errorf("tenant store: commit eviction: %w", err)
+	}
+	return counts, nil
+}
 
+// evictInTx runs the cascade of DeleteTenantsFKOrdered inside the caller's transaction, which
+// commits it: the tenant deletion worker adds its own statements to the same transaction.
+func (s *TenantStoreSqlc) evictInTx(ctx context.Context, dbtx generated.DBTX, tenantIDs []string) (TenantDeletionCounts, error) {
+	var counts TenantDeletionCounts
 	type step struct {
 		name  string
 		fn    func() (int64, error)
@@ -154,9 +166,6 @@ func (s *TenantStoreSqlc) DeleteTenantsFKOrdered(ctx context.Context, tenantIDs 
 		}
 		*st.tally = rows
 	}
-	if err := pgtx.Commit(ctx); err != nil {
-		return TenantDeletionCounts{}, fmt.Errorf("tenant store: commit eviction: %w", err)
-	}
 	return counts, nil
 }
 
@@ -174,19 +183,6 @@ func (s *TenantStoreSqlc) DeleteTenantsFKOrdered(ctx context.Context, tenantIDs 
 // the tenant already has a pending deletion, returns the EXISTING
 // record without error (matches legacy behavior — ON CONFLICT DO
 // NOTHING preserves the original requested_at/requested_by).
-
-// CancelDeletion removes the pending deletion record for a tenant.
-// Idempotent: returns nil if no pending deletion exists.
-
-// GetPendingDeletion returns the pending deletion record for a
-// tenant, or nil if no pending deletion exists.
-
-// WriteTombstone writes the permanent audit record AFTER tenant
-// deletion completes, and removes the pending deletion entry. The two
-// statements ideally run in a single transaction (caller's
-// responsibility — this store keeps the legacy 2-statement contract;
-// in practice both are idempotent so a partial failure is recoverable
-// on retry).
 
 // NOTE: conversion helpers (timePtrToTimestamptz, etc.) live in
 // release_wrapper.go and are shared across all sqlc-backed stores in

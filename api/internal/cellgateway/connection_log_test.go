@@ -42,7 +42,7 @@ func TestGatewayLogsTheCellAndCertificateSerialOncePerConnection(t *testing.T) {
 	first, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-0"))
 	c := g.client(&first)
 	for range 3 {
-		if status, body, err := g.claim(t, c, `{"batch":1}`); err != nil || status != http.StatusOK {
+		if status, body, err := g.claim(t, c, `{"batch":1,"protocol_version":2}`); err != nil || status != http.StatusOK {
 			t.Fatalf("claim: %d %s %v", status, body, err)
 		}
 	}
@@ -71,7 +71,7 @@ func TestGatewayLogsTheCellAndCertificateSerialOncePerConnection(t *testing.T) {
 
 	// The rotated certificate, on the connection the next handshake opens.
 	rotated, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-0"))
-	if status, body, err := g.claim(t, g.client(&rotated), `{"batch":1}`); err != nil || status != http.StatusOK {
+	if status, body, err := g.claim(t, g.client(&rotated), `{"batch":1,"protocol_version":2}`); err != nil || status != http.StatusOK {
 		t.Fatalf("claim with the rotated certificate: %d %s %v", status, body, err)
 	}
 	lines = connectedLines(t, g.logs.String())
@@ -87,7 +87,7 @@ func TestGatewayLogsTheCellAndCertificateSerialOncePerConnection(t *testing.T) {
 func TestGatewayLogsNoConnectionForARefusedCell(t *testing.T) {
 	g := startGateway(t, registry{"cell-0": "active"})
 	unknown, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-9"))
-	if status, _, err := g.claim(t, g.client(&unknown), `{"batch":1}`); err != nil || status != http.StatusForbidden {
+	if status, _, err := g.claim(t, g.client(&unknown), `{"batch":1,"protocol_version":2}`); err != nil || status != http.StatusForbidden {
 		t.Fatalf("claim of an unregistered cell: %d %v, want 403", status, err)
 	}
 	if lines := connectedLines(t, g.logs.String()); len(lines) != 0 {

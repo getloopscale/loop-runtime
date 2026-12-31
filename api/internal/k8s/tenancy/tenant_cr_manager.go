@@ -11,6 +11,7 @@ package tenancy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -254,7 +255,8 @@ func (m *TenantCRManager) addEnvironmentEntry(ctx context.Context, tenantID, pro
 // entry, which the tenant controller projects into the cell's registration: the cell admits
 // routes and certificates only for those hosts, naming only those Secrets. What is already
 // there stays. It reports whether the entry has a delivery record: an environment of a GitOps
-// cell has none, and nothing is written. The entry must exist.
+// cell has none, and nothing is written. The entry must exist. A record that carries the
+// environment's deletion takes nothing: ErrDeletionMarked.
 func (m *TenantCRManager) AuthorizeDeliveryRoutes(ctx context.Context, tenantID, project, envName string, hosts, secrets []string) (bool, error) {
 	delivered := false
 	err := retry.RetryOnConflict(tenantWriteBackoff, func() error {
@@ -272,6 +274,10 @@ func (m *TenantCRManager) AuthorizeDeliveryRoutes(ctx context.Context, tenantID,
 				return nil
 			}
 			delivered = true
+			if d := e.Delivery.Deletion; d != nil {
+				return fmt.Errorf("k8s: AuthorizeDeliveryRoutes(%q, %q, %q): the deletion at epoch %d revision %d: %w",
+					tenantID, project, envName, d.Epoch, d.Revision, ErrDeletionMarked)
+			}
 			mergedHosts := mergeSorted(e.Delivery.Hosts, hosts)
 			mergedSecrets := mergeSorted(e.Delivery.References.Secrets, secrets)
 			if len(mergedHosts) == len(e.Delivery.Hosts) && len(mergedSecrets) == len(e.Delivery.References.Secrets) {
@@ -282,6 +288,50 @@ func (m *TenantCRManager) AuthorizeDeliveryRoutes(ctx context.Context, tenantID,
 			return m.Client.Update(ctx, &t)
 		}
 		return fmt.Errorf("k8s: AuthorizeDeliveryRoutes(%q, %q, %q): %w", tenantID, project, envName, ports.ErrEnvironmentNotFound)
+	})
+	return delivered, err
+}
+
+// ErrDeletionMarked is a write to the delivery record of an environment whose deletion the API
+// already marked on it: the record is final once the marker is there, because the tenant
+// controller tombstones the environment's registration in every cell the marker names, and
+// the deletion's key must stay the one the cells act on.
+var ErrDeletionMarked = errors.New("the environment's delivery record carries its deletion")
+
+// SetEnvironmentDeletion writes the API's deletion marker on the delivery record of the
+// environment's entry, and changes nothing else of the Tenant. The tenant controller then
+// writes the deletion's tombstone in every cell the marker names. The same marker again changes
+// nothing; another marker is ErrDeletionMarked. It reports whether the entry has a delivery
+// record: an environment of a GitOps cell has none, and nothing is written. The entry must
+// exist. Each attempt reads the Tenant and updates it at the resourceVersion it read.
+func (m *TenantCRManager) SetEnvironmentDeletion(ctx context.Context, tenantID, project, envName string, marker apiv1.EnvironmentDeletion) (bool, error) {
+	delivered := false
+	err := retry.RetryOnConflict(tenantWriteBackoff, func() error {
+		delivered = false
+		var t apiv1.Tenant
+		if err := m.Client.Get(ctx, tenantKey(tenantID), &t); err != nil {
+			return fmt.Errorf("k8s: get tenant CR %q for SetEnvironmentDeletion: %w", tenantID, err)
+		}
+		for i := range t.Spec.Environments {
+			e := &t.Spec.Environments[i]
+			if !isEnvMatch(*e, envName, project) {
+				continue
+			}
+			if e.Delivery == nil {
+				return nil
+			}
+			delivered = true
+			if e.Delivery.Deletion != nil {
+				if equality.Semantic.DeepEqual(*e.Delivery.Deletion, marker) {
+					return nil
+				}
+				return fmt.Errorf("k8s: SetEnvironmentDeletion(%q, %q, %q) at epoch %d revision %d: the record carries the deletion at epoch %d revision %d: %w",
+					tenantID, project, envName, marker.Epoch, marker.Revision, e.Delivery.Deletion.Epoch, e.Delivery.Deletion.Revision, ErrDeletionMarked)
+			}
+			e.Delivery.Deletion = marker.DeepCopy()
+			return m.Client.Update(ctx, &t)
+		}
+		return fmt.Errorf("k8s: SetEnvironmentDeletion(%q, %q, %q): %w", tenantID, project, envName, ports.ErrEnvironmentNotFound)
 	})
 	return delivered, err
 }
@@ -535,4 +585,28 @@ func applyTenantSpec(t *apiv1.Tenant, spec ports.TenantCRSpec, buildConcurrency 
 	if t.Spec.Environments == nil {
 		t.Spec.Environments = []apiv1.TenantEnvironmentEntry{}
 	}
+}
+
+// DeleteTenant deletes the tenant's Tenant CR, for the tenant deletion worker (#874), and
+// reports whether it is gone. The delete is an ordinary one: the operator's finalizer first
+// removes the tenant-level resources, so the CR stays, being deleted, until it has. Calling
+// it again while the CR is going sends no second delete.
+func (m *TenantCRManager) DeleteTenant(ctx context.Context, tenantID string) (bool, error) {
+	var t apiv1.Tenant
+	if err := m.Client.Get(ctx, tenantKey(tenantID), &t); err != nil {
+		if k8serrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, fmt.Errorf("tenant CR: get %s: %w", tenantID, err)
+	}
+	if t.DeletionTimestamp != nil {
+		return false, nil
+	}
+	if err := m.Client.Delete(ctx, &t, client.Preconditions{UID: &t.UID}); err != nil {
+		if k8serrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, fmt.Errorf("tenant CR: delete %s: %w", tenantID, err)
+	}
+	return false, nil
 }

@@ -24,6 +24,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/audit/audithttp"
 	"github.com/getloopscale/loop-runtime/api/internal/domains/domainshttp"
@@ -57,7 +58,7 @@ func postUploadThroughServer(t *testing.T, h http.Handler, body *bytes.Buffer, c
 }
 
 func t61BaseCfg(logger *slog.Logger) server.Config {
-	return server.Config{
+	cfg := server.Config{
 		Port:                 "0",
 		Logger:               logger,
 		DB:                   &stubDBHealthChecker{},
@@ -88,6 +89,8 @@ func t61BaseCfg(logger *slog.Logger) server.Config {
 		Guards:               server.RouteGuards{IdempotencyStore: &stubIdempotencyStore{}},
 		Admin:                server.AdminConfig{APIEnabled: true, Evictor: &stubTenantEvictor{}},
 	}
+	cfg.TenantDeletionGracePeriod = 24 * time.Hour
+	return cfg
 }
 
 // EC-4 — services_json field exceeding 256 KB is rejected with HTTP 413 +

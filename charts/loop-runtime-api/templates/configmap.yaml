@@ -78,6 +78,7 @@ data:
   LOOP_RUNTIME_TENANT_REGISTRY_UNTAGGED_EXPIRE_DAYS: {{ .Values.config.tenantRegistryUntaggedExpireDays | quote }}
   LOOP_RUNTIME_TENANT_REGISTRY_KEEP_TAGGED_COUNT: {{ .Values.config.tenantRegistryKeepTaggedCount | quote }}
   LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN: {{ .Values.config.registrySweepDryRun | quote }}
+  LOOP_RUNTIME_TENANT_DELETION_GRACE_PERIOD: {{ .Values.config.tenantDeletionGracePeriod | quote }}
   LOOP_RUNTIME_PLAN_LIMITS_READERS: {{ .Values.config.planLimitsReaders | quote }}
   LOOP_RUNTIME_TENANT_PROVISIONERS: {{ .Values.config.tenantProvisioners | quote }}
   LOOP_RUNTIME_PLATFORM_EVENT_SOURCES: {{ if .Values.config.platformEventSources }}{{ .Values.config.platformEventSources | toJson | quote }}{{ else }}""{{ end }}

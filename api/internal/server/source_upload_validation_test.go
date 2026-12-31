@@ -26,6 +26,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/audit/audithttp"
 	"github.com/getloopscale/loop-runtime/api/internal/domains/domainshttp"
@@ -140,6 +141,7 @@ func TestSourceUpload_GitBundleIsRejected_Returns400(t *testing.T) {
 		Guards:               server.RouteGuards{IdempotencyStore: &stubIdempotencyStore{}},
 		Admin:                server.AdminConfig{APIEnabled: true, Evictor: &stubTenantEvictor{}},
 	}
+	cfg.TenantDeletionGracePeriod = 24 * time.Hour
 
 	router := server.NewRouter(cfg)
 	req := newValidSourceUploadReq(t, "proj")

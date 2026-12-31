@@ -235,8 +235,11 @@ func invalid(format string, args ...any) error {
 }
 
 func (s Snapshot) validate() error {
-	if len(s.Roots) == 0 {
-		return invalid("no roots")
+	// No root at all is the revision that removes the environment's last app: the cell
+	// prepares nothing and, once the core activates it, retires what the confirmed revision
+	// ran. The core alone decides whether an empty revision may be activated.
+	if s.Roots == nil {
+		return invalid("roots must be a list")
 	}
 	known := map[string]SnapshotRoot{}
 	for i, r := range s.Roots {

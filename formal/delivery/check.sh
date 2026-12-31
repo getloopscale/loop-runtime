@@ -324,6 +324,9 @@ check activation-decision-without-asking-again ActivationDecision property:Settl
 check activation-decision-without-observed-deadline ActivationDecision invariant:FailedOnObservedDeadline 5
 check activation-decision-without-fail-lock ActivationDecision invariant:OneTerminal 5
 check activation-decision-without-ready-guard ActivationDecision invariant:FailedOnlyWhileNotReady 5
+check activation-decision-empty-deploy ActivationDecision pass 5
+check activation-decision-empty-any-kind ActivationDecision invariant:EmptyActivatedOnlyForRemoval 5
+check activation-decision-pointer-apart ActivationDecision invariant:PointerFollowsTheTerminal 5
 
 # The deadlines of operations under the cells' observation (#1094, part (d)). What each
 # configuration checks, and why safety is checked on one cell and on two, is in the
@@ -544,7 +547,7 @@ check operator-upgrade-without-analysis-weight OperatorUpgrade invariant:Analyze
 
 # The delivery protocol, one mutant per guard.
 check without-revision-check DeliveryProtocol invariant:NoRegressiveWrite 20
-check without-tomb DeliveryProtocol invariant:NoLeftoverAfterDelete 20
+check without-tomb DeliveryProtocol invariant:NoForgottenCell 20
 check without-observed-generation DeliveryProtocol invariant:NoFalseActivation 20
 check without-status-sequence DeliveryProtocol property:ActivationOnLatestHealth 20
 check without-current-revision DeliveryProtocol property:ActivationOfDesired 20
@@ -555,6 +558,10 @@ check without-prepare-first DeliveryProtocol invariant:TrafficTargetIntact 20
 check without-route-confirmation DeliveryProtocol invariant:TrafficTargetIntact 20
 check without-delete-every-cell DeliveryProtocol invariant:NoForgottenCell 20
 check without-confirm-all-cells DeliveryProtocol invariant:NoLeftoverAfterDelete 20
+check without-retire-ahead DeliveryProgress property:Converges 20
+check without-reg-tomb DeliveryProtocol invariant:NoLeftoverAfterDelete 20
+check without-tomb-before-namespace DeliveryProtocol invariant:NoLeftoverAfterDelete 20
+check without-close-on-tomb DeliveryProtocol property:NoLiveChildDeleted 20
 
 if [ "$profile" = quick ]; then
   check safety DeliveryProtocol pass 30
@@ -566,6 +573,7 @@ else
   check safety-flapping DeliveryProtocol pass 120
   check safety-deep DeliveryProtocol pass 240
   check progress-deep DeliveryProgress pass 240
+  check progress-move DeliveryProgress pass 60
   check progress-return DeliveryProgress pass 120
   check apply-protocol-protection-deep ApplyProtocol pass 60
   check apply-protocol-pause-deep ApplyProtocol pass 60

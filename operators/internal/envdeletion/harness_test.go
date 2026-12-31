@@ -42,10 +42,10 @@ import (
 )
 
 // The tests run against a real API server and etcd (envtest, the versions the
-// operator-admission job of .github/workflows/ci.yml installs), with the barrier's webhook
-// served by the test process and registered as a cell registers it. No controller runs: a
-// deleted namespace stays Terminating, and the tests play the namespace controller where
-// they need it (collect).
+// operator-admission job of .github/workflows/ci.yml installs), with the barrier's webhooks
+// and its cleanup webhooks served by the test process and registered as a cell registers
+// them. No controller runs: a deleted namespace stays Terminating, and the tests play the
+// namespace controller where they need it (collect).
 
 const (
 	platformNamespace = "loop-runtime-system"
@@ -190,12 +190,24 @@ func serveBarrier(t *testing.T) error {
 	if err != nil {
 		return err
 	}
+	cleanup, err := barrier.CleanupAdmission{
+		Operator:   operatorName,
+		Record:     &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: exempt},
+		Namespaces: admin,
+	}.Handler()
+	if err != nil {
+		return err
+	}
 	mux := http.NewServeMux()
 	mux.Handle("/barrier", handler)
+	mux.Handle("/cleanup", cleanup)
 	mux.HandleFunc("/hold", serveHold)
 	srv := webhooktest.Serve(noCleanup{t}, mux)
-	barrierURL, holdURL := srv.Base+"/barrier", srv.Base+"/hold"
+	barrierURL, cleanupURL, holdURL := srv.Base+"/barrier", srv.Base+"/cleanup", srv.Base+"/hold"
 	hooks := barrier.Webhooks(admissionregistrationv1.WebhookClientConfig{URL: &barrierURL, CABundle: srv.CA}, []string{operatorName}, platformNamespace)
+	// The cell registers the cleanup webhooks with the barrier's (barrierserver): the operator's
+	// DELETE of a namespace goes through them, as it does in a cell.
+	hooks = append(hooks, barrier.CleanupWebhooks(admissionregistrationv1.WebhookClientConfig{URL: &cleanupURL, CABundle: srv.CA}, operatorName, exempt)...)
 	fail, none, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNone, int32(15)
 	hooks = append(hooks, admissionregistrationv1.ValidatingWebhook{
 		Name: "hold.envdeletion.test", ClientConfig: admissionregistrationv1.WebhookClientConfig{URL: &holdURL, CABundle: srv.CA},

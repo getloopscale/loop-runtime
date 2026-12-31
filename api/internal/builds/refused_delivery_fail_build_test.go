@@ -41,6 +41,11 @@ var (
 		Message: "the deploy of build bld-1 already asked for another release of proj-1/production",
 		Cause:   ports.ErrDeliveryOperationConflict,
 	}
+	deletingRefusal = &loopruntimeerrors.LoopRuntimeError{
+		Code:    loopruntimeerrors.ErrProjectBeingDeleted.Code,
+		Message: "proj-1/production is being deleted; the deploy of build bld-1 was not asked for",
+		Cause:   ports.ErrDeliveryEnvironmentDeleting,
+	}
 )
 
 func refusingOrchestrator(status string, refusal error) (*BuildOrchestrator, *fakeBuildStoreOrch, *fakeEventStoreContainer, *refusingDelivery) {
@@ -133,6 +138,31 @@ func TestRetryReleaseActivation_OperationConflictFailsTheBuildOnceWithItsCode(t 
 	}
 
 	assertFailedOnceWithCode(t, builds, eventStore, conflictRefusal, events.FailureDeliveryConflict)
+}
+
+// An environment whose deletion was recorded takes no deploy until it is gone, and then it
+// takes none either: the build fails once with ENVIRONMENT_DELETED and is never retried.
+func TestOnBuildCompleted_EnvironmentBeingDeletedFailsTheBuildOnceWithItsCode(t *testing.T) {
+	orch, builds, eventStore, delivery := refusingOrchestrator("RUNNING", deletingRefusal)
+
+	if err := orch.OnBuildCompleted(context.Background(), "bld-1", succeededCallback); err != nil {
+		t.Fatalf("OnBuildCompleted: %v", err)
+	}
+
+	assertFailedOnceWithCode(t, builds, eventStore, deletingRefusal, events.FailureEnvironmentDeleted)
+	if delivery.activations != 1 {
+		t.Errorf("%d activation(s), want 1", delivery.activations)
+	}
+}
+
+func TestRetryReleaseActivation_EnvironmentBeingDeletedFailsTheBuildOnceWithItsCode(t *testing.T) {
+	orch, builds, eventStore, _ := refusingOrchestrator("RELEASING", deletingRefusal)
+
+	if err := orch.RetryReleaseActivation(context.Background(), builds.builds["bld-1"], succeededCallback); err == nil {
+		t.Fatal("the retry reported success for a deploy the outbox refused")
+	}
+
+	assertFailedOnceWithCode(t, builds, eventStore, deletingRefusal, events.FailureEnvironmentDeleted)
 }
 
 // deliveredRefusal is a delivery that refuses and reads delivered releases, as

@@ -31,6 +31,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/audit/audithttp"
 	"github.com/getloopscale/loop-runtime/api/internal/domains/domainshttp"
@@ -104,6 +105,7 @@ func TestSourceUpload_Unauthenticated_Returns401(t *testing.T) {
 		Guards:               server.RouteGuards{IdempotencyStore: &stubIdempotencyStore{}},
 		Admin:                server.AdminConfig{APIEnabled: true, Evictor: &stubTenantEvictor{}},
 	}
+	cfg.TenantDeletionGracePeriod = 24 * time.Hour
 
 	router := server.NewRouter(cfg)
 	req := newSourceUploadMultipartReq(t, "")
@@ -155,6 +157,7 @@ func TestSourceUpload_InvalidBearerToken_Returns401(t *testing.T) {
 		Guards:               server.RouteGuards{IdempotencyStore: &stubIdempotencyStore{}},
 		Admin:                server.AdminConfig{APIEnabled: true, Evictor: &stubTenantEvictor{}},
 	}
+	cfg.TenantDeletionGracePeriod = 24 * time.Hour
 
 	router := server.NewRouter(cfg)
 	req := newSourceUploadMultipartReq(t, "Bearer invalid-malformed-token-xxx")
@@ -209,6 +212,7 @@ func TestSourceUpload_XServiceAuthHeader_DoesNotBypass(t *testing.T) {
 		Guards:               server.RouteGuards{IdempotencyStore: &stubIdempotencyStore{}},
 		Admin:                server.AdminConfig{APIEnabled: true, Evictor: &stubTenantEvictor{}},
 	}
+	cfg.TenantDeletionGracePeriod = 24 * time.Hour
 
 	router := server.NewRouter(cfg)
 	req := newSourceUploadMultipartReq(t, "")

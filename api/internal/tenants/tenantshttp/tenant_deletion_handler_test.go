@@ -16,18 +16,21 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	auth "github.com/getloopscale/loop-runtime/api/internal/middleware/auth"
+	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
 
 // fakeTenantDeletionStore is a test double for TenantDeletionStore.
 type fakeTenantDeletionStore struct {
 	records    map[string]*tenantshttp.DeletionRecord
-	tombstones map[string]*tenantshttp.TombstoneRecord
+	tombstones map[string]*ports.TenantTombstone
+	projects   map[string]int64
 }
 
 func newFakeDeletionStore() *fakeTenantDeletionStore {
 	return &fakeTenantDeletionStore{
 		records:    make(map[string]*tenantshttp.DeletionRecord),
-		tombstones: make(map[string]*tenantshttp.TombstoneRecord),
+		tombstones: make(map[string]*ports.TenantTombstone),
+		projects:   make(map[string]int64),
 	}
 }
 
@@ -47,26 +50,35 @@ func (s *fakeTenantDeletionStore) RequestDeletion(_ context.Context, input tenan
 	return record, nil
 }
 
-func (s *fakeTenantDeletionStore) CancelDeletion(_ context.Context, tenantID string) error {
+// CancelDeletion removes the request only while it can be restored, as the store's
+// conditional DELETE does.
+func (s *fakeTenantDeletionStore) CancelDeletion(_ context.Context, tenantID string) (bool, error) {
+	rec, ok := s.records[tenantID]
+	if !ok || rec.Force || rec.State == ports.TenantDeletionDeleting || rec.GraceUntil == nil || !rec.GraceUntil.After(time.Now()) {
+		return false, nil
+	}
 	delete(s.records, tenantID)
-	return nil
+	return true, nil
 }
 
 func (s *fakeTenantDeletionStore) GetPendingDeletion(_ context.Context, tenantID string) (*tenantshttp.DeletionRecord, error) {
 	return s.records[tenantID], nil
 }
 
-func (s *fakeTenantDeletionStore) WriteTombstone(_ context.Context, tombstone tenantshttp.TombstoneRecord) error {
-	s.tombstones[tombstone.TenantID] = &tombstone
-	delete(s.records, tombstone.TenantID)
-	return nil
+func (s *fakeTenantDeletionStore) GetTombstone(_ context.Context, tenantID string) (*ports.TenantTombstone, error) {
+	return s.tombstones[tenantID], nil
+}
+
+func (s *fakeTenantDeletionStore) CountProjects(_ context.Context, tenantID string) (int64, error) {
+	return s.projects[tenantID], nil
 }
 
 func setupTenantRouter(store tenantshttp.TenantDeletionStore) *chi.Mux {
-	handler := tenantshttp.NewTenantHandler(store, slog.Default(), func(string) bool { return false })
+	handler := tenantshttp.NewTenantHandler(store, slog.Default(), func(string) bool { return false }, 24*time.Hour)
 	r := chi.NewRouter()
 	r.Delete("/api/v1/tenants/{id}", handler.Delete)
 	r.Post("/api/v1/tenants/{id}/restore", handler.Restore)
+	r.Get("/api/v1/tenants/{id}/deletion", handler.Deletion)
 	return r
 }
 

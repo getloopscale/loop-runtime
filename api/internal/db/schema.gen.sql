@@ -545,7 +545,7 @@ $$;
 
 -- Name: delivery_claim_commands(text, double precision, integer); Type: FUNCTION; Schema: public; Owner: -
 
-CREATE FUNCTION public.delivery_claim_commands(p_cell_id text, p_lease_seconds double precision, p_batch integer) RETURNS TABLE(id uuid, tenant_id text, environment_uid uuid, cell_id text, placement_epoch bigint, revision bigint, kind text, snapshot_digest text, claim_id uuid, claim_expires_at timestamp with time zone, attempts integer, operation_id uuid, operation_kind text, snapshot bytea)
+CREATE FUNCTION public.delivery_claim_commands(p_cell_id text, p_lease_seconds double precision, p_batch integer) RETURNS TABLE(id uuid, tenant_id text, environment_uid uuid, cell_id text, placement_epoch bigint, revision bigint, kind text, snapshot_digest text, claim_id uuid, claim_expires_at timestamp with time zone, attempts integer, operation_id uuid, operation_kind text, snapshot bytea, restore_generation bigint)
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
@@ -567,7 +567,8 @@ BEGIN
         attempts = c.attempts + 1,
         updated_at = clock_timestamp()
     FROM public.delivery_revisions r,
-        (SELECT clock_timestamp() + make_interval(secs => p_lease_seconds) AS expires_at) t
+        (SELECT clock_timestamp() + make_interval(secs => p_lease_seconds) AS expires_at) t,
+        (SELECT COALESCE(max(x.restore_generation), 1) AS restore_generation FROM public.delivery_restores x) g
     WHERE r.environment_uid = c.environment_uid AND r.revision = c.revision
       AND c.id = ANY(ARRAY(
         SELECT d.id FROM public.delivery_commands d
@@ -580,7 +581,7 @@ BEGIN
       ))
     RETURNING c.id, c.tenant_id, c.environment_uid, c.cell_id, c.placement_epoch, c.revision,
         c.kind, c.snapshot_digest, c.claim_id, c.claim_expires_at, c.attempts,
-        r.operation_id, r.operation_kind, r.snapshot;
+        r.operation_id, r.operation_kind, r.snapshot, g.restore_generation;
 END
 $$;
 
@@ -1015,7 +1016,8 @@ BEGIN
         WHERE NOT (c->>'name' = ANY (required))
         ORDER BY c->>'name' LIMIT 1;
     END IF;
-    IF bad IS NULL AND cardinality(required) = 0 THEN
+    -- An empty revision is the removal of the environment's last app, and only that.
+    IF bad IS NULL AND cardinality(required) = 0 AND env.inflight_operation_kind IS DISTINCT FROM 'remove_app' THEN
         bad := 'the revision has no component';
     END IF;
     IF bad IS NULL AND NOT (st.status_ready AND st.status_observed_generation = st.status_generation) THEN
@@ -1133,6 +1135,29 @@ BEGIN
     ELSE
         PERFORM public.delivery_step_release(rel.id, rel.tenant_id, 'PENDING', 'CANCELLED');
     END IF;
+END
+$$;
+
+-- Name: delivery_end_removal(text, uuid, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_end_removal(p_tenant_id text, p_environment_uid uuid, p_release_id text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    env public.delivery_environments;
+BEGIN
+    SELECT * INTO env FROM public.delivery_environments e WHERE e.environment_uid = p_environment_uid;
+    PERFORM 1 FROM public.releases r
+    WHERE r.tenant_id = p_tenant_id AND r.project_id = env.project_id AND r.environment = env.environment
+      AND (r.id = p_release_id OR r.status = 'ACTIVE')
+    ORDER BY r.id
+    FOR UPDATE;
+    UPDATE public.releases r SET status = 'SUPERSEDED'
+    WHERE r.id = p_release_id AND r.tenant_id = p_tenant_id AND r.status = 'ACTIVE';
+    UPDATE public.environment_targets t SET active_release_id = NULL, updated_at = now()
+    WHERE t.tenant_id = p_tenant_id AND t.project_id = env.project_id AND t.environment = env.environment
+      AND t.active_release_id = p_release_id;
 END
 $$;
 
@@ -1997,6 +2022,8 @@ BEGIN
     ELSIF op.operation_kind = 'rollback' THEN
         PERFORM public.delivery_end_rollback(p_tenant_id, p_environment_uid, p_operation_id, op.release_id,
             p_transition, p_reason_code, p_reason);
+    ELSIF op.operation_kind = 'remove_app' AND p_transition = 'succeeded' THEN
+        PERFORM public.delivery_end_removal(p_tenant_id, p_environment_uid, op.release_id);
     END IF;
     PERFORM set_config('app.tenant_id', COALESCE(prev, ''), true);
     UPDATE public.delivery_operations o
@@ -2559,7 +2586,10 @@ DECLARE
     op      public.delivery_operations;
     inf     public.delivery_operations;
     pend    public.delivery_operations;
+    busy    public.delivery_operations;
     asked   TEXT;
+    prev    TEXT;
+    rel_status TEXT;
     rev     public.delivery_revisions;
     is_cfg  BOOLEAN;
     release TEXT := NULLIF(p_release_id, '');
@@ -2572,7 +2602,7 @@ BEGIN
         RAISE EXCEPTION 'delivery_request_operation takes no NULL tenant, environment, operation, kind or digest'
             USING ERRCODE = 'LD006';
     END IF;
-    IF p_operation_kind NOT IN ('deploy', 'rollback', 'promote', 'scale', 'pause', 'resume', 'domain') THEN
+    IF p_operation_kind NOT IN ('deploy', 'rollback', 'promote', 'scale', 'pause', 'resume', 'domain', 'remove_app') THEN
         RAISE EXCEPTION 'delivery_request_operation does not start operation kind %', p_operation_kind
             USING ERRCODE = 'LD005';
     END IF;
@@ -2588,6 +2618,11 @@ BEGIN
        OR (p_snapshot IS NULL) <> (p_configuration_version IS NULL) THEN
         RAISE EXCEPTION 'delivery_request_operation: the zero operation ID, a long correlation ID, a source for a kind other than promote or none for a promote, a release, snapshot or configuration the kind does not carry, or a snapshot without its configuration version'
             USING ERRCODE = 'LD006';
+    END IF;
+    IF p_operation_kind = 'remove_app'
+       AND (p_snapshot IS NULL OR cardinality(public.delivery_required_components(p_snapshot)) > 0) THEN
+        RAISE EXCEPTION 'remove_app % carries no snapshot or one with a component: it removes the environment''s last app, so its revision is empty',
+            p_operation_id USING ERRCODE = 'LD006';
     END IF;
 
     SELECT * INTO env FROM public.delivery_environments e
@@ -2628,6 +2663,30 @@ BEGIN
                WHERE r.environment_uid = p_environment_uid AND r.operation_id = p_operation_id) THEN
         RAISE EXCEPTION 'operation % of environment % recorded a revision with another request', p_operation_id, p_environment_uid
             USING ERRCODE = 'LD002';
+    END IF;
+    IF p_operation_kind = 'remove_app' THEN
+        -- A removal waits for nothing: a removal pending behind a deploy would undo that
+        -- deploy once it started, because its snapshot is the ACTIVE release without the app.
+        SELECT * INTO busy FROM public.delivery_operations o
+        WHERE o.environment_uid = p_environment_uid
+          AND o.operation_id IN (env.inflight_operation_id, env.pending_operation_id)
+        ORDER BY o.operation_id = env.inflight_operation_id DESC LIMIT 1;
+        IF FOUND THEN
+            RAISE EXCEPTION 'operation % (%) of environment % is %: wait for it to end and ask for the removal again',
+                busy.operation_id, busy.operation_kind, p_environment_uid, replace(busy.state, '_', ' ')
+                USING ERRCODE = 'LD003';
+        END IF;
+        prev := current_setting('app.tenant_id', true);
+        PERFORM set_config('app.tenant_id', p_tenant_id, true);
+        SELECT r.status INTO rel_status FROM public.releases r
+        WHERE r.id = release AND r.tenant_id = p_tenant_id
+          AND r.project_id = env.project_id AND r.environment = env.environment;
+        PERFORM set_config('app.tenant_id', COALESCE(prev, ''), true);
+        IF rel_status IS DISTINCT FROM 'ACTIVE' OR p_configuration_version <> env.configuration_version THEN
+            RAISE EXCEPTION 'remove_app % was rendered from release % (now %) at configuration version % (now %): render it again from the environment''s ACTIVE release',
+                p_operation_id, release, COALESCE(rel_status, 'not of the environment'), p_configuration_version,
+                env.configuration_version USING ERRCODE = 'LD044';
+        END IF;
     END IF;
     IF p_snapshot IS NOT NULL AND cardinality(public.delivery_required_components(p_snapshot)) > 64 THEN
         RAISE EXCEPTION 'the snapshot of operation % holds more than 64 components', p_operation_id
@@ -2805,7 +2864,8 @@ CREATE FUNCTION public.delivery_served_release(p_environment_uid uuid) RETURNS t
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
-    SELECT o.release_id FROM public.delivery_operations o
+    SELECT CASE WHEN o.operation_kind = 'remove_app' THEN NULL ELSE o.release_id END
+    FROM public.delivery_operations o
     WHERE o.environment_uid = p_environment_uid AND o.state = 'succeeded' AND o.release_id IS NOT NULL
     ORDER BY o.revision DESC LIMIT 1
 $$;
@@ -4787,7 +4847,7 @@ CREATE TABLE public.delivery_operations (
     CONSTRAINT delivery_operations_finished CHECK ((((state = ANY (ARRAY['pending'::text, 'starting'::text, 'in_flight'::text])) = (finished_at IS NULL)) AND ((state = ANY (ARRAY['pending'::text, 'starting'::text, 'in_flight'::text])) = (terminal_event_key IS NULL)) AND ((state = ANY (ARRAY['pending'::text, 'starting'::text, 'in_flight'::text])) = (terminal_event_id IS NULL)))),
     CONSTRAINT delivery_operations_member CHECK ((((folded_into_operation_id IS NULL) OR public.delivery_is_configuration_kind(operation_kind)) AND (folded_into_operation_id IS DISTINCT FROM operation_id) AND ((state <> ALL (ARRAY['starting'::text, 'in_flight'::text])) OR (folded_into_operation_id IS NULL)))),
     CONSTRAINT delivery_operations_operation_id_check CHECK ((operation_id <> '00000000-0000-0000-0000-000000000000'::uuid)),
-    CONSTRAINT delivery_operations_operation_kind_check CHECK ((operation_kind = ANY (ARRAY['deploy'::text, 'rollback'::text, 'promote'::text, 'scale'::text, 'pause'::text, 'resume'::text, 'domain'::text]))),
+    CONSTRAINT delivery_operations_operation_kind_check CHECK ((operation_kind = ANY (ARRAY['deploy'::text, 'rollback'::text, 'promote'::text, 'scale'::text, 'pause'::text, 'resume'::text, 'domain'::text, 'remove_app'::text]))),
     CONSTRAINT delivery_operations_pending CHECK ((((pending_snapshot IS NULL) OR ((state = 'pending'::text) AND (snapshot_configuration_version IS NOT NULL))) AND ((state <> 'pending'::text) OR (request_digest IS NOT NULL)) AND ((state <> ALL (ARRAY['pending'::text, 'starting'::text, 'superseded'::text])) OR (revision IS NULL)) AND ((state <> 'in_flight'::text) OR (revision IS NOT NULL)) AND ((state <> 'succeeded'::text) OR ((revision IS NULL) = (folded_into_operation_id IS NOT NULL))) AND ((revision IS NULL) = (rendered_configuration IS NULL)) AND ((state <> 'starting'::text) OR (starting_at IS NOT NULL)) AND ((state = 'superseded'::text) = (superseded_by IS NOT NULL)))),
     CONSTRAINT delivery_operations_reason_check CHECK ((octet_length(reason) <= 1024)),
     CONSTRAINT delivery_operations_reason_code CHECK ((public.delivery_reason_code_fits(state, reason_code) AND ((state <> 'succeeded'::text) OR (reason = ''::text)))),
@@ -5660,7 +5720,14 @@ CREATE TABLE public.tenants_pending_deletion (
     force boolean DEFAULT false NOT NULL,
     attempt_count integer DEFAULT 0 NOT NULL,
     last_error text,
-    last_error_at timestamp with time zone
+    last_error_at timestamp with time zone,
+    state text DEFAULT 'pending'::text NOT NULL,
+    step text DEFAULT ''::text NOT NULL,
+    started_at timestamp with time zone,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    lease_until timestamp with time zone,
+    lease_token uuid,
+    CONSTRAINT tenants_pending_deletion_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'deleting'::text])))
 );
 
 ALTER TABLE ONLY public.tenants_pending_deletion FORCE ROW LEVEL SECURITY;

@@ -73,6 +73,8 @@ config:
   tenantRegistryRoleArn: {{ printf "arn:aws:iam::%s:role/%s-tenant-registry" .Values.aws.accountId .Values.aws.namePrefix | quote }}
   # Staging fills the emulated registry in a few runs (#1018): the sweep deletes.
   registrySweepDryRun: false
+  # The staging journey deletes a team through the owner's path, grace period included (#874).
+  tenantDeletionGracePeriod: 2m
   # loopdatabases reads a tenant's plan and limits here to cap the size of its customer
   # databases (getloopscale/loop-databases#18), with a projected token for loop-runtime-api.
   planLimitsReaders: system:serviceaccount:loop-runtime-data-plane:loopdatabases

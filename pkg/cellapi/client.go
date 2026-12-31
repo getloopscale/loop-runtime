@@ -115,7 +115,7 @@ func (c *Client) Claim(ctx context.Context, batch int32) ([]Command, error) {
 	if c.encodings != "" {
 		header = http.Header{SnapshotEncodingsHeader: {c.encodings}}
 	}
-	if err := c.post(ctx, claimPath, ClaimRequest{Batch: batch}, &out, c.maxClaimBytes, header); err != nil {
+	if err := c.post(ctx, claimPath, ClaimRequest{Batch: batch, ProtocolVersion: AgentProtocol}, &out, c.maxClaimBytes, header); err != nil {
 		return nil, err
 	}
 	return out.Commands, nil
@@ -134,6 +134,11 @@ func (c *Client) Defer(ctx context.Context, commandID string, d Deferral) error 
 // Fail ends a claimed command with an error no retry can fix.
 func (c *Client) Fail(ctx context.Context, commandID string, f Failure) error {
 	return c.reply(ctx, commandPath(commandID, "fail"), f, OutcomeFailed)
+}
+
+// Retired confirms the retirement of a claimed retire command.
+func (c *Client) Retired(ctx context.Context, commandID string, r Retirement) error {
+	return c.reply(ctx, commandPath(commandID, "retired"), r, OutcomeAcknowledged)
 }
 
 // ReportStatus reports one observation of an environment. changed is false when the

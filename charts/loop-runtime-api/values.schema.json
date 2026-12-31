@@ -402,6 +402,11 @@
         "registrySweepDryRun": {
           "type": "boolean"
         },
+        "tenantDeletionGracePeriod": {
+          "type": "string",
+          "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+          "description": "A Go duration above zero, such as 24h or 10m."
+        },
         "planLimitsReaders": {
           "type": "string"
         },

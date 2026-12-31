@@ -214,7 +214,8 @@ func main() {
 			tenantRegistry = setupTenantRegistry(shutdownCtx, cfg, logger)
 			orchDeps = setupOrchestrator(dbAdapter, stores, workflows, cfg, httpTransport, logger, projectCap, envEnsurer,
 				deployEnvironmentSecrets(k8sDeps, logger), promotionAppExposer(k8sDeps), promotionSecretResyncer(stores, k8sDeps, logger), projectDeleteEnvironments(k8sDeps),
-				newRepositoryStore(bgAdapter), setupTenantRepositories(cfg, tenantRegistry, logger), tenantRegistry)
+				newRepositoryStore(bgAdapter), setupTenantRepositories(cfg, tenantRegistry, logger), tenantRegistry,
+				environmentRetirement(bgAdapter, k8sDeps))
 			buildQuota := newPushBuildQuota(planStanding(dbDeps), dbDeps.PlanLimiter, store.NewPostgresPlanUsageStore(dbAdapter.Pool).BuildsThisMonth, cfg.BillingUpgradeURL)
 			if orchDeps != nil && orchDeps.ReleaseScaler != nil && cellCapacity != nil {
 				orchDeps.ReleaseScaler.Capacity = cellCapacity

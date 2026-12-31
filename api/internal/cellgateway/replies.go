@@ -98,6 +98,18 @@ func (cfg Config) fail(w http.ResponseWriter, r *http.Request) {
 	cfg.answer(w, r, "fail", cfg.Outbox.Fail(r.Context(), claimOf(r, req.ClaimID), req.Reason), cellapi.OutcomeFailed)
 }
 
+// retired takes the cell's confirmation that it retired the environment of a claimed retire
+// command (DeliveryProtocol.tla ConfirmDeleted). The body carries only the claim; the outbox
+// refuses a claim that is not current and a command that is not a retirement, and takes the
+// same confirmation again after a lost answer without changing anything.
+func (cfg Config) retired(w http.ResponseWriter, r *http.Request) {
+	var req cellapi.Retirement
+	if !cfg.decode(w, r, "retirement", &req) {
+		return
+	}
+	cfg.answer(w, r, "confirm a retirement", cfg.Outbox.ConfirmRetirement(r.Context(), claimOf(r, req.ClaimID)), cellapi.OutcomeAcknowledged)
+}
+
 // validReason answers 400 and returns false for an empty reason or one above
 // cellapi.MaxReasonBytes: the reason is what an operator reads on the command.
 func (cfg Config) validReason(w http.ResponseWriter, reason string) bool {

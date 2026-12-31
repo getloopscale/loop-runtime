@@ -23,6 +23,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/release/argocdhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/promotehttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/releaseadapter"
+	"github.com/getloopscale/loop-runtime/api/internal/release/releasehttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/rollbackhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/status/statusadapter"
 	"github.com/getloopscale/loop-runtime/api/internal/status/statushttp"
@@ -131,6 +132,7 @@ type OrchestratorDeps struct {
 	LogStreamHandler    *logshttp.LogStreamHandler
 	RollbackHandler     *rollbackhttp.RollbackHandler
 	PromoteHandler      *promotehttp.PromoteHandler
+	AppRemovalHandler   *releasehttp.AppRemovalHandler
 	StatusHandler       *statushttp.StatusHandler
 	MetricsProxyHandler *projectmetricshttp.MetricsProxyHandler // T1.2 J-18 — Prometheus query_range proxy (nil = degraded 503)
 	ScaleHandler        *scalinghttp.ScaleHandler
@@ -219,6 +221,7 @@ func setupOrchestrator(
 	projectRepositories projects.ProjectDeleteRepositories,
 	tenantRepositories registrycleanup.Repositories,
 	tenantRegistry *tenantregistry.AWS,
+	retirement *projects.EnvironmentRetirement,
 ) *OrchestratorDeps {
 	// The orchestrator builds its OWN project store for the deploy-time
 	// EnsureProject path (`loopscale deploy <new-name>`). It is wired through the same
@@ -419,6 +422,17 @@ func setupOrchestrator(
 	rollbackOrch := release.NewRollbackOrchestrator(rollbackDeps)
 	rollbackService := &releaseadapter.RollbackServiceAdapter{Orchestrator: rollbackOrch}
 	projectStore := &store.PostgresProjectStore{DB: dbAdapter}
+	// The removal of an environment's last app renders through the scaler too, to read the
+	// apps of the ACTIVE release; without one it is refused as not wired (#1999).
+	removeAppDeps := release.OperatorRemoveAppDeps{
+		Outbox:   &store.PostgresDeliveryOutbox{DB: dbAdapter},
+		Pool:     dbAdapter.Pool,
+		Releases: stores.ReleaseStore,
+	}
+	if releaseScaler != nil {
+		removeAppDeps.Render = releaseScaler
+	}
+	appRemovalHandler := releasehttp.NewAppRemovalHandler(projectStore, release.NewOperatorRemoveApp(removeAppDeps))
 	rollbackHandler := rollbackhttp.NewRollbackHandler(projectStore, rollbackService, cfg.BaseDomain).
 		WithReleaseLookup(&releaseadapter.RollbackReleaseLookupAdapter{Store: stores.ReleaseStore}).
 		WithHistory(&releaseadapter.RollbackHistoryAdapter{Store: rollbackLog})
@@ -595,6 +609,8 @@ func setupOrchestrator(
 		Repositories:      projectRepositories,
 		Registry:          projectRegistry,
 		Demands:           &store.PostgresEnvironmentDemandCleaner{DB: dbAdapter},
+		Domains:           stores.DomainStore,
+		Retirement:        retirement,
 	})
 
 	// ArgoCD sync callback activator — processes webhook from ArgoCD Notifications.
@@ -633,6 +649,7 @@ func setupOrchestrator(
 		LogStreamHandler:    logStreamHandler,
 		RollbackHandler:     rollbackHandler,
 		PromoteHandler:      promoteHandler,
+		AppRemovalHandler:   appRemovalHandler,
 		StatusHandler:       statusHandler,
 		MetricsProxyHandler: metricsProxyHandler,
 		ScaleHandler:        scaleHandler,

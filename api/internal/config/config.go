@@ -467,6 +467,12 @@ type Config struct {
 	// what it would delete (#1018): LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN, on unless "false".
 	// A project's deletion and a team's purge delete their repositories either way.
 	RegistrySweepDryRun bool
+
+	// TenantDeletionGracePeriod is LOOP_RUNTIME_TENANT_DELETION_GRACE_PERIOD: how long a team
+	// owner can restore a team they asked to delete before the tenant deletion worker
+	// deletes it (#874). 24h by default; staging shortens it so its journey runs the
+	// customer's path. It must be positive.
+	TenantDeletionGracePeriod time.Duration
 	// TrustedProxyCIDRs lists the proxies whose X-Forwarded-For the pre-auth
 	// IP rate limit honours (LOOP_RUNTIME_TRUSTED_PROXY_CIDRS, comma-separated).
 	TrustedProxyCIDRs string
@@ -760,6 +766,7 @@ func Load() Config {
 		TenantRegistryKeepTaggedCount:    l.int("LOOP_RUNTIME_TENANT_REGISTRY_KEEP_TAGGED_COUNT", 10),
 		BuildRegistryConfig:              os.Getenv("LOOP_RUNTIME_BUILD_REGISTRY_CONFIG"),
 		RegistrySweepDryRun:              os.Getenv("LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN") != "false",
+		TenantDeletionGracePeriod:        l.positiveDuration("LOOP_RUNTIME_TENANT_DELETION_GRACE_PERIOD", 24*time.Hour),
 		TrustedProxyCIDRs:                os.Getenv("LOOP_RUNTIME_TRUSTED_PROXY_CIDRS"),
 		BillingUpgradeURL:                os.Getenv("BILLING_UPGRADE_URL"),
 		BillingStanding:                  l.billingStanding("LOOP_RUNTIME_BILLING_GRACE_PERIOD", 14*24*time.Hour),
@@ -1414,6 +1421,16 @@ func (l *envLoader) duration(key string, defaultValue time.Duration) time.Durati
 	d, err := time.ParseDuration(v)
 	if err != nil {
 		l.errs = append(l.errs, fmt.Errorf("%s=%q is not a duration such as 30s or 5m", key, v))
+		return defaultValue
+	}
+	return d
+}
+
+// positiveDuration is duration, refusing a value that is not above zero.
+func (l *envLoader) positiveDuration(key string, defaultValue time.Duration) time.Duration {
+	d := l.duration(key, defaultValue)
+	if d <= 0 {
+		l.errs = append(l.errs, fmt.Errorf("%s=%v must be above zero", key, d))
 		return defaultValue
 	}
 	return d

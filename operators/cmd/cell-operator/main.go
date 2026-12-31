@@ -159,7 +159,10 @@ func addDelivery(mgr ctrl.Manager, cfg config, gateway cellGateway) (*deliveryag
 		PollInterval:      cfg.pollInterval,
 		MaxBackoff:        cfg.maxBackoff,
 		ReplyAttempts:     cfg.replyAttempts,
-		Log:               ctrl.Log.WithName("delivery-agent"),
+		// The agent confirms a deletion's retire on the record the release operator's
+		// retirement ended (package cellretirement), and writes nothing for it.
+		Retirer: &deliveryagent.RecordRetirer{Reader: kube, Namespace: cfg.platformNamespace},
+		Log:     ctrl.Log.WithName("delivery-agent"),
 	})
 	if err != nil {
 		return nil, nil, err

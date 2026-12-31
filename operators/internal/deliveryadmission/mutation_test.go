@@ -304,7 +304,9 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "the update drops what the registry holds beyond the record", Edits: []mutationtest.Edit{
 			{File: deliveryController, From: "next := reg.DeepCopy()", To: "next := reg.DeepCopy()\n\tnext.Spec.Tombstone = nil"}},
 			CaughtBy: []string{"TestTenantControllerUpdatesTheRegistrationItReads"},
-			Cause:    "want the one recorded, up to epoch 1"},
+			// loop-runtime-cell-registry-writes (vap-cell-registry.yaml) refuses every update that
+			// removes a tombstone, so the dropped tombstone never reaches the registration.
+			Cause: "ValidatingAdmissionPolicy 'loop-runtime-cell-registry-writes' with binding 'loop-runtime-cell-registry-writes' denied request: A registration keeps its tombstone, and no write lowers its key."},
 		{Name: "the update drops the restore generation the registry holds", Edits: []mutationtest.Edit{
 			{File: deliveryController, From: "next := reg.DeepCopy()", To: "next := reg.DeepCopy()\n\tnext.Spec.RestoreGeneration = 0"}},
 			CaughtBy: []string{"TestTenantControllerUpdatesTheRegistrationItReads"},
@@ -345,6 +347,25 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: deliveryRBACTemplate, From: "resources: [\"networkpolicies\"]\n    verbs: [\"get\", \"list\", \"watch\", \"create\", \"update\", \"patch\"]", To: "resources: [\"networkpolicies\"]\n    verbs: [\"get\", \"list\", \"watch\"]"}},
 			CaughtBy: []string{"TestTheRegistryWriterWritesOnlyTheTenantNetworkPolicies", "TestTenantControllerCreatesTheDeliveryNamespaceAndRegistersIt"},
 			Cause:    "cannot create resource \"networkpolicies\""},
+		{Name: "the operator deletes a delivery namespace without a tombstone", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: "        (has(params.spec.tombstone) && params.spec.tombstone.deletedUpToEpoch >= params.spec.epoch)\n", To: "        true\n"}},
+			CaughtBy: []string{"TestOperatorDeletesADeliveryNamespaceOnlyUnderATombstoneCoveringItsEpoch", "TestOperatorCreatesAndDeletesOnlyNamespacesMarkedForCleanup"},
+			Cause:    "did not refuse its probe"},
+		{Name: "a tombstone below the registration's epoch lets the operator delete", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: "params.spec.tombstone.deletedUpToEpoch >= params.spec.epoch)", To: "params.spec.tombstone.deletedUpToEpoch >= 1)"}},
+			CaughtBy: []string{"TestOperatorDeletesADeliveryNamespaceOnlyUnderATombstoneCoveringItsEpoch"},
+			Cause:    "a tombstone below the registration's epoch did not refuse its probe"},
+		{Name: "another environment's tombstone lets the operator delete", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: "        params.spec.identity.environmentUID != oldObject.metadata.labels[?'runtime.getloopscale.com/environment'].orValue('') ||\n", To: "        params.spec.identity.environmentUID == oldObject.metadata.labels[?'runtime.getloopscale.com/environment'].orValue('') ||\n"}},
+			CaughtBy: []string{"TestOperatorDeletesADeliveryNamespaceOnlyUnderATombstoneCoveringItsEpoch"}},
+		{Name: "a cell with no registration refuses every DELETE of a namespace", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: "parameterNotFoundAction: Allow", To: "parameterNotFoundAction: Deny"}},
+			CaughtBy: []string{"TestTheNamespaceControllerStillDeletesADeliveryNamespace"},
+			Cause:    "no params found for policy binding"},
+		{Name: "the agent cannot read the barrier records", Edits: []mutationtest.Edit{
+			{File: deliveryRBACTemplate, From: "  name: loop-runtime-delivery-agent-retirement\n  namespace: loop-runtime-system\nrules:\n  - apiGroups: [\"\"]\n    resources: [\"configmaps\"]\n    verbs: [\"get\"]", To: "  name: loop-runtime-delivery-agent-retirement\n  namespace: loop-runtime-system\nrules:\n  - apiGroups: [\"\"]\n    resources: [\"configmaps\"]\n    verbs: [\"list\"]"}},
+			CaughtBy: []string{"TestOperatorOpensHoldsAndClosesTheRecordOfARetirement"},
+			Cause:    "the agent reads the record"},
 		{Name: "the delivery namespace is registered without the ServiceAccount its pods run as", Edits: []mutationtest.Edit{
 			{File: deliveryController, From: "if err := ensureAppServiceAccount(ctx, w, nsName, block.ExecutionProfile.ServiceAccountName); err != nil {", To: "if err := error(nil); err != nil {"}},
 			CaughtBy: []string{"TestTheTenantControllerCreatesTheServiceAccountThePodsRunAs"},
@@ -382,5 +403,29 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: crdForwardTemplate, From: `operations: ["CREATE", "UPDATE"]`, To: `operations: ["CREATE", "UPDATE", "DELETE"]`}},
 			CaughtBy: []string{"TestPoliciesThatReadObjectAdmitADelete"},
 			Cause:    "no such key: spec"},
+		{Name: "the tenant controller provisions under a tombstone that covers the record", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "if current != nil && current.Spec.Tombstone.Covers(block.PlacementEpoch) {", To: "if false {"}},
+			CaughtBy: []string{"TestADeletionTombstonesACellThatNeverHadTheEnvironment"},
+			Cause:    "a stale record under the tombstone"},
+		{Name: "a cell that never had the environment gets no tombstone", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "\tif reg == nil {\n\t\treg = &loopruntimev1.EnvironmentRegistration{", To: "\tif reg == nil {\n\t\treturn nil\n\t\treg = &loopruntimev1.EnvironmentRegistration{"}},
+			CaughtBy: []string{"TestADeletionTombstonesACellThatNeverHadTheEnvironment"},
+			Cause:    "the registration:"},
+		{Name: "an older deletion marker lowers the tombstone", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "if !reg.Spec.Tombstone.Below(tomb.DeletedUpToEpoch, tomb.DeletedAtRevision) {\n\t\treturn nil\n\t}", To: ""}},
+			CaughtBy: []string{"TestADeletionTombstonesTheRegistrationTheCellHolds"},
+			Cause:    "keeps its tombstone"},
+		{Name: "a delivery namespace is created under its registration's tombstone", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "!has(params.spec.tombstone) || params.spec.tombstone.deletedUpToEpoch < params.spec.epoch", To: "true"}},
+			CaughtBy: []string{"TestADeletionTombstonesACellThatNeverHadTheEnvironment"},
+			Cause:    "want a refusal by loop-runtime-delivery-namespace-tombstone"},
+		{Name: "the registry writer lowers or removes a tombstone", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "        request.operation != 'UPDATE' || request.kind.kind != 'EnvironmentRegistration' ||\n        !has(oldObject.spec.tombstone) ||", To: "        true ||"}},
+			CaughtBy: []string{"TestADeletionTombstonesTheRegistrationTheCellHolds"},
+			Cause:    "keeps its tombstone"},
+		{Name: "the registry writer lowers a tombstone's revision", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "object.spec.tombstone.?deletedAtRevision.orValue(0) >= oldObject.spec.tombstone.?deletedAtRevision.orValue(0)", To: "true"}},
+			CaughtBy: []string{"TestADeletionTombstonesTheRegistrationTheCellHolds"},
+			Cause:    "lowers the tombstone's revision"},
 	})
 }

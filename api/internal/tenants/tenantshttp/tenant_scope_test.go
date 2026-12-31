@@ -37,9 +37,9 @@ func (s *scopeRecordingDeletionStore) GetPendingDeletion(ctx context.Context, id
 	return &DeletionRecord{TenantID: id, GraceUntil: &grace}, nil
 }
 
-func (s *scopeRecordingDeletionStore) CancelDeletion(ctx context.Context, id string) error {
+func (s *scopeRecordingDeletionStore) CancelDeletion(ctx context.Context, id string) (bool, error) {
 	s.record(ctx)
-	return nil
+	return true, nil
 }
 
 // An operator holding the admin key acts on a tenant other than the one it
@@ -57,7 +57,7 @@ func adminDeletionRequest(method, path string) *http.Request {
 
 func TestAnAdminDeletesAnotherTenantInThatTenantsScope(t *testing.T) {
 	store := &scopeRecordingDeletionStore{}
-	h := NewTenantHandler(store, slog.Default(), func(k string) bool { return k == "k" })
+	h := NewTenantHandler(store, slog.Default(), func(k string) bool { return k == "k" }, 24*time.Hour)
 	w := httptest.NewRecorder()
 
 	h.Delete(w, adminDeletionRequest(http.MethodDelete, "/api/v1/tenants/tn-target"))
@@ -72,7 +72,7 @@ func TestAnAdminDeletesAnotherTenantInThatTenantsScope(t *testing.T) {
 
 func TestAnAdminRestoresAnotherTenantInThatTenantsScope(t *testing.T) {
 	store := &scopeRecordingDeletionStore{}
-	h := NewTenantHandler(store, slog.Default(), func(k string) bool { return k == "k" })
+	h := NewTenantHandler(store, slog.Default(), func(k string) bool { return k == "k" }, 24*time.Hour)
 	w := httptest.NewRecorder()
 
 	h.Restore(w, adminDeletionRequest(http.MethodPost, "/api/v1/tenants/tn-target/restore"))

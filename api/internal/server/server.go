@@ -26,6 +26,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/projectmetrics/projectmetricshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/argocdhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/promotehttp"
+	"github.com/getloopscale/loop-runtime/api/internal/release/releasehttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/rollbackhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/status/statushttp"
 	"github.com/getloopscale/loop-runtime/api/internal/teams/teamshttp"
@@ -152,6 +153,8 @@ type Config struct {
 	LogStreamHandler    *logshttp.LogStreamHandler
 	RollbackHandler     *rollbackhttp.RollbackHandler
 	PromoteHandler      *promotehttp.PromoteHandler
+	// AppRemovalHandler removes an environment's last app (#1999).
+	AppRemovalHandler   *releasehttp.AppRemovalHandler
 	StatusHandler       *statushttp.StatusHandler
 	MetricsProxyHandler *projectmetricshttp.MetricsProxyHandler // T1.2 J-18 — Prometheus query_range proxy
 	// DeployTimelineStore wires GET /api/v1/deploys/{deployID}/timeline
@@ -196,6 +199,8 @@ type Config struct {
 	AuditWriter         mwaudit.AuditWriter
 	AuditHandler        *audithttp.AuditHandler
 	TenantDeletionStore tenantshttp.TenantDeletionStore
+	// TenantDeletionGracePeriod is config.TenantDeletionGracePeriod (#874).
+	TenantDeletionGracePeriod time.Duration
 	// BillingHandler — T1.6 of deep-review-remediation-plan (closes
 	// find_billing_route_not_wired HIGH). Wires GET /api/v1/billing and
 	// POST /api/v1/billing/portal. Nil-safe: when nil, the routes are

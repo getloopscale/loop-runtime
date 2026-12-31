@@ -42,7 +42,7 @@ func TestGatewayRefusesACertificateOutsideTheCellProfile(t *testing.T) {
 		"for clientAuth and other": leaf(func(l *cellapitest.Leaf) { l.Usage = append(l.Usage, x509.ExtKeyUsageServerAuth) }),
 	} {
 		cert, _, _ := g.cellCA.Issue(t, l)
-		status, _, err := g.claim(t, g.client(&cert), `{"batch":1}`)
+		status, _, err := g.claim(t, g.client(&cert), `{"batch":1,"protocol_version":2}`)
 		if name == "for clientAuth and other" {
 			if err != nil || status != http.StatusOK {
 				t.Errorf("%s: %d, %v, want 200", name, status, err)
@@ -58,13 +58,13 @@ func TestGatewayRefusesACertificateOutsideTheCellProfile(t *testing.T) {
 	sub := g.cellCA.Intermediate(t, "sub")
 	viaSub, _, _ := sub.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-0"))
 	viaSub.Certificate = append(viaSub.Certificate, sub.Cert.Raw)
-	if status, _, err := g.claim(t, g.client(&viaSub), `{"batch":1}`); err == nil {
+	if status, _, err := g.claim(t, g.client(&viaSub), `{"batch":1,"protocol_version":2}`); err == nil {
 		t.Errorf("through an intermediate: status %d, want the handshake refused", status)
 	}
 	// The client sends the bundle's CA after a leaf it issued: the leaf is not alone.
 	withRoot, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-0"))
 	withRoot.Certificate = append(withRoot.Certificate, g.cellCA.Cert.Raw)
-	if status, _, err := g.claim(t, g.client(&withRoot), `{"batch":1}`); err == nil {
+	if status, _, err := g.claim(t, g.client(&withRoot), `{"batch":1,"protocol_version":2}`); err == nil {
 		t.Errorf("with the CA sent after the leaf: status %d, want the handshake refused", status)
 	}
 	if got := g.outbox.claimed(); len(got) != 1 {
@@ -92,11 +92,11 @@ func (g *gateway) countingClient(t *testing.T, cellID string) (*http.Client, *at
 func TestGatewayStopsServingAConnectionWhoseCALeftTheBundle(t *testing.T) {
 	g := startGateway(t, registry{"cell-0": "active"})
 	c, dials := g.countingClient(t, "cell-0")
-	if status, raw, err := g.claim(t, c, `{"batch":1}`); err != nil || status != http.StatusOK {
+	if status, raw, err := g.claim(t, c, `{"batch":1,"protocol_version":2}`); err != nil || status != http.StatusOK {
 		t.Fatalf("before the rotation: %d %s, %v", status, raw, err)
 	}
 	cellapitest.WriteFile(t, g.dir, "ca.crt", cellapitest.NewCA(t, "next").PEM)
-	status, raw, err := g.claim(t, c, `{"batch":1}`)
+	status, raw, err := g.claim(t, c, `{"batch":1,"protocol_version":2}`)
 	if dials.Load() != 1 {
 		t.Fatalf("the client opened %d connections, want the first one reused", dials.Load())
 	}
@@ -117,7 +117,7 @@ func TestGatewayServesOnlyTheCellStatusesItKnows(t *testing.T) {
 		"cell-maintenance": http.StatusOK, "cell-new-status": http.StatusForbidden, "cell-empty": http.StatusForbidden,
 	} {
 		cert, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, cellID))
-		if status, _, err := g.claim(t, g.client(&cert), `{"batch":1}`); err != nil || status != want {
+		if status, _, err := g.claim(t, g.client(&cert), `{"batch":1,"protocol_version":2}`); err != nil || status != want {
 			t.Errorf("%s: %d, %v, want %d", cellID, status, err, want)
 		}
 	}
@@ -128,11 +128,11 @@ func TestGatewayServesOnlyTheCellStatusesItKnows(t *testing.T) {
 func TestGatewayStopsServingAConnectionWhoseCertificateExpired(t *testing.T) {
 	g := startGateway(t, registry{"cell-0": "active"})
 	c, dials := g.countingClient(t, "cell-0")
-	if status, raw, err := g.claim(t, c, `{"batch":1}`); err != nil || status != http.StatusOK {
+	if status, raw, err := g.claim(t, c, `{"batch":1,"protocol_version":2}`); err != nil || status != http.StatusOK {
 		t.Fatalf("before the expiry: %d %s, %v", status, raw, err)
 	}
 	g.clock.advance(2 * time.Hour)
-	status, raw, err := g.claim(t, c, `{"batch":1}`)
+	status, raw, err := g.claim(t, c, `{"batch":1,"protocol_version":2}`)
 	if dials.Load() != 1 {
 		t.Fatalf("the client opened %d connections, want the first one reused", dials.Load())
 	}
@@ -149,7 +149,7 @@ func TestGatewayClosesAConnectionPastItsMaximumAge(t *testing.T) {
 	// ask claims once and reports whether the gateway closed the connection after it.
 	ask := func() bool {
 		t.Helper()
-		resp, err := c.Post(g.url+"/v1/cell/commands/claim", "application/json", strings.NewReader(`{"batch":1}`))
+		resp, err := c.Post(g.url+"/v1/cell/commands/claim", "application/json", strings.NewReader(`{"batch":1,"protocol_version":2}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -185,11 +185,11 @@ func TestGatewayClosesAConnectionPastItsMaximumAge(t *testing.T) {
 func TestGatewayRefusesAnOpenConnectionWhenTheBundleDoesNotLoad(t *testing.T) {
 	g := startGateway(t, registry{"cell-0": "active"})
 	c, dials := g.countingClient(t, "cell-0")
-	if status, raw, err := g.claim(t, c, `{"batch":1}`); err != nil || status != http.StatusOK {
+	if status, raw, err := g.claim(t, c, `{"batch":1,"protocol_version":2}`); err != nil || status != http.StatusOK {
 		t.Fatalf("before: %d %s, %v", status, raw, err)
 	}
 	cellapitest.WriteFile(t, g.dir, "ca.crt", []byte("not a bundle"))
-	status, raw, err := g.claim(t, c, `{"batch":1}`)
+	status, raw, err := g.claim(t, c, `{"batch":1,"protocol_version":2}`)
 	if err != nil || status != http.StatusServiceUnavailable || dials.Load() != 1 {
 		t.Fatalf("with a broken bundle: %d %s, %v after %d connections, want 503 on the open connection", status, raw, err, dials.Load())
 	}

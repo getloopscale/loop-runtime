@@ -72,6 +72,10 @@ func defaultStatusByCode() map[string]int {
 		"ROLLBACK_NOT_SUPPORTED":      http.StatusConflict,           // 409: the cell's operator does not roll back yet (#1658)
 		"ENVIRONMENT_RECOVERING":      http.StatusServiceUnavailable, // 503 with Retry-After: nothing is delivered during recovery
 		"DEPLOY_IN_PROGRESS":          http.StatusConflict,           // 409
+		"OPERATION_IN_PROGRESS":       http.StatusConflict,           // 409: the removal of the last app waits for nothing (#1999)
+		"REMOVAL_STALE":               http.StatusConflict,           // 409: the removal was prepared from what the environment no longer has
+		"APP_NOT_LAST":                http.StatusConflict,           // 409: only the last app can be removed for now
+		"APP_REMOVAL_NOT_SUPPORTED":   http.StatusConflict,           // 409: only the cell's operator removes an app
 		"PROJECT_BEING_DELETED":       http.StatusConflict,           // 409
 		"BUILD_ALREADY_COMPLETED":     http.StatusConflict,           // 409
 		"PROJECT_EXISTS":              http.StatusConflict,           // 409
@@ -95,6 +99,7 @@ func defaultStatusByCode() map[string]int {
 		"DOMAIN_NOT_FOUND":           http.StatusNotFound,   // 404
 		"REPOSITORY_NOT_LINKED":      http.StatusNotFound,   // 404
 		"ENVIRONMENT_NOT_FOUND":      http.StatusNotFound,   // 404
+		"APP_NOT_FOUND":              http.StatusNotFound,   // 404
 
 		"INVALID_NAME":              http.StatusBadRequest,      // 400
 		"INVALID_REQUEST":           http.StatusBadRequest,      // 400

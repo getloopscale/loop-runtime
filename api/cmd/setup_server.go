@@ -210,6 +210,8 @@ func newEnvironmentHandler(w serverWiring) *environmentshttp.EnvironmentHandler 
 	if w.dbAdapter != nil {
 		h = h.WithKPILookup(&environmentsadapter.EnvKPILookup{DB: w.dbAdapter})
 		h = h.WithReadiness(&environmentsadapter.EnvReadinessLookup{DB: w.dbAdapter})
+		// An environment whose last app was removed answers status "empty" (#1999).
+		h = h.WithEmptiness(&store.PostgresDeliveryOutbox{DB: w.dbAdapter})
 	}
 	if w.stores != nil {
 		h = h.WithPreviewSlotLookup(&environmentsadapter.PreviewSlotLookup{Store: w.stores.PreviewSlotStore})
@@ -313,6 +315,7 @@ func wireOrchestrator(sc *server.Config, w serverWiring) {
 	sc.LogStreamHandler = o.LogStreamHandler
 	sc.RollbackHandler = o.RollbackHandler
 	sc.PromoteHandler = o.PromoteHandler
+	sc.AppRemovalHandler = o.AppRemovalHandler
 	sc.StatusHandler = o.StatusHandler
 	sc.MetricsProxyHandler = o.MetricsProxyHandler
 	sc.ScaleHandler = o.ScaleHandler
@@ -365,6 +368,7 @@ func wireDatabaseHandlers(sc *server.Config, w serverWiring) {
 	// The soft-deletion cycle (DELETE /tenants/{id}, restore):
 	// the router registers those routes only when this store is set (B-117).
 	sc.TenantDeletionStore = store.NewTenantDeletionStoreSqlc(d)
+	sc.TenantDeletionGracePeriod = w.cfg.TenantDeletionGracePeriod
 	sc.AuditWriter = newAuditWriter(func(ctx context.Context, e store.AuditEntry) error {
 		return store.WriteAuditLog(ctx, d, e)
 	}, w.logger)

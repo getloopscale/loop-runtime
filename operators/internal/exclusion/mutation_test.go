@@ -57,7 +57,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestFinishWaitsForTheDrain"},
 		Cause:    "the end went ahead with a write pending"},
 	{Name: "a namespace labeled for the environment is left out", Edits: []mutationtest.Edit{
-		{File: "../barrier/absence.go", From: "if !slices.Contains(r.Namespaces, ns.Name) {", To: "if false {"}},
+		{File: "../barrier/absence.go", From: "if !slices.Contains(r.Namespaces, ns.GetName()) {", To: "if false {"}},
 		CaughtBy: []string{"TestNamespaceNotOnRecordRefusesTheEnd"},
 		Cause:    "the end left a namespace of the environment unlisted"},
 	{Name: "a group that failed discovery is left out", Edits: []mutationtest.Edit{

@@ -505,6 +505,13 @@ func dispatch(t *testing.T, src, gomod string) (string, string, int) {
 // what the stand-in heavy-run was run with.
 func dispatchPart(t *testing.T, src, gomod, part string) (string, string, string, int) {
 	t.Helper()
+	return dispatchPartWith(t, src, gomod, part, "-")
+}
+
+// dispatchPartWith is dispatchPart with extra, the heavy-run settings heavy-gate.sh start gives
+// the side ("-" for none).
+func dispatchPartWith(t *testing.T, src, gomod, part, extra string) (string, string, string, int) {
+	t.Helper()
 	root := t.TempDir()
 	if err := os.Rename(src, filepath.Join(root, "g-head-src")); err != nil {
 		t.Fatal(err)
@@ -515,7 +522,7 @@ func dispatchPart(t *testing.T, src, gomod, part string) (string, string, string
 	if err := os.WriteFile(filepath.Join(bin, "heavy-run"), []byte(stand), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "tools", "heavy-gate", "gate-dispatch.sh"), "g", "head", "go", "-", "0", "-", strings.Repeat("3", 40), part)
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "tools", "heavy-gate", "gate-dispatch.sh"), "g", "head", "go", "-", "0", extra, strings.Repeat("3", 40), part)
 	cmd.Env = append(os.Environ(), "HEAVY_GATE_ROOT="+root, "HEAVY_GATE_GOMODCACHE="+gomod, "PATH="+bin+":"+os.Getenv("PATH"))
 	out, code := exitOf(t, cmd)
 	manifest, _ := os.ReadFile(filepath.Join(root, "g-head.gate"))
@@ -795,6 +802,27 @@ func TestTheGateGivesTheOperatorsAndDatabasePartsAFloorOfFiveCPUs(t *testing.T) 
 	}
 }
 
+// A floor the gate is asked for (HEAVY_RUN_MIN_CPUS in the environment of heavy-gate.sh start,
+// #1996) reaches every part, so a loaded ops host cannot hand a part a 2 CPU slot. It never lowers
+// the floor a part has of its own.
+func TestTheGateRaisesEveryPartToTheFloorItIsAskedFor(t *testing.T) {
+	for _, tc := range []struct{ part, extra, want string }{
+		{"infra-unit", "HEAVY_RUN_MIN_CPUS=5", "5"},
+		{"pkg", "HEAVY_RUN_MIN_CPUS=4", "4"},
+		{"operators", "HEAVY_RUN_MIN_CPUS=3", "5"},
+		{"operators", "HEAVY_RUN_MIN_CPUS=8", "8"},
+		{"api-db-0", "HEAVY_RUN_DOCKER=1 HEAVY_RUN_MIN_CPUS=6", "6"},
+	} {
+		_, manifest, out, code := dispatchPartWith(t, t.TempDir(), t.TempDir(), tc.part, tc.extra)
+		if code != 0 {
+			t.Fatalf("gate-dispatch.sh %s with %q exited %d:\n%s", tc.part, tc.extra, code, out)
+		}
+		if want := "HEAVY_RUN_MIN_CPUS=" + tc.want + " "; !strings.Contains(manifest, want) {
+			t.Errorf("the %s part, asked for %q, was not dispatched with %q:\n%s", tc.part, tc.extra, want, manifest)
+		}
+	}
+}
+
 // A suite that cannot start (here the operators module is missing) ran nothing: GATE-BLIND.
 func TestTheGateStopsWhenASuiteCannotStart(t *testing.T) {
 	out, code := newGateTree(t, gateUnitPasses).commit().job("operators")
@@ -965,4 +993,70 @@ func TestTheGateRefusesADatabaseShardItDoesNotKnow(t *testing.T) {
 	g := newGateTree(t, gateUnitPasses).commit()
 	out, code := g.job("api-db-5", gateDaemon(t))
 	assertBlind(t, out, code, "api-db-5 is not a shard of five")
+}
+
+// startSides runs heavy-gate.sh start on a tree with stand-ins for ssh, rsync and gh, with env
+// added to its environment, and returns the heavy-run settings each side was dispatched with:
+// "<side> <settings>" per line, as gate-dispatch.sh received them.
+func startSides(t *testing.T, env ...string) (string, string, int) {
+	t.Helper()
+	g := newGateTree(t, gateUnitPasses).commit()
+	origin := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-q", "--bare", origin},
+		{"-C", g.dir, "remote", "add", "origin", origin},
+		{"-C", g.dir, "push", "-q", "origin", "HEAD:refs/heads/develop"},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	bin := t.TempDir()
+	sides := filepath.Join(t.TempDir(), "sides")
+	// ssh <host> bash -s -- <name> <side> <image> <cache> <read-cache> <env> <base> <part>...
+	// is gate-dispatch.sh; every other ssh reads its input and answers nothing. Like the real
+	// ssh, the stand-in joins its arguments into one command line and the remote shell splits it
+	// again, so an argument with a space reaches gate-dispatch.sh whole only when it was quoted.
+	stands := map[string]string{
+		"ssh":   "#!/bin/sh\ncat > /dev/null\nshift\ncase \"$*\" in \"bash -s -- \"*) eval \"set -- $*\"; echo \"$5 $9\" >> " + sides + " ;; esac\n",
+		"rsync": "#!/bin/sh\nexit 0\n",
+		"gh":    "#!/bin/sh\nexit 0\n",
+	}
+	for name, body := range stands {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "tools", "heavy-gate", "heavy-gate.sh"), "start", "g", g.dir, "HEAD", "HEAD", "infra api")
+	cmd.Env = append(append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "HEAVY_RUN_MIN_CPUS="), env...)
+	out, code := exitOf(t, cmd)
+	got, _ := os.ReadFile(sides)
+	return string(got), out, code
+}
+
+// HEAVY_RUN_MIN_CPUS in the environment of heavy-gate.sh start reaches the jobs of every side,
+// the Docker side beside its own setting (#1996). Without it, each side gets the settings it
+// always had.
+func TestTheGatePassesTheFloorOfItsEnvironmentToEverySide(t *testing.T) {
+	got, out, code := startSides(t, "HEAVY_RUN_MIN_CPUS=5")
+	want := "head HEAVY_RUN_MIN_CPUS=5\nbase HEAVY_RUN_MIN_CPUS=5\ndocker HEAVY_RUN_DOCKER=1 HEAVY_RUN_MIN_CPUS=5\n"
+	if code != 0 || got != want {
+		t.Fatalf("heavy-gate.sh start with HEAVY_RUN_MIN_CPUS=5 exited %d and dispatched\n%s\nwant\n%s\n%s", code, got, want, out)
+	}
+	got, out, code = startSides(t)
+	want = "head -\nbase -\ndocker HEAVY_RUN_DOCKER=1\n"
+	if code != 0 || got != want {
+		t.Fatalf("heavy-gate.sh start with no floor exited %d and dispatched\n%s\nwant\n%s\n%s", code, got, want, out)
+	}
+}
+
+// A floor that is not a whole number of CPUs stops the gate before anything is dispatched: a
+// typo must not run the gate on whatever slot comes.
+func TestTheGateRefusesAFloorThatIsNotANumberOfCPUs(t *testing.T) {
+	for _, floor := range []string{"five", "0", "-2", "5 HEAVY_RUN_DOCKER=1"} {
+		got, out, code := startSides(t, "HEAVY_RUN_MIN_CPUS="+floor)
+		if code == 0 || got != "" || !strings.Contains(out, "HEAVY_RUN_MIN_CPUS") {
+			t.Errorf("heavy-gate.sh start with HEAVY_RUN_MIN_CPUS=%q exited %d and dispatched %q:\n%s", floor, code, got, out)
+		}
+	}
 }

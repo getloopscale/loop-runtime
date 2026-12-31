@@ -880,10 +880,11 @@ func (p *DomainProvisioner) removeDomain(ctx context.Context, d ports.CustomDoma
 		return
 	}
 	if release == nil {
-		log.Info("domain provisioner: no active release on remove, deleting row directly")
-		if err := p.store.Delete(ctx, d.Domain); err != nil {
-			log.Error("domain provisioner: delete failed", "error", err)
-		}
+		// Nothing serves the host, so there is nothing to push. The zone still goes before
+		// the row: a project deletion cancels its releases first, so every domain it removes
+		// ends here.
+		log.Info("domain provisioner: no active release on remove, nothing to push")
+		p.finishRemoval(ctx, d, log)
 		return
 	}
 

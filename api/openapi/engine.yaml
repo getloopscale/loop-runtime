@@ -764,6 +764,43 @@ paths:
               schema: {$ref: "#/components/schemas/ProjectDeletion"}
         "404": {$ref: "#/components/responses/NotFound"}
 
+  /api/v1/projects/{name}/environments/{env}/apps/{app}:
+    parameters:
+    - {$ref: "#/components/parameters/ProjectName"}
+    - {name: env, in: path, required: true, schema: {type: string}}
+    - {name: app, in: path, required: true, schema: {type: string}}
+    delete:
+      tags: [environments]
+      summary: Remove the environment's last app
+      description: >-
+        Asks for the removal of the environment's last app and answers with the operation that
+        removes it. The environment stays and serves nothing: once the operation ends, GET
+        /api/v1/environments/{name} answers status "empty", the release that ran is SUPERSEDED
+        and the environment has no active release until the next deploy. The environment's
+        events report the end of the operation as remove_app.succeeded, remove_app.failed or
+        remove_app.cancelled. Only an environment its cell's operator delivers can remove an app,
+        and only its last one for now.
+      responses:
+        "202":
+          description: removal accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [operation_id, project, environment, app, release_id, state]
+                properties:
+                  operation_id: {type: string}
+                  project: {type: string}
+                  environment: {type: string}
+                  app: {type: string}
+                  release_id: {type: string, description: the active release the removal was prepared from}
+                  state: {type: string}
+        "404": {description: "the project, the environment's active release (NO_ACTIVE_RELEASE) or the app in it (APP_NOT_FOUND) does not exist"}
+        "409":
+          description: "nothing was removed: another operation of the environment is running or waiting, and the message names it (OPERATION_IN_PROGRESS; wait for it to end and send the request again), the environment changed while the removal was prepared (REMOVAL_STALE), the app is not the environment's last (APP_NOT_LAST), the environment is not delivered by its cell's operator (APP_REMOVAL_NOT_SUPPORTED), or it is being deleted (PROJECT_BEING_DELETED)"
+        "503":
+          description: "the environment is recovering from a database restore (ENVIRONMENT_RECOVERING), or its lock stayed busy past its timeout (LOCK_TIMEOUT). Nothing was removed, and the same request may be sent again"
+
   /api/v1/project-deletions/{id}:
     parameters:
     - {name: id, in: path, required: true, schema: {type: string}}
@@ -1166,9 +1203,34 @@ paths:
       tags:
       - tenants
       summary: Restore a soft-deleted tenant
+      description: >-
+        Cancels the team's deletion while its grace period runs. Once the grace period ended,
+        the deletion was forced, or a worker took it, the team can no longer be restored.
       responses:
         '200':
           description: restore a soft-deleted tenant
+        '410':
+          description: the deletion can no longer be cancelled (GRACE_PERIOD_EXPIRED)
+  /api/v1/tenants/{id}/deletion:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      tags:
+      - tenants
+      summary: Where a team's deletion stands
+      description: >-
+        pending_deletion while it can still be restored (with grace_until), deleting once a
+        worker took it, and deleted once the team's data is gone (an admin key reads that
+        one, since the team's members no longer exist).
+      responses:
+        '200':
+          description: "the deletion: id, status, requested_at, grace_until, started_at, projects_remaining, completed_at"
+        '404':
+          description: the team has no deletion (NO_DELETION)
   /api/v1/webhooks/github:
     post:
       tags:
@@ -1403,10 +1465,13 @@ components:
         step:
           type: string
           description: >-
-            the step the deletion is at: stop_deploys, tenant_environments, gitops_paths,
-            project_links, registry_repositories or project_row; "" before the first attempt
+            the step the deletion is at: stop_deploys, custom_domains, delivery_retirement,
+            tenant_environments, gitops_paths, project_links, registry_repositories or
+            project_row; "" before the first attempt. At custom_domains the deletion waits for
+            the domain provisioner to remove the custom domains, and at delivery_retirement for
+            the environment's workflow runs to stop and for each of its cells to retire it.
         attempts: {type: integer}
-        last_error: {type: string, description: the error of the last failed attempt while the deletion retries}
+        last_error: {type: string, description: "the error of the last failed attempt while the deletion retries, or what it waits on"}
         requested_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
         completed_at: {type: string, format: date-time, nullable: true}
@@ -1434,6 +1499,12 @@ components:
     Environment:
       type: object
       additionalProperties: true
+      properties:
+        status:
+          type: string
+          description: >-
+            active, or empty when the environment's last app was removed and it serves nothing
+            until the next deploy
     EnvironmentCreated:
       type: object
       required: [name, project, status]

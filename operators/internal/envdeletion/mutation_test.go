@@ -12,11 +12,20 @@ import (
 // The negative controls: each mutant breaks one guard of the deletion step and names the
 // tests that must fail with it, and what they must say (see package mutationtest).
 var mutants = []mutationtest.Mutant{
+	// The barrier refuses the DELETE before the drain too (#1786): the store puts no deletion
+	// on record and the cleanup admission refuses it. The mutant turns both off as well, so the
+	// deletion's own wait is what the test meets.
 	{Name: "the deletion does not wait for the writes admitted before the close", Edits: []mutationtest.Edit{
 		{File: "deletion.go", From: "\tif len(open) > 0 {\n\t\tids :=", To: "\tif len(open) > 0 && false {\n\t\tids :="},
-		{File: "deletion.go", From: "\tif !r.Drained() {\n\t\treturn pending(ReasonEvidenceUnavailable", To: "\tif false {\n\t\treturn pending(ReasonEvidenceUnavailable"}},
+		{File: "deletion.go", From: "\tif !r.Drained() {\n\t\treturn pending(ReasonEvidenceUnavailable", To: "\tif false {\n\t\treturn pending(ReasonEvidenceUnavailable"},
+		{File: "../barrier/cleanup.go", From: "\tif !r.Drained() {\n\t\treturn deny(req, fmt.Sprintf(\"the record of %s is %s with %d pending", To: "\tif false {\n\t\treturn deny(req, fmt.Sprintf(\"the record of %s is %s with %d pending"},
+		{File: "../barrier/record.go", From: "\t\tif !r.Drained() {\n\t\t\treturn false, fmt.Errorf(\"%w: %s is %s with %d pending\", ErrNotDrained, environment, r.Phase, len(r.Pending))\n\t\t}\n\t\tif !slices.Contains(r.Namespaces, namespace) {\n\t\t\treturn false, fmt.Errorf(\"%w: %s is not a namespace of %s\", ErrOutsideEnvironment, namespace, environment)\n\t\t}\n\t\tif marked, ok", To: "\t\tif false {\n\t\t\treturn false, fmt.Errorf(\"%w: %s is %s with %d pending\", ErrNotDrained, environment, r.Phase, len(r.Pending))\n\t\t}\n\t\tif !slices.Contains(r.Namespaces, namespace) {\n\t\t\treturn false, fmt.Errorf(\"%w: %s is not a namespace of %s\", ErrOutsideEnvironment, namespace, environment)\n\t\t}\n\t\tif marked, ok"}},
 		CaughtBy: []string{"TestAdmittedCreateHeldDuringTheDeletionKeepsItPending"},
 		Cause:    "want DeletionPending with EvidenceUnavailable"},
+	{Name: "the deletion of a namespace is not put on record", Edits: []mutationtest.Edit{
+		{File: "deletion.go", From: "\t\tif err := d.Writes.MarkDeleting(ctx, environment, n.Name, uid); err != nil {", To: "\t\tif err := error(nil); err != nil {"}},
+		CaughtBy: []string{"TestApplicationNamespaceIsDeletedFirst"},
+		Cause:    "has no deletion of namespace"},
 	{Name: "a namespace of another UID is deleted", Edits: []mutationtest.Edit{
 		{File: "deletion.go", From: "\tif n.UID != types.UID(ns.UID) {\n\t\treturn nil, fmt.Sprintf", To: "\tif false {\n\t\treturn nil, fmt.Sprintf"}},
 		CaughtBy: []string{"TestNamespaceOfAnotherIdentityIsNotDeleted"},

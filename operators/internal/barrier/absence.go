@@ -39,6 +39,7 @@ var (
 type Absence struct {
 	environment string
 	version     string
+	listing     AbsenceListing
 }
 
 // Verifier proves that the namespaces of an environment are empty.
@@ -71,18 +72,24 @@ func (v *Verifier) Verify(ctx context.Context, writes *Store, environment string
 	if !r.Drained() {
 		return Absence{}, fmt.Errorf("%w: %s is %s with %d pending (%s)", ErrNotDrained, environment, r.Phase, len(r.Pending), strings.Join(r.PendingIDs(), ", "))
 	}
-	if len(r.Namespaces) == 0 {
-		return Absence{}, fmt.Errorf("%w: the record of %s names no namespace", ErrNotAbsent, environment)
-	}
-	labeled := &corev1.NamespaceList{}
-	if err := v.Client.List(ctx, labeled, client.MatchingLabels{EnvironmentLabel: environment}); err != nil {
+	// The namespaces labeled for the environment, read live: through the dynamic client, which
+	// has no cache, with no resourceVersion, so the API server answers from etcd. A record that
+	// names no namespace (an environment the cell never provisioned) is proved by this list
+	// alone, and a cached list could miss a namespace created a moment ago.
+	labeled, err := v.Dynamic.Resource(corev1.SchemeGroupVersion.WithResource("namespaces")).List(ctx,
+		metav1.ListOptions{LabelSelector: EnvironmentLabel + "=" + environment})
+	if err != nil {
 		return Absence{}, fmt.Errorf("list the namespaces of %s: %w", environment, err)
 	}
+	if labeled.GetContinue() != "" {
+		return Absence{}, fmt.Errorf("%w: the listing of the namespaces of %s came in pages", ErrIncompleteListing, environment)
+	}
 	for _, ns := range labeled.Items {
-		if !slices.Contains(r.Namespaces, ns.Name) {
-			return Absence{}, fmt.Errorf("%w: namespace %s is labeled for %s but not on its record", ErrNotAbsent, ns.Name, environment)
+		if !slices.Contains(r.Namespaces, ns.GetName()) {
+			return Absence{}, fmt.Errorf("%w: namespace %s is labeled for %s but not on its record", ErrNotAbsent, ns.GetName(), environment)
 		}
 	}
+	listing := AbsenceListing{ResourceVersion: labeled.GetResourceVersion(), Namespaces: len(labeled.Items)}
 	// Every namespace is read against the record at this version: a write since (a cleanup
 	// CREATE admitted and ended, a resolution) may have let something land after a read, and
 	// the pass then proves nothing (#1236). Its own releases are written on condition of it.
@@ -191,7 +198,7 @@ func (v *Verifier) Verify(ctx context.Context, writes *Store, environment string
 			return Absence{}, fmt.Errorf("%w: the record of %s changed during the proof", ErrNotAbsent, environment)
 		}
 	}
-	return Absence{environment: environment, version: r.version}, nil
+	return Absence{environment: environment, version: r.version, listing: listing}, nil
 }
 
 // Finish proves the environment's namespaces empty and marks it deleted with that proof.

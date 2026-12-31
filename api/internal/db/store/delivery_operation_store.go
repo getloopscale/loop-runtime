@@ -110,6 +110,15 @@ func (o *PostgresDeliveryOutbox) validateRequest(what string, in ports.DeliveryO
 		}
 		return env, op, source, validateCorrelation(what, in.CorrelationID)
 	}
+	if in.OperationKind == ports.DeliveryOperationRemoveApp {
+		// The removal of the last app carries the empty snapshot it was rendered with at
+		// request time: nothing renders it later (migration delivery_remove_app).
+		if len(in.Snapshot) == 0 {
+			return env, op, source, fmt.Errorf("delivery outbox: %s: a remove_app carries its empty snapshot: %w", what, ports.ErrDeliveryInvalidRequest)
+		}
+		source, err = validateReleaseRequest(what, in)
+		return env, op, source, err
+	}
 	if !beginnable[in.OperationKind] {
 		return env, op, source, fmt.Errorf("delivery outbox: %s of kind %q: %w", what, in.OperationKind, ports.ErrDeliveryOperationNotSupported)
 	}

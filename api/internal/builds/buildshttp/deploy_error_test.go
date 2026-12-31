@@ -105,17 +105,22 @@ func refusedBuildHandler(failures *fakeDeployFailures, buildStatus string) *Buil
 }
 
 func TestBuildGet_ADeployTheOutboxRefusedIsAFailedDeployWithItsCode(t *testing.T) {
-	reason := "[ENVIRONMENT_RECOVERING] shop/production is recovering from a database restore; the deploy of build bld-1 was not asked for, send it again in a moment"
-	h := refusedBuildHandler(&fakeDeployFailures{
-		byBuild: map[string]string{"bld-1": reason},
-		codes:   map[string]string{"bld-1": "ENVIRONMENT_RECOVERING"},
-	}, "FAILED")
+	refusals := map[string]string{
+		"ENVIRONMENT_RECOVERING": "[ENVIRONMENT_RECOVERING] shop/production is recovering from a database restore; the deploy of build bld-1 was not asked for, send it again in a moment",
+		"ENVIRONMENT_DELETED":    "[PROJECT_BEING_DELETED] shop/production is being deleted; the deploy of build bld-1 was not asked for",
+	}
+	for code, reason := range refusals {
+		h := refusedBuildHandler(&fakeDeployFailures{
+			byBuild: map[string]string{"bld-1": reason},
+			codes:   map[string]string{"bld-1": code},
+		}, "FAILED")
 
-	_, body := getBuild(h)
+		_, body := getBuild(h)
 
-	if body["deploy_status"] != "failed" || body["deploy_error_code"] != "ENVIRONMENT_RECOVERING" || body["deploy_error"] != reason {
-		t.Errorf("deploy_status = %v, deploy_error_code = %v, deploy_error = %v",
-			body["deploy_status"], body["deploy_error_code"], body["deploy_error"])
+		if body["deploy_status"] != "failed" || body["deploy_error_code"] != code || body["deploy_error"] != reason {
+			t.Errorf("%s: deploy_status = %v, deploy_error_code = %v, deploy_error = %v",
+				code, body["deploy_status"], body["deploy_error_code"], body["deploy_error"])
+		}
 	}
 }
 

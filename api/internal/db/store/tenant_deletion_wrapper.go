@@ -5,7 +5,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -92,13 +91,16 @@ func (s *TenantDeletionStoreSqlc) RequestDeletion(
 	return s.GetPendingDeletion(ctx, input.TenantID)
 }
 
-// CancelDeletion removes the pending deletion record — the restore path.
-// Idempotent: cancelling a tenant with no pending deletion is not an error.
-func (s *TenantDeletionStoreSqlc) CancelDeletion(ctx context.Context, tenantID string) error {
-	if err := s.q.CancelPendingDeletion(ctx, s.gen(), tenantID); err != nil {
-		return fmt.Errorf("tenant deletion store: cancel deletion for %s: %w", tenantID, err)
+// CancelDeletion removes the pending deletion record while it can still be restored: its
+// grace period has not ended, by the database's clock, and no worker claimed it. The
+// condition is part of the DELETE, so a restore and a worker's claim never both take
+// effect (#874). It reports whether it removed one.
+func (s *TenantDeletionStoreSqlc) CancelDeletion(ctx context.Context, tenantID string) (bool, error) {
+	n, err := s.q.CancelPendingDeletion(ctx, s.gen(), tenantID)
+	if err != nil {
+		return false, fmt.Errorf("tenant deletion store: cancel deletion for %s: %w", tenantID, err)
 	}
-	return nil
+	return n > 0, nil
 }
 
 // GetPendingDeletion returns the pending deletion record, or nil when the tenant
@@ -122,44 +124,30 @@ func (s *TenantDeletionStoreSqlc) GetPendingDeletion(
 		row.TenantID, row.RequestedAt.Time, row.RequestedBy, row.Reason,
 		timestamptzToTimePtr(row.GraceUntil), row.Force, int(row.AttemptCount),
 	)
+	rec.State = row.State
+	rec.StartedAt = timestamptzToTimePtr(row.StartedAt)
 	return &rec, nil
 }
 
-// WriteTombstone writes the permanent audit record after deletion completes.
-//
-// The resource maps are stored as JSON. A nil map marshals to `null`, which the
-// column accepts; encoding failure is returned rather than swallowed, because a
-// tombstone that silently loses the record of what was cleaned and what failed
-// is worse than no tombstone — it looks complete.
-func (s *TenantDeletionStoreSqlc) WriteTombstone(
-	ctx context.Context, tombstone ports.TombstoneRecord,
-) error {
-	cleaned, err := json.Marshal(tombstone.ResourcesCleaned)
+// GetTombstone returns the tombstone of a deleted tenant, or nil when it has none.
+func (s *TenantDeletionStoreSqlc) GetTombstone(ctx context.Context, tenantID string) (*ports.TenantTombstone, error) {
+	row, err := s.q.GetTenantTombstone(ctx, s.gen(), tenantID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
-		return fmt.Errorf("tenant deletion store: encode cleaned resources for %s: %w",
-			tombstone.TenantID, err)
+		return nil, fmt.Errorf("tenant deletion store: get the tombstone of %s: %w", tenantID, err)
 	}
-	failed, err := json.Marshal(tombstone.ResourcesFailed)
+	return &ports.TenantTombstone{TenantID: row.TenantID, DeletedAt: row.DeletedAt.Time, Reason: row.Reason}, nil
+}
+
+// CountProjects returns how many projects the tenant still has.
+func (s *TenantDeletionStoreSqlc) CountProjects(ctx context.Context, tenantID string) (int64, error) {
+	n, err := s.q.CountTenantProjects(ctx, s.gen(), tenantID)
 	if err != nil {
-		return fmt.Errorf("tenant deletion store: encode failed resources for %s: %w",
-			tombstone.TenantID, err)
+		return 0, fmt.Errorf("tenant deletion store: count the projects of %s: %w", tenantID, err)
 	}
-
-	if err := s.q.InsertTombstone(ctx, s.gen(), generated.InsertTombstoneParams{
-		TenantID:         tombstone.TenantID,
-		TenantSlug:       tombstone.TenantSlug,
-		RequestedBy:      tombstone.RequestedBy,
-		Reason:           tombstone.Reason,
-		ResourcesCleaned: cleaned,
-		ResourcesFailed:  failed,
-	}); err != nil {
-		return fmt.Errorf("tenant deletion store: write tombstone for %s: %w", tombstone.TenantID, err)
-	}
-
-	// The legacy contract removed the pending entry after the tombstone landed.
-	// Both statements are idempotent, so a partial failure is recoverable on
-	// retry — the caller owns the transaction if it wants atomicity.
-	return s.CancelDeletion(ctx, tombstone.TenantID)
+	return n, nil
 }
 
 // timestamptzToTimePtr maps an SQL timestamp to a domain pointer.

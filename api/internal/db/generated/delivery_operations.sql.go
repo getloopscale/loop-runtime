@@ -97,6 +97,53 @@ func (q *Queries) DeliveryConfigurationVersion(ctx context.Context, db DBTX, arg
 	return configuration_version, err
 }
 
+const deliveryEnvironmentsEmptiness = `-- name: DeliveryEnvironmentsEmptiness :many
+SELECT e.project_id, COALESCE((
+    SELECT o.operation_kind = 'remove_app' FROM delivery_operations o
+    WHERE o.tenant_id = e.tenant_id AND o.environment_uid = e.environment_uid
+      AND o.state = 'succeeded' AND o.release_id IS NOT NULL
+    ORDER BY o.revision DESC LIMIT 1), false)::boolean AS empty
+FROM delivery_environments e
+WHERE e.tenant_id = $1 AND e.environment = $2 AND e.deleted_at IS NULL
+  AND ($3::text = '' OR e.project_id = $3::text)
+ORDER BY e.project_id
+`
+
+type DeliveryEnvironmentsEmptinessParams struct {
+	TenantID    string `json:"tenant_id"`
+	Environment string `json:"environment"`
+	ProjectID   string `json:"project_id"`
+}
+
+type DeliveryEnvironmentsEmptinessRow struct {
+	ProjectID string `json:"project_id"`
+	Empty     bool   `json:"empty"`
+}
+
+// The live environments of the name registered for delivery, of the project when one is named,
+// in the tenant the session is scoped to, and whether each one is Empty (migration
+// delivery_remove_app): the newest succeeded operation that carries a release is a remove_app.
+// A deploy, rollback or promote that succeeds after it serves a release again.
+func (q *Queries) DeliveryEnvironmentsEmptiness(ctx context.Context, db DBTX, arg DeliveryEnvironmentsEmptinessParams) ([]DeliveryEnvironmentsEmptinessRow, error) {
+	rows, err := db.Query(ctx, deliveryEnvironmentsEmptiness, arg.TenantID, arg.Environment, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeliveryEnvironmentsEmptinessRow
+	for rows.Next() {
+		var i DeliveryEnvironmentsEmptinessRow
+		if err := rows.Scan(&i.ProjectID, &i.Empty); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deliveryOperationsOfEnvironment = `-- name: DeliveryOperationsOfEnvironment :many
 SELECT environment_uid, operation_id, tenant_id, operation_kind, revision, release_id, source_environment_uid, correlation_id, state, reason_code, reason, terminal_event_key, terminal_event_id, created_at, finished_at, request_digest, pending_snapshot, superseded_by, configuration, configuration_seq, snapshot_configuration_version, rendered_configuration, folded_into_operation_id, starting_at FROM delivery_operations
 WHERE tenant_id = $1 AND environment_uid = $2

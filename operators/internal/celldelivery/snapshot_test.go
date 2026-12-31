@@ -144,7 +144,7 @@ func TestSnapshotThatBreaksTheFormatIsRefused(t *testing.T) {
 		s.Objects[0].Manifest["metadata"].(map[string]any)["generation"] = json.Number(n)
 	}
 	cases := map[string]breaking{
-		"no roots":                  {func(s *celldelivery.Snapshot) { s.Roots = []celldelivery.SnapshotRoot{} }, "no roots"},
+		"roots null":                {func(s *celldelivery.Snapshot) { s.Roots = nil }, "roots must be a list"},
 		"unknown unit":              {func(s *celldelivery.Snapshot) { s.Roots[0].Unit = "service" }, "is not one of"},
 		"content not a digest":      {func(s *celldelivery.Snapshot) { s.Roots[0].Content = "sha256:abc" }, "not a hex SHA-256"},
 		"root name not a label":     {func(s *celldelivery.Snapshot) { s.Roots[0].Name = "Shop_API" }, "not a DNS label"},
@@ -366,5 +366,25 @@ func TestASnapshotWhoseServicePublishesPodsThatAreNotReadyIsRefused(t *testing.T
 	}
 	if checked == 0 {
 		t.Fatal("no fixture holds a Service")
+	}
+}
+
+// The revision that removes an environment's last app holds nothing: no root and no object.
+// The cell reads it as a revision like any other; only the core decides whether such a
+// revision may be activated (delivery_decide activates one only for remove_app).
+func TestAnEmptySnapshotIsARevision(t *testing.T) {
+	b, err := celldelivery.EncodeSnapshot(celldelivery.Snapshot{
+		SchemaVersion: celldelivery.SnapshotSchemaVersion,
+		Roots:         []celldelivery.SnapshotRoot{}, Objects: []celldelivery.SnapshotObject{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := celldelivery.ParseSnapshot(b)
+	if err != nil {
+		t.Fatalf("an empty snapshot %s: %v", b, err)
+	}
+	if len(s.Roots) != 0 || len(s.Objects) != 0 {
+		t.Fatalf("an empty snapshot read back %d roots and %d objects", len(s.Roots), len(s.Objects))
 	}
 }

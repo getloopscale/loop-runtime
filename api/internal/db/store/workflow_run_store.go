@@ -251,6 +251,27 @@ func (s *PostgresWorkflowRuns) Cancel(ctx context.Context, tenantID, runID strin
 	return s.Get(ctx, tenantID, runID)
 }
 
+// UnsettledInEnvironment lists the runs of the environment that have not settled: not
+// terminal, holding their reservation, or not reported stopped by their cell, in the order of
+// their IDs. It runs on the worker pool, which evaluates workflow_run_stopped (000127).
+func (s *PostgresWorkflowRuns) UnsettledInEnvironment(ctx context.Context, tenantID, environmentUID string) ([]ports.UnsettledRun, error) {
+	envUID, err := parseRunUUID("environment", environmentUID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := generated.New().UnsettledEnvironmentRuns(ctx, db.Generated(s.DB), generated.UnsettledEnvironmentRunsParams{
+		TenantID: tenantID, EnvironmentUid: envUID,
+	})
+	if err != nil {
+		return nil, workflowRunError("list the unsettled runs of environment "+environmentUID, err)
+	}
+	out := make([]ports.UnsettledRun, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, ports.UnsettledRun{RunID: r.RunID, State: r.State, Terminal: r.Terminal})
+	}
+	return out, nil
+}
+
 // Resolve ends a run held as Unknown as Failed, once nothing can still prove a success. It
 // returns ErrRunTransitionNotAllowed otherwise, except for a run it already resolved.
 func (s *PostgresWorkflowRuns) Resolve(ctx context.Context, tenantID, runID string) (ports.WorkflowRun, error) {

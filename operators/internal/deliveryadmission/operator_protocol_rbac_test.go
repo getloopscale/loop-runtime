@@ -136,13 +136,6 @@ func TestOperatorListsOnlyTheNamespacesItHolds(t *testing.T) {
 	held := c.namespace(t, "shop-production-a", tenantA, 1, loopruntimev1.NamespaceRoleApp)
 	other := c.namespace(t, "shop-production-b", tenantA, 1, loopruntimev1.NamespaceRoleApp)
 	self := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: operatorSA, Namespace: platformNamespace}
-	hold := func(ns string, subject rbacv1.Subject, name string) *rbacv1.RoleBinding {
-		return &rbacv1.RoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Finalizers: []string{barrier.HoldFinalizer}},
-			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: barrier.InventoryRole},
-			Subjects:   []rbacv1.Subject{subject},
-		}
-	}
 	c.awaitRefusal(t, "the operator-holds policy", func() error {
 		return c.operator.Create(ctx, hold(other.Name, self, "another"), client.DryRunAll)
 	}, holdsPolicy, "binds only the inventory ClusterRole")
@@ -191,6 +184,38 @@ func TestOperatorKeepsTheWriteRecordInThePlatformNamespace(t *testing.T) {
 	expectRBAC(t, "the operator deletes a record", c.operator.Delete(ctx, cm))
 }
 
+// The cell's retirement of an environment that never had a record (A4 and A15 of the tombstone
+// contract) runs as the operator: it opens the record with the namespaces the label list finds,
+// holds each one, and closes the record before the first DELETE. The cell's policies admit each
+// step for the operator. The delivery agent only reads the record and lists the environment's
+// namespaces, to confirm the retirement, and writes neither.
+func TestOperatorOpensHoldsAndClosesTheRecordOfARetirement(t *testing.T) {
+	c := startCell(t)
+	c.waitForPolicies(t)
+	ctx := context.Background()
+	ns := c.namespace(t, "shop-retired-a", tenantA, 1, loopruntimev1.NamespaceRoleApp)
+	environment := tenantA.EnvironmentUID
+	record := &barrier.Store{Client: c.operator, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces(platformNamespace)}
+	expectAllowed(t, "the operator opens the record of a retirement", record.Open(ctx, environment, 3, ns.Name))
+	self := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: operatorSA, Namespace: platformNamespace}
+	expectAllowed(t, "the operator holds the namespace of a retirement", c.operator.Create(ctx, hold(ns.Name, self, barrier.HoldName)))
+	expectAllowed(t, "the operator closes the record of a retirement", record.Close(ctx, environment))
+	got, err := (&barrier.Store{Client: c.admin, Namespace: platformNamespace}).Get(ctx, environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Phase != barrier.PhaseClosing || got.Generation != 3 || !slices.Equal(got.Namespaces, []string{ns.Name}) {
+		t.Fatalf("the record is %+v, want it closing at generation 3 over %s", got, ns.Name)
+	}
+
+	cm := &corev1.ConfigMap{}
+	expectAllowed(t, "the agent reads the record", c.agent.Get(ctx, client.ObjectKey{Namespace: platformNamespace, Name: barrier.Name(environment)}, cm))
+	expectAllowed(t, "the agent lists the namespaces by label", c.agent.List(ctx, &corev1.NamespaceList{}, client.MatchingLabels{barrier.EnvironmentLabel: environment}))
+	expectRBAC(t, "the agent writes the record", c.agent.Update(ctx, cm))
+	expectRBAC(t, "the agent creates a record", c.agent.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: platformNamespace, Name: barrier.Name("other")}}))
+	expectRBAC(t, "the agent deletes a namespace", c.agent.Delete(ctx, ns.DeepCopy()))
+}
+
 // A namespace of an environment gone with its hold left under its name is created again only
 // to be deleted (#1202). The cell's policies let the operator create and delete only a
 // namespace marked for cleanup, never a delivery namespace or one with the environment's
@@ -231,7 +256,9 @@ func TestOperatorCreatesAndDeletesOnlyNamespacesMarkedForCleanup(t *testing.T) {
 	expectPolicy(t, "the operator creates a namespace of an environment", c.operator.Create(ctx, marked("cleanup-environment", map[string]string{barrier.EnvironmentLabel: "shop-production"})),
 		cleanupNamespacesPolicy, "only namespaces marked for cleanup")
 	delivery := c.namespace(t, "shop-production-a", tenantA, 1, loopruntimev1.NamespaceRoleApp)
-	expectPolicy(t, "the operator deletes a delivery namespace", c.operator.Delete(ctx, delivery), cleanupNamespacesPolicy, "only namespaces marked for cleanup")
+	c.register(t, delivery, tenantA, 1)
+	c.awaitRefusal(t, "the retired namespaces policy", func() error { return c.operator.Delete(ctx, delivery.DeepCopy(), client.DryRunAll) },
+		retiredNamespacesPolicy, "no tombstone covering its epoch 1")
 
 	// A namespace marked for cleanup takes no object. Its name is new to the API server, so the
 	// policy finds it whether or not the server's namespace cache has seen it yet: a cache miss
@@ -570,5 +597,15 @@ func expectRefusedBy(t *testing.T, what string, err error, policies ...string) {
 	t.Helper()
 	if v := classify(err); v.cause != "admission" || !slices.Contains(policies, v.policy) {
 		t.Errorf("%s: %s, want a refusal by one of %v", what, v, policies)
+	}
+}
+
+// hold is a RoleBinding named name in ns that binds the inventory ClusterRole to subject, with
+// the hold's finalizer.
+func hold(ns string, subject rbacv1.Subject, name string) *rbacv1.RoleBinding {
+	return &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Finalizers: []string{barrier.HoldFinalizer}},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: barrier.InventoryRole},
+		Subjects:   []rbacv1.Subject{subject},
 	}
 }

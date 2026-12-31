@@ -109,6 +109,56 @@ subjects:
     name: {{ .Values.cellDelivery.operatorServiceAccount }}
     namespace: loop-runtime-system
 ---
+# The agent confirms an environment's retirement only once the cell operator ended it: it
+# reads the environment's barrier record and lists the environment's namespaces by label. It
+# writes neither. RBAC cannot name the records by prefix, so the read covers the ConfigMaps of
+# the platform namespace, which hold no credential.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: loop-runtime-delivery-agent-retirement
+  namespace: loop-runtime-system
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: loop-runtime-delivery-agent-retirement
+  namespace: loop-runtime-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: loop-runtime-delivery-agent-retirement
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.cellDelivery.agentServiceAccount }}
+    namespace: loop-runtime-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: loop-runtime-delivery-agent-namespaces
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: loop-runtime-delivery-agent-namespaces
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: loop-runtime-delivery-agent-namespaces
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.cellDelivery.agentServiceAccount }}
+    namespace: loop-runtime-system
+---
 # Leader election of the agent: one pod of cell-delivery-agent.yaml works at a time.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -304,7 +354,8 @@ subjects:
 ---
 # The operator opens an environment's record with every namespace its registration authorizes,
 # App and Run, and holds each before its first write there (releaseapply): it reads the
-# registrations and writes none.
+# registrations and writes none. The cell's retirement, which runs as the operator, finds the
+# environments core deleted by the tombstone on their registration through the same grant.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

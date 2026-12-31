@@ -4,10 +4,12 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -25,6 +27,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/preview/previewhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/projectmetrics/projectmetricshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/promotehttp"
+	"github.com/getloopscale/loop-runtime/api/internal/release/releasehttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/rollbackhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/repositories/repositorieshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/scaling/scalinghttp"
@@ -61,6 +64,13 @@ type (
 )
 
 // fullProtectedConfig mounts every protected route family.
+
+// GetPendingDeletion answers that no deletion runs: every route of the full configuration
+// passes the being-deleted gate (#874) and reaches the gate a test exercises.
+func (stubTenantDeletion) GetPendingDeletion(context.Context, string) (*tenantshttp.DeletionRecord, error) {
+	return nil, nil
+}
+
 func fullProtectedConfig() Config {
 	return Config{
 		TokenValidator:            fixedTokenValidator{},
@@ -84,8 +94,10 @@ func fullProtectedConfig() Config {
 		BuildStatsHandler:         &buildshttp.BuildStatsHandler{},
 		RollbackHandler:           &rollbackhttp.RollbackHandler{},
 		PromoteHandler:            &promotehttp.PromoteHandler{},
+		AppRemovalHandler:         &releasehttp.AppRemovalHandler{},
 		TeamHandler:               &teamshttp.TeamHandler{},
 		TenantDeletionStore:       stubTenantDeletion{},
+		TenantDeletionGracePeriod: 24 * time.Hour,
 		BillingHandler:            &billinghttp.BillingHandler{},
 		EnvironmentHandler:        &environmentshttp.EnvironmentHandler{},
 		DomainHandler:             &domainshttp.DomainHandler{},
@@ -167,12 +179,14 @@ var protectedFamilies = []protectedFamily{
 		"POST /api/v1/projects/{name}/rollback", "GET /api/v1/projects/{name}/rollbacks"}},
 	{surfaces.Promote, func(c *Config) { c.PromoteHandler = nil }, []string{
 		"POST /api/v1/projects/{name}/promote"}},
+	{surfaces.AppRemoval, func(c *Config) { c.AppRemovalHandler = nil }, []string{
+		"DELETE /api/v1/projects/{name}/environments/{env}/apps/{app}"}},
 	{surfaces.Teams, func(c *Config) { c.TeamHandler = nil }, []string{
 		"GET /api/v1/teams/members", "POST /api/v1/teams/members",
 		"DELETE /api/v1/teams/members/{username}", "PATCH /api/v1/teams/members/{username}",
 		"DELETE /api/v1/teams/invites/{inviteID}"}},
 	{surfaces.TenantDeletion, func(c *Config) { c.TenantDeletionStore = nil }, []string{
-		"DELETE /api/v1/tenants/{id}", "POST /api/v1/tenants/{id}/restore"}},
+		"DELETE /api/v1/tenants/{id}", "GET /api/v1/tenants/{id}/deletion", "POST /api/v1/tenants/{id}/restore"}},
 	{surfaces.Billing, func(c *Config) { c.BillingHandler = nil }, []string{
 		"GET /api/v1/billing", "GET /api/v1/billing/standing", "POST /api/v1/billing/portal"}},
 	{surfaces.Environments, func(c *Config) { c.EnvironmentHandler = nil }, []string{

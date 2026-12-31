@@ -27,6 +27,7 @@ import (
 	ratelimit "github.com/getloopscale/loop-runtime/api/internal/middleware/ratelimit"
 	"github.com/getloopscale/loop-runtime/api/internal/release/argocdhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/promotehttp"
+	"github.com/getloopscale/loop-runtime/api/internal/release/releasehttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/rollbackhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/repositories/repositorieshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/scaling/scalinghttp"
@@ -99,6 +100,7 @@ func TestAuditBaselineDumpIsReproducible(t *testing.T) {
 		LogStreamHandler:          &logshttp.LogStreamHandler{},
 		RollbackHandler:           &rollbackhttp.RollbackHandler{},
 		PromoteHandler:            &promotehttp.PromoteHandler{},
+		AppRemovalHandler:         &releasehttp.AppRemovalHandler{},
 		StatusHandler:             &statushttp.StatusHandler{},
 		ScaleHandler:              &scalinghttp.ScaleHandler{},
 		BuildListHandler:          &buildshttp.BuildListHandler{},

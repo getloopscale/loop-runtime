@@ -212,6 +212,17 @@ func (s SnapshotOf) Snapshot() ([]byte, error) {
 	return RenderSnapshot(s.Input)
 }
 
+// EmptySnapshot is the snapshot of an environment whose last app was removed: no unit and
+// no object. The cell prepares it as a revision that serves nothing, and the core activates
+// it only for the removal of the last app (migration delivery_remove_app).
+func EmptySnapshot() []byte {
+	raw, err := json.Marshal(snapshot{SchemaVersion: SnapshotSchemaVersion, Roots: []snapshotRoot{}, Objects: []snapshotObject{}})
+	if err != nil {
+		panic(fmt.Sprintf("manifests: encode the empty snapshot: %v", err))
+	}
+	return raw
+}
+
 // RenderSnapshot renders the input as the snapshot version 1 of a delivery revision: the
 // bytes the outbox records, whose SHA-256 is the revision's snapshot digest. One input gives
 // one sequence of bytes, whatever the order of its apps and domains.

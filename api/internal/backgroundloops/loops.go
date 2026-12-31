@@ -38,6 +38,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 	"github.com/getloopscale/loop-runtime/api/internal/sse"
 	"github.com/getloopscale/loop-runtime/api/internal/tenantregistry"
+	"github.com/getloopscale/loop-runtime/api/internal/tenants"
 	"github.com/getloopscale/loop-runtime/pkg/enforcement"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
@@ -97,6 +98,14 @@ type Deps struct {
 	// the stores above it is built on the REQUEST pool: the worker runs each deletion under
 	// its tenant's scope, as the DELETE that asked for it would have. Nil runs no worker.
 	ProjectDeleter projects.Deleter
+
+	// TenantProjectDeletions and TenantObjects let the tenant deletion worker (#874) open
+	// the deletions of a deleted tenant's projects and delete its Tenant object. The worker
+	// runs only with both; with a delivery plane, also only with the project deletion worker
+	// that carries those deletions out. An install without one passes
+	// tenants.NoDeliveryPlane for both.
+	TenantProjectDeletions tenants.ProjectDeletions
+	TenantObjects          tenants.TenantObject
 
 	// TenantRepositories deletes tenant image repositories (#1018); nil when the tenant
 	// registry is not ECR, which runs no registry cleanup.
@@ -196,6 +205,11 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 			Queue: &store.PostgresProjectDeletionStore{DB: d.WorkerPool}, Deleter: d.ProjectDeleter, Logger: logger,
 		}).Start})
 	}
+	if d.ProjectDeleter != nil {
+		if l, ok := tenantDeletion(d, logger); ok {
+			loops = append(loops, l)
+		}
+	}
 	if d.TenantRepositories != nil {
 		loops = append(loops, Loop{"registry-cleanup", (&registrycleanup.Loop{
 			Queue:        &store.PostgresRegistryRepositoryQueue{DB: d.WorkerPool},
@@ -216,7 +230,23 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 // (LOOP_RUNTIME_DELIVERY_PLANE=none, #1912): none needs a cell, and each keeps a table every
 // install writes bounded. Build runs the same three.
 func BuildHousekeeping(d Deps, logger *slog.Logger) []Loop {
-	return []Loop{idempotencyCleaner(d, logger), eventPruner(d, logger), auditLogPruner(d, logger)}
+	loops := []Loop{idempotencyCleaner(d, logger), eventPruner(d, logger), auditLogPruner(d, logger)}
+	if l, ok := tenantDeletion(d, logger); ok {
+		loops = append(loops, l)
+	}
+	return loops
+}
+
+// tenantDeletion is the tenant deletion worker (#874), with the project deletions and the
+// Tenant objects it needs; without either it is not run.
+func tenantDeletion(d Deps, logger *slog.Logger) (Loop, bool) {
+	if d.TenantProjectDeletions == nil || d.TenantObjects == nil {
+		return Loop{}, false
+	}
+	return Loop{"tenant-deletion", (&tenants.DeletionWorker{
+		Queue: &store.PostgresTenantDeletionQueue{DB: d.WorkerPool}, Projects: d.TenantProjectDeletions,
+		Tenant: d.TenantObjects, Logger: logger,
+	}).Start}, true
 }
 
 func idempotencyCleaner(d Deps, logger *slog.Logger) Loop {

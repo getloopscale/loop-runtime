@@ -45,7 +45,7 @@ type routeChains struct {
 	deployPath middleware
 
 	// standing refuses a build, a deploy or a change to what runs while the Account is
-	// suspended for an unpaid renewal (#1388).
+	// suspended for an unpaid renewal (#1388), or while the tenant's deletion runs (#874).
 	standing middleware
 
 	buildQuota       middleware // plan: builds_per_month
@@ -105,7 +105,11 @@ func newRouteChains(cfg Config) routeChains {
 	if upgradeURL == "" {
 		upgradeURL = "/billing"
 	}
-	c.standing = billinghttp.RequireStanding(cfg.Guards.Standing, tenantFromRequest, upgradeURL, cfg.Logger)
+	// The routes that create or change what runs are also refused in a tenant whose deletion
+	// a worker took (#874): what they made would outlive the purge.
+	billingStanding := billinghttp.RequireStanding(cfg.Guards.Standing, tenantFromRequest, upgradeURL, cfg.Logger)
+	notBeingDeleted := tenantshttp.RequireNotBeingDeleted(cfg.TenantDeletionStore, tenantFromRequest, cfg.Logger)
+	c.standing = func(next http.Handler) http.Handler { return notBeingDeleted(billingStanding(next)) }
 	// The standing gate runs after the idempotency lookup, so a request accepted before
 	// the suspension is answered again; the idempotency record never stores a 402.
 	c.idempotent = c.limited()
@@ -392,6 +396,12 @@ func registerReleaseRoutes(r chi.Router, cfg Config, ch routeChains) {
 		"no database — comes from `orchDeps`") {
 		r.With(ch.limited(audited("release.promoted", "release"), ch.standing)...).Post("/api/v1/projects/{name}/promote", ch.deployPath(http.HandlerFunc(cfg.PromoteHandler.Create)).ServeHTTP)
 	}
+	// Removing an app frees what it used, so it is open to a tenant whose billing standing
+	// blocks new deploys.
+	if surfaces.Recorded(cfg.Surfaces, surfaces.AppRemoval, cfg.AppRemovalHandler != nil,
+		"no database — comes from `orchDeps`") {
+		r.With(ch.limited(audited("app.removed", "app"))...).Delete("/api/v1/projects/{name}/environments/{env}/apps/{app}", cfg.AppRemovalHandler.RemoveApp)
+	}
 }
 
 func registerTeamRoutes(r chi.Router, cfg Config, ch routeChains) {
@@ -413,9 +423,10 @@ func registerTenantRoutes(r chi.Router, cfg Config, ch routeChains) {
 		"no database — the TenantDeletionStore is built inside the `dbAdapter` block (setup_server.go)") {
 		return
 	}
-	h := tenantshttp.NewTenantHandler(cfg.TenantDeletionStore, cfg.Logger, cfg.Auth.ValidateAdminAPIKey)
+	h := tenantshttp.NewTenantHandler(cfg.TenantDeletionStore, cfg.Logger, cfg.Auth.ValidateAdminAPIKey, cfg.TenantDeletionGracePeriod)
 	r.With(ch.limited(audited("tenant.deleted", "tenant"))...).Delete("/api/v1/tenants/{id}", h.Delete)
 	r.With(ch.limited(audited("tenant.restored", "tenant"))...).Post("/api/v1/tenants/{id}/restore", h.Restore)
+	r.Get("/api/v1/tenants/{id}/deletion", h.Deletion)
 }
 
 // registerBillingRoutes: T1.6 (find_billing_route_not_wired).

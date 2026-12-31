@@ -196,6 +196,40 @@ var (
 		Message: "this environment is delivered by its cell's operator, which cannot roll back yet; nothing was changed",
 	}
 
+	// ErrOperationInProgress refuses a change that cannot wait behind another operation of the
+	// environment, such as the removal of its last app (#1999). Nothing changed.
+	ErrOperationInProgress = &LoopRuntimeError{
+		Code:    "OPERATION_IN_PROGRESS",
+		Message: "another operation of this environment is running or waiting; wait for it to end and send the request again",
+	}
+
+	// ErrRemovalStale refuses the removal of an app prepared from a release or configuration
+	// the environment no longer has (#1999). Nothing changed.
+	ErrRemovalStale = &LoopRuntimeError{
+		Code:    "REMOVAL_STALE",
+		Message: "the environment changed while the removal was prepared; nothing was changed, send the request again",
+	}
+
+	// ErrAppNotFound is returned for an app the environment's active release does not run.
+	ErrAppNotFound = &LoopRuntimeError{
+		Code:    "APP_NOT_FOUND",
+		Message: "the environment's active release has no app of this name",
+	}
+
+	// ErrAppNotLast refuses the removal of one app of several: only the environment's last app
+	// can be removed for now (#1999). Nothing changed.
+	ErrAppNotLast = &LoopRuntimeError{
+		Code:    "APP_NOT_LAST",
+		Message: "only the environment's last app can be removed for now; deploy without the app instead, nothing was changed",
+	}
+
+	// ErrAppRemovalNotSupported refuses the removal of an app of an environment its cell's
+	// operator does not deliver: that is the only path that removes one. Nothing changed.
+	ErrAppRemovalNotSupported = &LoopRuntimeError{
+		Code:    "APP_REMOVAL_NOT_SUPPORTED",
+		Message: "this environment is not delivered by its cell's operator, which is the only path that removes an app; nothing was changed",
+	}
+
 	// ErrEnvironmentRecovering is returned for a change to an environment that left serving
 	// after a database restore: nothing is delivered to it until its cell was compared with
 	// the restored state. The change was not made and may be sent again later.

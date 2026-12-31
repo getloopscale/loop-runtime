@@ -23,6 +23,9 @@ const (
 	RouteObserve = "POST /v1/cell/observation"
 )
 
+// RouteRetired confirms that the cell retired the environment of a retire command.
+const RouteRetired = "POST /v1/cell/commands/{id}/retired"
+
 // The paths of the routes. A command ID is a UUID the gateway handed out.
 const (
 	claimPath    = "/v1/cell/commands/claim"
@@ -115,9 +118,31 @@ const (
 	OutcomeStale  = "stale"
 )
 
-// ClaimRequest asks for up to Batch due commands of the cell.
+// AgentProtocol is the version of this contract an agent speaks, sent with every claim.
+// Version 2 adds Command.RestoreGeneration, which the agent writes into the release
+// (#1309). The gateway hands commands only to an agent of at least
+// MinAgentProtocol: an older agent would write a release without the generation, and
+// the cell's admission policy refuses that write once a restore fenced the release.
+const AgentProtocol int32 = 2
+
+// MinAgentProtocol is the oldest agent protocol the gateway serves claims to, but for
+// LegacyAgentProtocol.
+const MinAgentProtocol int32 = 2
+
+// LegacyAgentProtocol is what an agent built before AgentProtocol sends: no version at all.
+// The gateway still serves it while the database records no restore, every command at
+// restore generation 1: the release it writes without a generation reads as generation 1
+// (RestoreGenerationOf), the command's own. A core upgraded before its cells (the deploy
+// syncs the core first) keeps delivering to them that way (#1309). It goes once no cell sends
+// it (#2000).
+const LegacyAgentProtocol int32 = 0
+
+// ClaimRequest asks for up to Batch due commands of the cell. ProtocolVersion is the
+// agent's AgentProtocol; an agent built before it sends none (LegacyAgentProtocol), and the
+// gateway answers 400 once a restore is on record.
 type ClaimRequest struct {
-	Batch int32 `json:"batch"`
+	Batch           int32 `json:"batch"`
+	ProtocolVersion int32 `json:"protocol_version"`
 }
 
 // Command is a command the cell holds under a claim.
@@ -138,6 +163,10 @@ type Command struct {
 	// SnapshotEncoding is Snapshot's encoding: the identity, which an agent of an earlier
 	// release reads as the only one, or one the claim's SnapshotEncodingsHeader named.
 	SnapshotEncoding string `json:"snapshot_encoding,omitempty"`
+	// RestoreGeneration is the restore generation of the API database that handed the
+	// command out, 1 for a database never restored. The agent writes it into the release
+	// as spec.restoreGeneration.
+	RestoreGeneration int64 `json:"restore_generation"`
 }
 
 // ClaimResponse is the commands one claim hands the cell.
@@ -166,6 +195,14 @@ type Deferral struct {
 type Failure struct {
 	ClaimID string `json:"claim_id"`
 	Reason  string `json:"reason"`
+}
+
+// Retirement confirms a claimed retire command: the cell holds nothing of the environment
+// any more. The agent sends it only once the cell ended the environment, and again after a
+// lost answer; the outbox takes the same confirmation twice and changes nothing the second
+// time.
+type Retirement struct {
+	ClaimID string `json:"claim_id"`
 }
 
 // StatusVersionsRequest names up to MaxVersionsBatch of the cell's environments and, for

@@ -36,16 +36,23 @@ cp "$STUB/k3s" "$out"`,
 	"ufw": `echo "ufw $*" >>"$STUB/calls"
 [[ "$*" == "status numbered" ]] && cat "$STUB/ufw-status"
 exit 0`,
-	// k3s kubectl apply keeps what it is given in $STUB/applied. The seed Job's conditions
+	// k3s kubectl apply keeps what it is given in $STUB/applied, and kubectl diff keeps it in
+	// $STUB/diffed and finds differences (exit 1). The seed Job's conditions
 	// are $STUB/job-conditions (no file: the Job does not exist) and its log $STUB/job-logs.
 	"k3s": `echo "k3s $*" >>"$STUB/calls"
 case "$*" in
   "kubectl apply -f -") cat >"$STUB/applied"; echo "secret/applied" ;;
+  "kubectl diff -f -") cat >"$STUB/diffed"; exit 1 ;;
   "kubectl -n loop-runtime-system get job loop-runtime-data-plane-keys "*)
     [[ -f $STUB/job-conditions ]] || { echo "jobs.batch \"loop-runtime-data-plane-keys\" not found" >&2; exit 1; }
     cat "$STUB/job-conditions" ;;
   "kubectl -n loop-runtime-system logs job/loop-runtime-data-plane-keys"*) cat "$STUB/job-logs" 2>/dev/null ;;
 esac
+exit 0`,
+	// helmfile records its arguments with the context and the kubeconfig it was given, and
+	// prints a manifest for template.
+	"helmfile": `echo "helmfile $* context=${LOOP_RUNTIME_CORE_CONTEXT:-} kubeconfig=${KUBECONFIG:-}" >>"$STUB/calls"
+[[ "$*" == *" template"* ]] && echo "kind: Deployment"
 exit 0`,
 	"findmnt": `if [[ "$*" == *--target* ]]; then
   t="${*: -1}"; b="${t##*/}"

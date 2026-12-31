@@ -49,7 +49,14 @@ const (
 	RetryRefused = time.Minute
 	// RetryUnsupported: a kind of command this agent does not carry.
 	RetryUnsupported = cellapi.MaxRetryAfter
+	// RetryTombstone: a deletion's retire whose epoch the registration's tombstone does not
+	// cover yet; core writes it.
+	RetryTombstone = 30 * time.Second
 )
+
+// operationDelete is the operation kind of the deletion's retire. The only retire this agent
+// takes: a move's is given back as a command it does not carry.
+const operationDelete = "delete"
 
 // Gateway is what the agent asks of the API's cell gateway; *cellapi.Client is one.
 type Gateway interface {
@@ -60,6 +67,7 @@ type Gateway interface {
 	// StatusVersions also answers the outcome of each candidate named: the agent asks it
 	// for the revision a newer command replaces.
 	StatusVersions(ctx context.Context, environmentUIDs []string, candidates []cellapi.CandidateRef) ([]int64, []cellapi.CandidateOutcome, error)
+	Retired(ctx context.Context, commandID string, r cellapi.Retirement) error
 }
 
 // Config is what the agent needs.
@@ -77,6 +85,10 @@ type Config struct {
 	// StatusWriter records on the release's status the outcome of its revision
 	// (status.candidateOutcome), the one status field the agent writes.
 	StatusWriter client.SubResourceWriter
+	// Retirer ends an environment in the cell for a retire command. Nil until the cell's write
+	// barrier serves the deletion: a retire is then given back as a command the agent does not
+	// carry.
+	Retirer Retirer
 	// Batch is how many commands one claim asks for.
 	Batch int32
 	// PollInterval is the pause after a claim that brought fewer than Batch commands.
@@ -191,7 +203,9 @@ func notServed(err error) error {
 
 // outcome is the reply to one command: an acknowledgement, a deferral or a failure.
 type outcome struct {
-	ack        *cellapi.Acknowledgement
+	ack *cellapi.Acknowledgement
+	// retired confirms a retire command.
+	retired    bool
 	fail       bool
 	retryAfter time.Duration
 	reason     string
@@ -225,6 +239,9 @@ func (k key) String() string { return fmt.Sprintf("epoch %d revision %d", k.epoc
 // ReadBack): the read-back is taken after the claim, so what the reply acknowledges was
 // live after the claim began.
 func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
+	if cmd.Kind == cellapi.CommandRetire && cmd.OperationKind == operationDelete && a.cfg.Retirer != nil {
+		return a.retire(ctx, cmd)
+	}
 	if cmd.Kind != cellapi.CommandApply {
 		return giveBack(RetryUnsupported, "this agent carries apply commands only, not %q", cmd.Kind)
 	}
@@ -243,6 +260,11 @@ func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
 	if why := aboveOperatorLevel(cmd); why != nil {
 		return *why
 	}
+	if cmd.RestoreGeneration < 1 {
+		// The gateway serves this protocol only with the generation set; a command without
+		// it would write a release the restore fence cannot order.
+		return failWith("the command carries restore generation %d, below 1", cmd.RestoreGeneration)
+	}
 	target, why := a.target(ctx, cmd)
 	if why != nil {
 		return *why
@@ -254,7 +276,9 @@ func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
 	}
 	// Admit in DeliveryProtocol: only a newer key is written. An equal key is the write
 	// landed before, or the command again after a lost reply; a newer key in the cell
-	// fails the command. Either way the read-back decides.
+	// fails the command. Either way the read-back decides. An equal key at a lower restore
+	// generation is the command sent again by a restored API database: the write raises
+	// only the generation, which the cell's admission policy admits under the same revision.
 	if current != nil && want.newerThan(keyOf(current)) && current.Spec.Identity == target.identity && admitted(current) && !recorded(current) {
 		// The operator's candidate may be the admitted revision this command replaces: its
 		// outcome goes on the release first, or that candidate would hold the record for good.
@@ -262,12 +286,13 @@ func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
 			return *why
 		}
 	}
-	if current == nil || want.newerThan(keyOf(current)) {
+	if current == nil || want.newerThan(keyOf(current)) ||
+		(want == keyOf(current) && cmd.RestoreGeneration > generationOf(current)) {
 		if why := a.write(ctx, cmd, target, current); why != nil {
 			return *why
 		}
 	}
-	return a.readBack(ctx, target, want)
+	return a.readBack(ctx, target, want, cmd.RestoreGeneration)
 }
 
 // recordReplaced records on the release the outcome of the revision its spec names, which
@@ -329,6 +354,12 @@ func aboveOperatorLevel(cmd cellapi.Command) *outcome {
 type target struct {
 	namespace string
 	identity  loopruntimev1.EnvironmentIdentity
+	// namespaces are every namespace the registration authorizes.
+	namespaces []loopruntimev1.AuthorizedNamespace
+	// restoreGeneration is the registration's restore generation.
+	restoreGeneration int64
+	// tombstone is the registration's, nil when it has none.
+	tombstone *loopruntimev1.EnvironmentTombstone
 }
 
 func (a *Agent) target(ctx context.Context, cmd cellapi.Command) (target, *outcome) {
@@ -357,13 +388,19 @@ func (a *Agent) target(ctx context.Context, cmd cellapi.Command) (target, *outco
 	}
 	reg := found[0]
 	switch {
-	case reg.Spec.Tombstone != nil && reg.Spec.Tombstone.DeletedUpToEpoch >= cmd.PlacementEpoch:
+	// A retire of a deleted epoch is the deletion claimed again: the retirer says whether it
+	// ended (retire.go).
+	case reg.Spec.Tombstone != nil && reg.Spec.Tombstone.DeletedUpToEpoch >= cmd.PlacementEpoch && cmd.Kind != cellapi.CommandRetire:
 		o := failWith("environment %s is deleted in the cell up to epoch %d", cmd.EnvironmentUID, reg.Spec.Tombstone.DeletedUpToEpoch)
 		return target{}, &o
 	case cmd.PlacementEpoch < reg.Spec.Epoch:
 		o := failWith("the command is for epoch %d and the cell authorizes epoch %d", cmd.PlacementEpoch, reg.Spec.Epoch)
 		return target{}, &o
-	case cmd.PlacementEpoch > reg.Spec.Epoch:
+	// A retire above the registration's epoch is for a cell the environment moved out of: the
+	// tenant controller registers only the cell that serves, so this one keeps the epoch it
+	// served in, and the move's retire and the deletion's carry the newer one (CheckRetireAhead
+	// in DeliveryProtocol). Refused, the deletion would wait for this cell for ever.
+	case cmd.PlacementEpoch > reg.Spec.Epoch && cmd.Kind != cellapi.CommandRetire:
 		o := giveBack(RetryNotRegistered, "the command is for epoch %d and the cell authorizes epoch %d so far", cmd.PlacementEpoch, reg.Spec.Epoch)
 		return target{}, &o
 	}
@@ -377,7 +414,8 @@ func (a *Agent) target(ctx context.Context, cmd cellapi.Command) (target, *outco
 		o := giveBack(RetryNotRegistered, "the registration of environment %s has %d App namespaces", cmd.EnvironmentUID, len(app))
 		return target{}, &o
 	}
-	return target{namespace: app[0], identity: reg.Spec.Identity}, nil
+	return target{namespace: app[0], identity: reg.Spec.Identity, namespaces: reg.Spec.Namespaces,
+		restoreGeneration: loopruntimev1.RestoreGenerationOf(reg.Spec.RestoreGeneration), tombstone: reg.Spec.Tombstone}, nil
 }
 
 // read returns the release in ns, or nil when there is none.
@@ -400,6 +438,10 @@ func readRelease(ctx context.Context, reader client.Reader, ns string) (*looprun
 
 func keyOf(r *loopruntimev1.EnvironmentRelease) key { return key{r.Spec.Epoch, r.Spec.Revision} }
 
+func generationOf(r *loopruntimev1.EnvironmentRelease) int64 {
+	return loopruntimev1.RestoreGenerationOf(r.Spec.RestoreGeneration)
+}
+
 // write applies the command's spec. With a current release, the apply is conditional on
 // the resourceVersion read, so a release changed since is read again on the next claim.
 // It returns an outcome only when the write's refusal settles the command; any other
@@ -415,6 +457,7 @@ func (a *Agent) write(ctx context.Context, cmd cellapi.Command, t target, curren
 			ObjectMeta: metav1.ObjectMeta{Name: ReleaseName, Namespace: t.namespace},
 			Spec: loopruntimev1.EnvironmentReleaseSpec{
 				Identity: t.identity, Epoch: cmd.PlacementEpoch, Revision: cmd.Revision, Snapshot: cmd.Snapshot,
+				RestoreGeneration: cmd.RestoreGeneration,
 			},
 		}, client.FieldOwner(FieldOwner))
 	} else {
@@ -430,6 +473,9 @@ func (a *Agent) write(ctx context.Context, cmd cellapi.Command, t target, curren
 				"epoch":    cmd.PlacementEpoch,
 				"revision": cmd.Revision,
 				"snapshot": base64.StdEncoding.EncodeToString(cmd.Snapshot),
+				// Under the agent's field manager, an apply without the field would remove
+				// it; the admission policy then refuses the write as a lower generation.
+				"restoreGeneration": cmd.RestoreGeneration,
 			},
 		}}
 		err = a.cfg.Writer.Apply(ctx, client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(FieldOwner), client.ForceOwnership)
@@ -468,7 +514,7 @@ func deniedByPolicy(err error) bool {
 const missingParameter = "no params found for policy binding"
 
 // readBack is AckAttempt's Read: the release as the API server holds it now.
-func (a *Agent) readBack(ctx context.Context, t target, want key) outcome {
+func (a *Agent) readBack(ctx context.Context, t target, want key, generation int64) outcome {
 	r, err := a.read(ctx, t.namespace)
 	switch {
 	case err != nil:
@@ -481,6 +527,12 @@ func (a *Agent) readBack(ctx context.Context, t target, want key) outcome {
 		return failWith("the cell holds %s, above the command's %s", keyOf(r), want)
 	case want.newerThan(keyOf(r)):
 		return giveBack(RetryWrite, "the cell holds %s after the write, below the command's %s", keyOf(r), want)
+	case generationOf(r) > generation:
+		// A restore of the API database fenced the release past the database that sent
+		// this command: the command is from before the restore.
+		return failWith("the cell holds restore generation %d, above the command's %d", generationOf(r), generation)
+	case generationOf(r) < generation:
+		return giveBack(RetryWrite, "the cell holds restore generation %d after the write, below the command's %d", generationOf(r), generation)
 	}
 	held, err := releaseDigest(r)
 	if err != nil {
@@ -514,6 +566,8 @@ func (a *Agent) reply(ctx context.Context, cmd cellapi.Command, o outcome) error
 			ack := *o.ack
 			ack.ClaimID = cmd.ClaimID
 			return a.cfg.Gateway.Acknowledge(ctx, cmd.ID, ack)
+		case o.retired:
+			return a.cfg.Gateway.Retired(ctx, cmd.ID, cellapi.Retirement{ClaimID: cmd.ClaimID})
 		case o.fail:
 			return a.cfg.Gateway.Fail(ctx, cmd.ID, cellapi.Failure{ClaimID: cmd.ClaimID, Reason: o.reason})
 		}
@@ -534,7 +588,7 @@ func (a *Agent) reply(ctx context.Context, cmd cellapi.Command, o outcome) error
 	}
 	switch code := cellapi.CodeOf(err); {
 	case err == nil:
-		log.Info("replied", "acknowledged", o.ack != nil, "failed", o.fail, "reason", o.reason)
+		log.Info("replied", "acknowledged", o.ack != nil, "retired", o.retired, "failed", o.fail, "reason", o.reason)
 		return nil
 	case code == cellapi.CodeUnauthenticated || code == cellapi.CodeForbidden:
 		return notServed(err)

@@ -53,6 +53,15 @@
 #       file, waits for the Job to complete or fail (its activeDeadlineSeconds bounds the
 #       wait), and prints the seed's log, which names services and never a key. A failed
 #       seed fails here, with that log.
+#   prod-host.sh diff <release>
+#       Renders one release of core-selectors.txt from core's helmfile (environment
+#       prod-host) and shows what applying it would change in k3s (kubectl diff). Changes
+#       nothing.
+#   prod-host.sh sync <release>
+#       Syncs one release of core-selectors.txt from core's helmfile (environment
+#       prod-host). Both run on k3s's kubeconfig and its context, `default`, where the
+#       helmfile would otherwise look for the local k3d core, and with the helm, helmfile and
+#       kubectl of TOOLS ahead on PATH. A release core-selectors.txt does not name is refused.
 #   prod-host.sh uninstall
 #       Stops the unit, ends the processes in its cgroup, and removes only what install
 #       wrote: the binary, the units, /etc/rancher/{k3s,node}, /run/k3s, the disks and their
@@ -114,6 +123,11 @@ RULE_COMMENT=loopscale-prod
 # The rule earlier versions opened to the probe on the ops host, which now goes through
 # Cloudflare.
 PROBE_RULE_COMMENT="$RULE_COMMENT https from the probe"
+
+# The pinned helm, helmfile and kubectl the owner installed, and helm's own cache and
+# configuration, kept apart from staging's.
+TOOLS="$ROOT/opt/loopscale-prod/tools"
+HELM_HOME="$ROOT/opt/loopscale-prod/helm"
 
 fail() { echo "prod-host.sh: $*" >&2; exit 1; }
 [[ $EUID -eq 0 || -n $ROOT ]] || fail "run as root"
@@ -426,6 +440,27 @@ data_plane_keys() {
     fail "the data-plane admin keys seed did not complete (job/$SEED_JOB in $SEED_NAMESPACE)"
 }
 
+# core_helmfile <release> <helmfile args...>: runs core's helmfile for one release that
+# core-selectors.txt names, on k3s.
+core_helmfile() {
+  local release="$1"
+  shift
+  local selectors
+  selectors=$(grep -v '^#' "$HERE/core-selectors.txt") || fail "infra/prod-host/core-selectors.txt names no release"
+  [[ -n $release ]] && grep -qxF -- "$release" <<< "$selectors" ||
+    fail "'$release' is not a release prod-host syncs (infra/prod-host/core-selectors.txt)"
+  PATH="$TOOLS:$PATH" KUBECONFIG="$CONFIG_DIR/k3s.yaml" LOOP_RUNTIME_CORE_CONTEXT=default \
+    HELM_CACHE_HOME="$HELM_HOME/cache" HELM_CONFIG_HOME="$HELM_HOME/config" \
+    helmfile -f "$HERE/../helmfile/core.helmfile.yaml.gotmpl" -e prod-host -l "name=$release" "$@"
+}
+
+# diff_release <release>: kubectl diff exits 1 when there are differences, more on an error.
+diff_release() {
+  local rc=0
+  core_helmfile "${1:-}" template --skip-deps | k3s kubectl diff -f - || rc=$?
+  ((rc <= 1)) || fail "kubectl diff of ${1:-} failed (exit $rc)"
+}
+
 # remove_rules [comment]: deletes every ufw rule whose comment starts with the comment
 # (RULE_COMMENT by default), from the last number down so the numbers ahead stay valid.
 remove_rules() {
@@ -470,6 +505,8 @@ case "${1:-}" in
   firewall) firewall ;;
   secrets) apply_secrets ;;
   data-plane-keys) data_plane_keys ;;
+  diff) diff_release "${2:-}" ;;
+  sync) core_helmfile "${2:-}" sync ;;
   uninstall) uninstall ;;
-  *) fail "usage: prod-host.sh check-cidrs|disks|stop|drop-pre-disks|install|firewall|secrets|data-plane-keys|uninstall" ;;
+  *) fail "usage: prod-host.sh check-cidrs|disks|stop|drop-pre-disks|install|firewall|secrets|data-plane-keys|diff <release>|sync <release>|uninstall" ;;
 esac

@@ -106,6 +106,14 @@ type env struct {
 	reg       *loopruntimev1.EnvironmentRegistration
 }
 
+// namespaceLabels are the labels the cell's admission wants on a delivery namespace.
+func (e *env) namespaceLabels() map[string]string {
+	return map[string]string{
+		deliveryLabel: "true", "runtime.getloopscale.com/environment": e.id.EnvironmentUID,
+		"runtime.getloopscale.com/tenant": e.id.TenantID, "policy.sigstore.dev/include": "true",
+	}
+}
+
 func newEnv(t *testing.T, epoch int64) *env {
 	t.Helper()
 	n := envCounter.Add(1)
@@ -113,10 +121,7 @@ func newEnv(t *testing.T, epoch int64) *env {
 		id:        loopruntimev1.EnvironmentIdentity{TenantID: fmt.Sprintf("tn-agent-%d", n), ProjectID: fmt.Sprintf("proj-agent-%d", n), EnvironmentUID: uuidFor(0x0c, n)},
 		namespace: fmt.Sprintf("agent-env-%d", n),
 	}
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: map[string]string{
-		deliveryLabel: "true", "runtime.getloopscale.com/environment": e.id.EnvironmentUID,
-		"runtime.getloopscale.com/tenant": e.id.TenantID, "policy.sigstore.dev/include": "true",
-	}}}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: e.namespaceLabels()}}
 	mustCreate(t, ns)
 	e.setParameter(t, string(ns.UID), epoch)
 	e.reg = &loopruntimev1.EnvironmentRegistration{
@@ -144,6 +149,18 @@ const namespaceController = "system:serviceaccount:kube-system:namespace-control
 // parameter then authorize the new namespace's UID. envtest runs no namespace controller,
 // so the test acts as one.
 func (e *env) recreateNamespace(t *testing.T, epoch int64) {
+	t.Helper()
+	e.removeNamespace(t)
+	again := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: e.namespaceLabels()}}
+	mustCreate(t, again)
+	updateRegistration(t, e, func(s *loopruntimev1.EnvironmentRegistrationSpec) { s.Namespaces[0].UID = string(again.UID) })
+	e.setParameter(t, string(again.UID), epoch)
+	e.awaitAdmission(t, epoch)
+}
+
+// removeNamespace deletes the environment's namespace the way a cluster does, acting as the
+// namespace controller, and waits until it is gone.
+func (e *env) removeNamespace(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
 	ns := &corev1.Namespace{}
@@ -193,14 +210,6 @@ func (e *env) recreateNamespace(t *testing.T, epoch int64) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	again := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: map[string]string{
-		deliveryLabel: "true", "runtime.getloopscale.com/environment": e.id.EnvironmentUID,
-		"runtime.getloopscale.com/tenant": e.id.TenantID, "policy.sigstore.dev/include": "true",
-	}}}
-	mustCreate(t, again)
-	updateRegistration(t, e, func(s *loopruntimev1.EnvironmentRegistrationSpec) { s.Namespaces[0].UID = string(again.UID) })
-	e.setParameter(t, string(again.UID), epoch)
-	e.awaitAdmission(t, epoch)
 }
 
 var (
@@ -322,6 +331,7 @@ func (e *env) command(epoch, revision int64, snapshot string) cellapi.Command {
 		ID: uuidFor(0x1d, n), ClaimID: uuidFor(0x1c, n), TenantID: e.id.TenantID, EnvironmentUID: e.id.EnvironmentUID,
 		PlacementEpoch: epoch, Revision: revision, Kind: cellapi.CommandApply, OperationKind: "deploy",
 		OperationID: uuidFor(0x10, n), SnapshotDigest: digest([]byte(snapshot)), Snapshot: []byte(snapshot),
+		RestoreGeneration: 1,
 	}
 }
 
@@ -359,6 +369,8 @@ type call struct {
 	ack   cellapi.Acknowledgement
 	def   cellapi.Deferral
 	fail  cellapi.Failure
+	// retired is the body of a confirmed retirement.
+	retired cellapi.Retirement
 }
 
 // gateway is a double of the API's cell gateway: each claim hands out the next batch, and
