@@ -25,6 +25,14 @@ import (
 // in the namespace of the request.
 const CellEnvironmentParameterName = "environment"
 
+// CellEnvironmentFinalizer holds a CellEnvironment while its namespace goes away. The delivery
+// policies resolve the parameter in the request's namespace and deny without it, the
+// namespace controller included, so a parameter removed with the rest of the namespace leaves
+// every delete after it refused and the namespace Terminating (#2030). The tenant controller
+// writes every parameter with it; the cell operator's retirement removes it from a parameter
+// being deleted once the proof of absence found nothing else in the namespace.
+const CellEnvironmentFinalizer = "runtime.getloopscale.com/cell-environment"
+
 // NamespaceRole is what an authorized namespace is for.
 // +kubebuilder:validation:Enum=App;Run
 type NamespaceRole string

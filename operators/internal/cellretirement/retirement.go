@@ -98,6 +98,11 @@ func (r *Retirer) Step(ctx context.Context, reg *loopruntimev1.EnvironmentRegist
 		// A tombstone raised after the proof is recorded too, so the agent confirms the newer
 		// retire, but only while no namespace carries the environment's labels again.
 		if len(live) > 0 {
+			// A namespace released on record that still terminates waits for its parameter:
+			// the proof found nothing else, and the retirement releases it now (#2030).
+			if err := r.releaseParameters(ctx, rec, live); err != nil {
+				return envdeletion.Outcome{}, err
+			}
 			return pending(envdeletion.ReasonNamespaceNotExclusive, "the record of %s is Deleted and the label list finds %v", env, names), nil
 		}
 		if err := r.recordKey(ctx, env, reg); err != nil {
@@ -133,6 +138,37 @@ func (r *Retirer) Step(ctx context.Context, reg *loopruntimev1.EnvironmentRegist
 	}
 	d := &envdeletion.Deleter{Client: r.Client, Dynamic: r.Dynamic, Writes: r.Writes, Verifier: r.Verifier, Audit: r.Audit}
 	return d.Step(ctx, env, authorized)
+}
+
+// releaseParameters removes CellEnvironmentFinalizer from the CellEnvironment of each namespace
+// of a Deleted record that terminates under the UID the record released, once the namespace
+// controller is deleting the parameter, each conditional on the version read. A parameter that
+// is not being deleted keeps it: the namespace controller has not reached it, or nobody is
+// deleting the namespace. The barrier admits the removal only on such a record
+// (WebhookConfig.parameterReleased).
+func (r *Retirer) releaseParameters(ctx context.Context, rec barrier.Record, live []corev1.Namespace) error {
+	for _, n := range live {
+		released, ok := rec.ReleasedUID(n.Name)
+		if !ok || released != n.UID || n.DeletionTimestamp == nil {
+			continue
+		}
+		p := &loopruntimev1.CellEnvironment{}
+		err := r.Client.Get(ctx, client.ObjectKey{Namespace: n.Name, Name: loopruntimev1.CellEnvironmentParameterName}, p)
+		switch {
+		case apierrors.IsNotFound(err):
+			continue
+		case err != nil:
+			return fmt.Errorf("read the parameter of %s: %w", n.Name, err)
+		}
+		if p.DeletionTimestamp == nil || !slices.Contains(p.Finalizers, loopruntimev1.CellEnvironmentFinalizer) {
+			continue
+		}
+		p.Finalizers = slices.DeleteFunc(p.Finalizers, func(f string) bool { return f == loopruntimev1.CellEnvironmentFinalizer })
+		if err := r.Client.Update(ctx, p); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			return fmt.Errorf("release the parameter of %s: %w", n.Name, err)
+		}
+	}
+	return nil
 }
 
 // labelled lists the namespaces of the environment, by name.

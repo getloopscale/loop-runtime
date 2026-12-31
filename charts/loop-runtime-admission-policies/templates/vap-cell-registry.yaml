@@ -1,6 +1,7 @@
 {{- /* installs: cell */}}
 {{- if .Values.vaps.cellDelivery }}
 {{- $registry := printf "system:serviceaccount:loop-runtime-system:%s" .Values.cellDelivery.registryWriterServiceAccount }}
+{{- $operator := printf "system:serviceaccount:loop-runtime-system:%s" .Values.cellDelivery.operatorServiceAccount }}
 {{- $label := .Values.cellDelivery.namespaceLabel }}
 {{- $appSA := .Values.cellDelivery.appServiceAccount }}
 # Who writes the cell's registry. The registration of an environment, the
@@ -17,6 +18,10 @@
 # The garbage collector may still remove a finalizer from a registration or a
 # parameter, with nothing else changed: a foreground delete leaves one for it.
 # The namespace controller has no update on them (its bootstrap role deletes).
+# The cell operator removes the parameter's finalizer, the registry writer's hold on
+# it, from a parameter being deleted and changes nothing else: its retirement does it
+# once the proof of absence found nothing else in the namespace, and the barrier
+# admits it only on the environment's Deleted record (#2030).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -30,8 +35,21 @@ spec:
         operations: ["CREATE", "UPDATE"]
         resources: ["environmentregistrations", "cellenvironments"]
   validations:
-    - expression: "request.userInfo.username in ['{{ $registry }}', 'system:serviceaccount:kube-system:generic-garbage-collector']"
+    - expression: "request.userInfo.username in ['{{ $registry }}', 'system:serviceaccount:kube-system:generic-garbage-collector', '{{ $operator }}']"
       message: "Only the cell's registry writer writes registrations and their parameters."
+      reason: Forbidden
+    - expression: >-
+        request.userInfo.username != '{{ $operator }}' ||
+        (request.operation == 'UPDATE' && request.kind.kind == 'CellEnvironment' &&
+        has(oldObject.metadata.deletionTimestamp) &&
+        object.spec == oldObject.spec &&
+        object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&
+        object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&
+        object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]) &&
+        oldObject.metadata.?finalizers.orValue([]).exists(f, f == 'runtime.getloopscale.com/cell-environment') &&
+        object.metadata.?finalizers.orValue([]).all(f, f != 'runtime.getloopscale.com/cell-environment') &&
+        object.metadata.?finalizers.orValue([]).all(f, f in oldObject.metadata.?finalizers.orValue([])))
+      message: "The cell operator only removes the parameter's finalizer from a parameter being deleted."
       reason: Forbidden
     - expression: >-
         request.userInfo.username == '{{ $registry }}' ||

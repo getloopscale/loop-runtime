@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -231,12 +232,16 @@ func writeRegistration(ctx context.Context, w client.Client, nsName string, spec
 }
 
 // writeParameter writes the CellEnvironment the registration derives for the namespace, from
-// the object read when there is one.
+// the object read when there is one, held by CellEnvironmentFinalizer: the delivery policies
+// deny every write in the namespace without it, its teardown included (#2030). A parameter
+// written before the finalizer existed gets it, unless it is already being deleted, when the
+// API server takes no new finalizer.
 func writeParameter(ctx context.Context, w client.Client, reg *loopruntimev1.EnvironmentRegistration, nsName string) error {
 	want, err := reg.ParameterFor(nsName)
 	if err != nil {
 		return fmt.Errorf("parameter of %s: %w", nsName, err)
 	}
+	want.Finalizers = []string{loopruntimev1.CellEnvironmentFinalizer}
 	current := &loopruntimev1.CellEnvironment{}
 	err = w.Get(ctx, client.ObjectKeyFromObject(want), current)
 	switch {
@@ -248,8 +253,12 @@ func writeParameter(ctx context.Context, w client.Client, reg *loopruntimev1.Env
 	case err != nil:
 		return fmt.Errorf("read the parameter of %s: %w", nsName, err)
 	}
-	if reflect.DeepEqual(current.Spec, want.Spec) {
+	held := current.DeletionTimestamp != nil || slices.Contains(current.Finalizers, loopruntimev1.CellEnvironmentFinalizer)
+	if held && reflect.DeepEqual(current.Spec, want.Spec) {
 		return nil
+	}
+	if !held {
+		current.Finalizers = append(current.Finalizers, loopruntimev1.CellEnvironmentFinalizer)
 	}
 	current.Spec = want.Spec
 	if err := w.Update(ctx, current); err != nil {

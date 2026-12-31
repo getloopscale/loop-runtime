@@ -21,6 +21,27 @@ const (
 
 func TestMutationsAreCaught(t *testing.T) {
 	mutationtest.Run(t, []mutationtest.Mutant{
+		{Name: "the tenant controller writes the parameter without its finalizer", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "	want.Finalizers = []string{loopruntimev1.CellEnvironmentFinalizer}\n", To: ""}},
+			CaughtBy: []string{"TestTheTenantControllerWritesTheParameterWithItsFinalizer"},
+			Cause:    "created the parameter with the finalizers []"},
+		{Name: "the tenant controller leaves an older parameter without its finalizer", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "		current.Finalizers = append(current.Finalizers, loopruntimev1.CellEnvironmentFinalizer)\n", To: ""}},
+			CaughtBy: []string{"TestTheTenantControllerWritesTheParameterWithItsFinalizer"},
+			Cause:    "want runtime.getloopscale.com/cell-environment back"},
+		{Name: "the cell operator releases a live parameter", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "        has(oldObject.metadata.deletionTimestamp) &&\n        object.spec == oldObject.spec &&", To: "        object.spec == oldObject.spec &&"}},
+			CaughtBy: []string{"TestTheCellOperatorOnlyReleasesAParameterBeingDeleted"},
+			Cause:    "the operator removes the finalizer of a live parameter"},
+		{Name: "the cell operator changes the spec of a parameter it releases", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "        has(oldObject.metadata.deletionTimestamp) &&\n        object.spec == oldObject.spec &&", To: "        has(oldObject.metadata.deletionTimestamp) &&"},
+			{File: registryTemplate, From: "        request.userInfo.username == '{{ $registry }}' ||\n        (request.operation == 'UPDATE' &&\n        object.spec == oldObject.spec &&", To: "        request.userInfo.username != 'system:serviceaccount:kube-system:generic-garbage-collector' ||\n        (request.operation == 'UPDATE' &&\n        object.spec == oldObject.spec &&"}},
+			CaughtBy: []string{"TestTheCellOperatorOnlyReleasesAParameterBeingDeleted"},
+			Cause:    "the operator changes the spec of a parameter being deleted"},
+		{Name: "the cell operator cannot update a parameter", Edits: []mutationtest.Edit{
+			{File: deliveryRBACTemplate, From: `    verbs: ["get", "list", "watch", "update"]`, To: `    verbs: ["get", "list", "watch"]`}},
+			CaughtBy: []string{"TestTheCellOperatorOnlyReleasesAParameterBeingDeleted"},
+			Cause:    "the operator removes the finalizer of a parameter being deleted"},
 		{Name: "a twin may name preview beside a public entry point", Edits: []mutationtest.Edit{
 			{File: releasePolicyTemplate, From: `has(object.spec.entryPoints) && object.spec.entryPoints == ['{{ .Values.cellDelivery.previewEntryPoint }}']`, To: `has(object.spec.entryPoints) && '{{ .Values.cellDelivery.previewEntryPoint }}' in object.spec.entryPoints`}},
 			CaughtBy: []string{"TestRenderedReleasesAreAdmittedAfterPreparation"},

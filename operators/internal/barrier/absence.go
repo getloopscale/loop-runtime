@@ -21,6 +21,8 @@ import (
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 )
 
 // EnvironmentLabel marks a namespace of an environment; its value is the environment.
@@ -281,8 +283,11 @@ func (v *Verifier) release(ctx context.Context, hold *rbacv1.RoleBinding) error 
 }
 
 // empty returns nil only if a complete listing of a terminating namespace finds nothing but
-// its hold: every namespaced resource the API discovers, and every resource the operator
-// wrote to, at the version it wrote through.
+// its hold and its CellEnvironment: every namespaced resource the API discovers, and every
+// resource the operator wrote to, at the version it wrote through. The CellEnvironment is the
+// delivery policies' parameter, which the registry writer writes and holds with
+// CellEnvironmentFinalizer so that it outlives everything they judge (#2030); the retirement
+// releases it after this proof.
 //
 // Premise: the writes the proof must see are the operator's, and they all go through the
 // barrier, which the drain waits for. The control-plane users that exclusion.Admission lets
@@ -302,6 +307,9 @@ func (v *Verifier) empty(ctx context.Context, resources []schema.GroupVersionRes
 		if o.GetObjectKind().GroupVersionKind().Group == rbacv1.GroupName && o.resource == "rolebindings" && o.GetName() == HoldName {
 			continue
 		}
+		if isParameter(o.GetObjectKind().GroupVersionKind().Group, o.resource, o.GetName()) {
+			continue
+		}
 		remaining = append(remaining, o.resource+"/"+o.GetName())
 	}
 	if len(remaining) > 0 {
@@ -309,6 +317,12 @@ func (v *Verifier) empty(ctx context.Context, resources []schema.GroupVersionRes
 		return fmt.Errorf("%w: namespace %s holds %s", ErrNotAbsent, namespace, strings.Join(remaining, ", "))
 	}
 	return nil
+}
+
+// isParameter reports whether an object is the namespace's CellEnvironment, the delivery
+// policies' parameter.
+func isParameter(group, resource, name string) bool {
+	return group == loopruntimev1.GroupVersion.Group && resource == "cellenvironments" && name == loopruntimev1.CellEnvironmentParameterName
 }
 
 // Owner names an object as its dependents' owner references do. With a UID, a reference
