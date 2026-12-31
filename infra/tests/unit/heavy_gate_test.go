@@ -1138,6 +1138,8 @@ func TestTheGateFetchesNoChartOnABaseOlderThanTheFetch(t *testing.T) {
 func TestTheGateRunsTheChartShardsWithoutTheNetwork(t *testing.T) {
 	g := newGateTree(t, gateUnitPasses).withChartFetch()
 	g.write(".github/scripts/without_network.sh", "echo \"$*\" >> \""+filepath.Join(g.dir, "blocked-calls")+"\"\nexec \"$@\"\n")
+	// The chart parts fetch the operators module's modules before the block, as ci.yml does.
+	g.write("operators/go.mod", "module github.com/getloopscale/loop-runtime/operators\n\ngo 1.26\n")
 	g.commit()
 	for _, part := range []string{"infra-charts-0", "infra-unit-0"} {
 		if out, code := g.job(part); code != 0 {

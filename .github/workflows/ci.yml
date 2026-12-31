@@ -711,8 +711,11 @@ jobs:
           log="${RUNNER_TEMP}/package-shard.log"
           rc=0
           # The chart tests download nothing (#2006): they run without the network, after a
-          # build that needs it for the modules.
+          # build that needs it for the modules. The operators install contract lists the
+          # packages of the operators module (go list -deps), so its modules are fetched here
+          # too: a merge group reads only main's cache and had none of them (baf10b3fb).
           go test -count=1 -run '^$' ./charts/
+          go -C ../../operators mod download
           bash ../../.github/scripts/without_network.sh go test -count=1 -v -run "${tests}" ./charts/ >"${log}" 2>&1 || rc=$?
           bash ../../.github/scripts/package_shard.sh report "${log}" "charts shard ${PACKAGE_SHARD}"
           exit "${rc}"

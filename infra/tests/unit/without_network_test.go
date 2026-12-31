@@ -54,3 +54,30 @@ func TestWithoutNetworkFailsWhenTheBlockDoesNotHold(t *testing.T) {
 		t.Error("the command ran though the block did not hold")
 	}
 }
+
+// The chart shards fetch, before the block, the modules of every module a chart test runs go in:
+// the operators install contract lists the operators module's packages (go list -deps), and a
+// merge group, which reads only main's module cache, failed it under the block with exit status
+// 1 (baf10b3fb). ci.yml's chart shard and the heavy gate's both do it before without_network.sh.
+func TestTheChartShardsFetchTheOperatorsModulesBeforeTheBlock(t *testing.T) {
+	const fetch = "go -C ../../operators mod download"
+	var step ciStep
+	for _, s := range ciJobs(t, "ci.yml")["go"].Steps {
+		if s.Name == "Test this shard of infra/tests/charts" {
+			step = s
+		}
+	}
+	gate, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "tools", "heavy-gate", "gate-job.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, script, block string }{
+		{"ci.yml's chart shard", step.Run, "bash ../../.github/scripts/without_network.sh go test"},
+		{"the heavy gate's chart part", string(gate), "blocked=(bash ../../.github/scripts/without_network.sh)"},
+	} {
+		f, b := strings.Index(c.script, fetch), strings.Index(c.script, c.block)
+		if f < 0 || b < 0 || f > b {
+			t.Errorf("%s does not run %q before %q (at %d, block at %d)", c.name, fetch, c.block, f, b)
+		}
+	}
+}

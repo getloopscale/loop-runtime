@@ -114,6 +114,8 @@ infra() {
     blocked=()
     if [ "$pkg" = charts ] && [ -f ../../.github/scripts/without_network.sh ]; then
       go test -count=1 -run '^$' "./$pkg/" < /dev/null || { echo "--- FAIL: building ./$pkg/"; return 1; }
+      # As ci.yml: the operators install contract lists the operators module's packages.
+      go -C ../../operators mod download < /dev/null || { echo "--- FAIL: fetching the operators modules"; return 1; }
       blocked=(bash ../../.github/scripts/without_network.sh)
     fi
     while read -r shard; do
@@ -269,6 +271,7 @@ infra_docker() {
       # Without the network, as in ci.yml's chart shards, built first.
       if [ -f ../../.github/scripts/without_network.sh ]; then
         go test -count=1 -run '^$' "./$pkg/" || { echo "--- FAIL: building ./$pkg/"; return 1; }
+        go -C ../../operators mod download || { echo "--- FAIL: fetching the operators modules"; return 1; }
         blocked=(bash ../../.github/scripts/without_network.sh)
       fi
     fi
