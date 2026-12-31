@@ -249,3 +249,34 @@ func (o *PostgresDeliveryOutbox) ConfigurationVersion(ctx context.Context, tx *d
 	}
 	return v, nil
 }
+
+// PauseState reads, on q under the tenant's scope, the pause of an environment registered for
+// delivery from its pause and resume operations (ports.DeliveryPauseState), and whether the
+// operation operationID is already recorded. A request reads it in the transaction that asks
+// for its operation, under the environment's lock, so no other pause or resume of the
+// environment is asked for between the read and the request.
+func (o *PostgresDeliveryOutbox) PauseState(ctx context.Context, q db.DBTX, tenantID, environmentUID, operationID string) (ports.DeliveryPauseState, error) {
+	if q == nil {
+		return ports.DeliveryPauseState{}, errors.New("delivery outbox: read the pause of an environment: a connection is required")
+	}
+	if tenantID == "" {
+		return ports.DeliveryPauseState{}, fmt.Errorf("delivery outbox: read the pause of environment %s: the tenant is empty: %w", environmentUID, ports.ErrDeliveryInvalidRequest)
+	}
+	env, err := parseDeliveryUUID("environment", environmentUID)
+	if err != nil {
+		return ports.DeliveryPauseState{}, err
+	}
+	op, err := parseDeliveryUUID("operation", operationID)
+	if err != nil {
+		return ports.DeliveryPauseState{}, err
+	}
+	row, err := generated.New().DeliveryPauseState(ctx, db.Generated(q), generated.DeliveryPauseStateParams{
+		TenantID: tenantID, EnvironmentUid: env, OperationID: op,
+	})
+	if err != nil {
+		return ports.DeliveryPauseState{}, deliveryError("read the pause of environment "+environmentUID, err)
+	}
+	return ports.DeliveryPauseState{
+		Requested: row.Requested, Effective: row.Effective, OperationRecorded: row.OperationRecorded,
+	}, nil
+}

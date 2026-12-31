@@ -193,6 +193,22 @@ type RenderInput struct {
 	// incident rollback.
 	ProgressiveDelivery bool
 
+	// Paused renders the environment paused (slice 3 of the operator plan): every app's
+	// canonical ScaledObject carries cellapi.PausedReplicasAnnotation at
+	// cellapi.PausedReplicas, and every route of the environment leads to the
+	// cellapi.PausedServiceName Service. Only the operator's snapshot (RenderSnapshot) reads
+	// it; the delivery renderer sets it from the environment's pause
+	// (ports.DeliveryPauseState.Effective) and the changes the starting operation carries.
+	Paused bool
+
+	// PermanentScaleChain renders the canonical ScaledObject for every workload, a fixed
+	// count included (minimum and maximum at that count), so a scale, a pause or a resume
+	// only changes objects the confirmed revision already has (#1710). RenderSnapshot sets
+	// it; the GitOps render leaves it off. The operator's snapshot holds no
+	// cellapi.PausedServiceName nor interceptor Service: the cell keeps one of each in every
+	// delivery namespace, outside the roots, and the routes name them.
+	PermanentScaleChain bool
+
 	// CellOperatorLevel is the level of the operator of the cell a snapshot is for, which
 	// RenderSnapshot alone reads: a canary needs CanaryOperatorLevel, and below it every
 	// server is delivered directly, with the cell as its reason. Zero is a cell that has

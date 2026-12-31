@@ -230,6 +230,28 @@ var (
 		Message: "this environment is not delivered by its cell's operator, which is the only path that removes an app; nothing was changed",
 	}
 
+	// ErrEnvironmentAlreadyPaused refuses a pause of an environment whose last pause or
+	// resume asked for is a pause. A pause sent again under its own Idempotency-Key answers
+	// that pause instead. Nothing changed.
+	ErrEnvironmentAlreadyPaused = &LoopRuntimeError{
+		Code:    "ENVIRONMENT_ALREADY_PAUSED",
+		Message: "this environment is already paused or a pause of it is under way; resume it first, nothing was changed",
+	}
+
+	// ErrEnvironmentNotPaused refuses a resume of an environment whose last pause or resume
+	// asked for is not a pause. Nothing changed.
+	ErrEnvironmentNotPaused = &LoopRuntimeError{
+		Code:    "ENVIRONMENT_NOT_PAUSED",
+		Message: "this environment is not paused, so there is nothing to resume; nothing was changed",
+	}
+
+	// ErrPauseNotSupportedOnCell refuses a pause or resume of an environment its cell's
+	// operator does not deliver: that is the only path that pauses one. Nothing changed.
+	ErrPauseNotSupportedOnCell = &LoopRuntimeError{
+		Code:    "PAUSE_NOT_SUPPORTED_ON_CELL",
+		Message: "this environment is not delivered by its cell's operator, which is the only path that pauses and resumes an environment; nothing was changed",
+	}
+
 	// ErrEnvironmentRecovering is returned for a change to an environment that left serving
 	// after a database restore: nothing is delivered to it until its cell was compared with
 	// the restored state. The change was not made and may be sent again later.
