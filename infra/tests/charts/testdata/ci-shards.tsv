@@ -13,6 +13,7 @@
 0	TestDataPlaneServiceAdmitsOnlyTheCallersItNames	0.03
 0	TestDataPlaneServiceConnectsEachProcessAsItsOwnRole	0.03
 0	TestDataPlaneServiceCreatesNoServiceAccountByDefault	0.03
+0	TestDataPlaneServiceGivesAWorkerItsOwnResources	0.03
 0	TestDataPlaneServiceHasNoNetworkPolicyByDefault	0.03
 0	TestDataPlaneServiceMigratesBeforeTheAppStarts	0.03
 0	TestDataPlaneServiceProbesItsHealthPath	0.03
@@ -262,6 +263,7 @@
 1	TestProdHostBootstrapCreatesNoDatabase	1.00
 1	TestProdHostConsoleReadsTheKeysOfPromptsAndGuardrails	6.00
 1	TestProdHostDistributesThePostgresServerAuthority	1.00
+1	TestProdHostGivesLoopRagItsRolesAndItsOwnModelKey	6.00
 1	TestProdHostGivesPromptsAndGuardrailsTheirDatabaseAndBootstrap	6.00
 1	TestProdHostHasThePreviewTLSOptionBesideItsDefault	0.50
 1	TestProdHostPostgresClientsMountTheServerAuthority	1.00

@@ -230,7 +230,12 @@ platformImages:
     # (getloopscale/loop-rag#565). Migration 0054 writes every passage again and holds uploads until
     # it ends: 31 seconds for 64,000 passages. A worker that starts before the migrations exits and
     # is started again.
-    looprag: "develop-73cf519"
+    # Build 0705392 is the code of 0.0.0-rc.113. Saving a wiki page needs If-Match
+    # (getloopscale/loop-rag#340), which loop-console sends since e9c11e67: do not move the
+    # dashboard behind that commit. Migration 0056 writes again only the passages of a document
+    # with a hyphen before a number in its name: 15 seconds for 60,000 of them
+    # (getloopscale/loop-rag#575).
+    looprag: "develop-0705392"
     # loop-guardrails develop 543608a matches the PII email pattern in linear time
     # (getloopscale/loop-guardrails#106), runs tenant patterns on RE2
     # (getloopscale/loop-guardrails#107), names the content cap when it refuses

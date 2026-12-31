@@ -1,0 +1,68 @@
+# prod-host overlay for infra/helm/data-plane-service: looprag, the retrieval engine behind the
+# console's Knowledge Base and /v1/rag.
+#
+# The image is private on GHCR: its publish copies every promoted build by digest into this
+# environment's ECR, and the pod pulls it with the ecr-pull Secret registry-credentials.sh renews.
+# Its Secret `looprag` and the three role Secrets come from infra/prod-host/secrets.json. Its admin
+# bootstrap is single use: `prod-host.sh data-plane-keys` spends it on the console's key,
+# looprag-platform-admin. Its OpenAI key is its own (the file looprag-openai-key), with a monthly
+# limit, so an exhausted key stops LoopRag and no other service.
+# No CONNECTOR_VAULT_KEY and no OAuth client: sources such as Google Drive are not offered here.
+image:
+  repository: {{ required "privateImages.registry is not set" (.Values | get "privateImages.registry" "") }}looprag
+  tag: {{ required "platformImages.tags.looprag is not set" (index .Values.platformImages.tags "looprag") | quote }}
+
+imagePullSecrets:
+  - name: {{ required "privateImages.pullSecret is not set" (.Values | get "privateImages.pullSecret" "") }}
+
+port: 8787
+# /v1/health requires a credential. /v1/healthz does not.
+healthPath: /v1/healthz
+runAsUser: 1000
+
+replicaCount: 1
+autoscaling:
+  enabled: false
+
+# No CPU limit, so a burst is not throttled on a node with room.
+resources:
+  requests: { cpu: 50m, memory: 256Mi }
+  limits: { memory: 1Gi }
+
+existingSecret: looprag
+env:
+  PORT: "8787"
+  NODE_ENV: production
+  LOOPRAG_REQUIRE_CREDENTIAL: "true"
+secretEnv:
+  - { name: OPENAI_API_KEY, key: openai-api-key }
+  - { name: LOOPRAG_ADMIN_BOOTSTRAP_TOKEN, key: admin-bootstrap-token }
+
+workers:
+  - name: worker
+    command: ["node_modules/.bin/tsx", "src/worker.ts"]
+    # It writes the file every ten seconds while it runs and reaches the database.
+    healthCommand: ["sh", "-c", "find /tmp/looprag-worker.alive -mmin -1 | grep -q ."]
+    # Reading scanned pages took up to 1,018 MB in the benchmark of 0.0.0-rc.113, one at a time.
+    resources:
+      requests: { cpu: 50m, memory: 512Mi }
+      limits: { memory: 2Gi }
+
+# The tracked migrator, as the owner, before the app serves.
+migrations:
+  command: ["node_modules/.bin/tsx", "src/migrate.ts"]
+
+postgres:
+  # The init container that waits for the database; the service's database is external.
+  image: mirror.gcr.io/library/postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+  database: looprag
+  user: looprag
+  uriEnv: LOOPRAG_MIGRATE_PG_URI
+  roles:
+    - { name: rag_app, uriEnv: LOOPRAG_PG_URI, passwordKey: app-role-password, processes: [app] }
+    - { name: rag_worker, uriEnv: LOOPRAG_PG_URI, passwordKey: worker-role-password, processes: [worker] }
+  external:
+    host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local
+    port: 5432
+    # The server's certificate is cert-manager's (platformPostgres.verifiedClientNamespaces).
+    caSecret: platform-postgres-server-tls
