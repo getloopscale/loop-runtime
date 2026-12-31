@@ -569,3 +569,20 @@ func TestDataPlaneServiceRefusesAHealthPathOnAWorkerThatServesNothing(t *testing
 		t.Error("rendered a worker probe with no port to probe")
 	}
 }
+
+// A worker with no port says that it is alive through a command, or a stopped one looks
+// the same as a working one until somebody notices that its queue only grows.
+func TestDataPlaneServiceRestartsAWorkerWhoseHealthCommandFails(t *testing.T) {
+	values := strings.Replace(dataPlaneValues, "workers:\n",
+		"workers:\n  - name: queue\n    command: [\"run\", \"queue\"]\n    healthCommand: [\"sh\", \"-c\", \"test -e /tmp/alive\"]\n", 1)
+	docs := renderDataPlane(t, values)
+	c := asWorkload(t, findDoc(t, docs, "Deployment", "loop-runtime-memory-queue")).Spec.Template.Spec.Containers[0]
+	command, _ := dig(c.LivenessProbe, "exec", "command").([]any)
+	if len(command) != 3 || command[2] != "test -e /tmp/alive" {
+		t.Errorf("worker liveness = %v, want its healthCommand", c.LivenessProbe)
+	}
+	plain := asWorkload(t, findDoc(t, docs, "Deployment", "loop-runtime-memory-worker")).Spec.Template.Spec.Containers[0]
+	if plain.LivenessProbe != nil {
+		t.Errorf("a worker with no healthCommand is probed: %v", plain.LivenessProbe)
+	}
+}

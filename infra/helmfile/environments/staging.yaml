@@ -224,7 +224,13 @@ platformImages:
     # Build 2b9b84f is the code of 0.0.0-rc.107: an answer chooses its passages from 50 and not five
     # (getloopscale/loop-rag#496), and a very large document is indexed (getloopscale/loop-rag#497).
     # It has no migration.
-    looprag: "develop-2b9b84f"
+    # Build 73cf519 is the code of 0.0.0-rc.112: the worker reads scans and pictures, with an engine
+    # that comes in the image (getloopscale/loop-rag#540), a file with the text of another one is a
+    # document of its own (getloopscale/loop-rag#546), and a worker that cannot start exits
+    # (getloopscale/loop-rag#565). Migration 0054 writes every passage again and holds uploads until
+    # it ends: 31 seconds for 64,000 passages. A worker that starts before the migrations exits and
+    # is started again.
+    looprag: "develop-73cf519"
     # loop-guardrails develop 543608a matches the PII email pattern in linear time
     # (getloopscale/loop-guardrails#106), runs tenant patterns on RE2
     # (getloopscale/loop-guardrails#107), names the content cap when it refuses

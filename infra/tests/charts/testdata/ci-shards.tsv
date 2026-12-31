@@ -17,6 +17,7 @@
 0	TestDataPlaneServiceMigratesBeforeTheAppStarts	0.03
 0	TestDataPlaneServiceProbesItsHealthPath	0.03
 0	TestDataPlaneServiceRefusesAHealthPathOnAWorkerThatServesNothing	0.03
+0	TestDataPlaneServiceRestartsAWorkerWhoseHealthCommandFails	0.03
 0	TestDataPlaneServiceRunsEachWorkerWithTheAppsEnvironment	0.03
 0	TestDataPlaneServiceWaitsForItsDatabaseBeforeStarting	0.03
 0	TestDataPlaneServiceWithoutRolesConnectsAsTheOwner	0.03

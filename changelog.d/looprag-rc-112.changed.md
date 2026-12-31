@@ -1,0 +1,1 @@
+Staging and preprod run LoopRag 0.0.0-rc.112. A worker with no port can have a `healthCommand` in the data-plane chart, and Kubernetes restarts it when the command fails for about four minutes. The LoopRag worker has one, which reads the file that it writes every ten seconds (#2031)
