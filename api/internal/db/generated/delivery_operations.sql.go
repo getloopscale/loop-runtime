@@ -144,6 +144,66 @@ func (q *Queries) DeliveryEnvironmentsEmptiness(ctx context.Context, db DBTX, ar
 	return items, nil
 }
 
+const deliveryEnvironmentsHealthOfTenant = `-- name: DeliveryEnvironmentsHealthOfTenant :many
+SELECT e.project_id, e.environment,
+    COALESCE((
+        SELECT o.operation_kind = 'pause' FROM delivery_operations o
+        WHERE o.tenant_id = e.tenant_id AND o.environment_uid = e.environment_uid
+          AND o.operation_kind IN ('pause', 'resume')
+          AND o.state IN ('pending', 'starting', 'in_flight', 'succeeded')
+        ORDER BY o.configuration_seq DESC LIMIT 1), false)::boolean AS requested,
+    COALESCE((
+        SELECT o.operation_kind = 'pause' FROM delivery_operations o
+        WHERE o.tenant_id = e.tenant_id AND o.environment_uid = e.environment_uid
+          AND o.operation_kind IN ('pause', 'resume') AND o.state = 'succeeded'
+        ORDER BY o.configuration_seq DESC LIMIT 1), false)::boolean AS effective,
+    (SELECT s.status_components FROM delivery_cell_states s
+     WHERE s.tenant_id = e.tenant_id AND s.environment_uid = e.environment_uid AND s.cell_id = e.cell_id
+       AND s.status_revision IS NOT DISTINCT FROM e.active_revision AND e.active_revision IS NOT NULL
+    )::jsonb AS active_components
+FROM delivery_environments e
+WHERE e.tenant_id = $1 AND e.deleted_at IS NULL
+ORDER BY e.project_id, e.environment
+`
+
+type DeliveryEnvironmentsHealthOfTenantRow struct {
+	ProjectID        string `json:"project_id"`
+	Environment      string `json:"environment"`
+	Requested        bool   `json:"requested"`
+	Effective        bool   `json:"effective"`
+	ActiveComponents []byte `json:"active_components"`
+}
+
+// Every live environment of the tenant registered for delivery, with its pause read as
+// DeliveryPauseState reads it, from its pause and resume operations, and the components of the
+// last status its cell reported for its ACTIVE revision: NULL while the cell has reported none
+// for it, as when the status it holds is a candidate's. The environments list answers it.
+func (q *Queries) DeliveryEnvironmentsHealthOfTenant(ctx context.Context, db DBTX, tenantID string) ([]DeliveryEnvironmentsHealthOfTenantRow, error) {
+	rows, err := db.Query(ctx, deliveryEnvironmentsHealthOfTenant, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeliveryEnvironmentsHealthOfTenantRow
+	for rows.Next() {
+		var i DeliveryEnvironmentsHealthOfTenantRow
+		if err := rows.Scan(
+			&i.ProjectID,
+			&i.Environment,
+			&i.Requested,
+			&i.Effective,
+			&i.ActiveComponents,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deliveryOperationsOfEnvironment = `-- name: DeliveryOperationsOfEnvironment :many
 SELECT environment_uid, operation_id, tenant_id, operation_kind, revision, release_id, source_environment_uid, correlation_id, state, reason_code, reason, terminal_event_key, terminal_event_id, created_at, finished_at, request_digest, pending_snapshot, superseded_by, configuration, configuration_seq, snapshot_configuration_version, rendered_configuration, folded_into_operation_id, starting_at FROM delivery_operations
 WHERE tenant_id = $1 AND environment_uid = $2

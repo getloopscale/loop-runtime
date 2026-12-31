@@ -158,3 +158,16 @@ func checkPauseConfiguration(kind DeliveryOperationKind, raw []byte) error {
 	}
 	return nil
 }
+
+// DeliveryEnvironmentHealth is what the environments list answers of an environment registered
+// for delivery.
+type DeliveryEnvironmentHealth struct {
+	ProjectID, Environment string
+	// Pause is the environment's pause. OperationRecorded is always false: no operation is
+	// about to be asked for.
+	Pause DeliveryPauseState
+	// Components are the components of the last status the environment's cell reported for its
+	// ACTIVE revision; ComponentsReported is false while the cell has reported none for it.
+	Components         []DeliveryComponent
+	ComponentsReported bool
+}
