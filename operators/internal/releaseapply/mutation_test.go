@@ -1006,6 +1006,39 @@ var mutants = []mutationtest.Mutant{
 	{Name: "an empty revision is Empty on a status of another intent", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "func emptyCertification(r *loopruntimev1.EnvironmentRelease, st *loopruntimev1.EnvironmentReleaseStatus) (metav1.ConditionStatus, string, string) {\n\tif status, reason, message, current := intentCurrent(r, st); !current {", To: "func emptyCertification(r *loopruntimev1.EnvironmentRelease, st *loopruntimev1.EnvironmentReleaseStatus) (metav1.ConditionStatus, string, string) {\n\tif status, reason, message, current := intentCurrent(r, st); false && !current {"}},
 		CaughtBy: []string{"TestAnEmptyRevisionIsReadyAsEmpty"}, Cause: "want False/"},
+	{Name: "a paused component is Paused without the chain's certification", Edits: []mutationtest.Edit{
+		{File: "scalechain.go", From: "\tif !c.recorded(loopruntimev1.ComponentPaused) {\n", To: "\tif false && !c.recorded(loopruntimev1.ComponentPaused) {\n"}},
+		CaughtBy: []string{"TestAPausedComponentIsPausedOnlyOnceTheChainCertifiesThePause"}, Cause: "want PauseNotCertified"},
+	{Name: "a paused component is Paused with a pod left", Edits: []mutationtest.Edit{
+		{File: "scalechain.go", From: "\t} else if pod != \"\" {\n", To: "\t} else if false {\n"}},
+		CaughtBy: []string{"TestAPausedComponentWithAPodLeftIsNotPaused"}, Cause: "want PausedPodsRemain"},
+	{Name: "a paused component is Paused with its route elsewhere", Edits: []mutationtest.Edit{
+		{File: "scalechain.go", From: "\t\tif !routesOnlyTo(r, cellapi.PausedServiceName) {\n", To: "\t\tif false {\n"}},
+		CaughtBy: []string{"TestAPausedComponentWhoseRouteLeadsElsewhereStalls"}, Cause: "want Stalled as RouteNotPaused"},
+	{Name: "a paused component is read as a running one", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\tcase paused:\n\t\t\trule = pauseRuleOf{applier: a}\n", To: "\tcase paused && false:\n\t\t\trule = pauseRuleOf{applier: a}\n"}},
+		CaughtBy: []string{"TestAPausedComponentIsPausedOnlyOnceTheChainCertifiesThePause"}, Cause: "want PauseNotCertified"},
+	{Name: "a scaled component is Ready on a floor nobody certified", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "floor, uncertified, err := r.applier.floorRule(ctx, c, exp.MinReplicas)", To: "floor, uncertified, err := exp.MinReplicas, (*health.Result)(nil), error(nil)"}},
+		CaughtBy: []string{"TestAResumedComponentIsReadyOnlyOnceTheChainCertifiesItsFloor"}, Cause: "want FloorNotCertified"},
+	{Name: "a scaled component is Ready without a scale chain", Edits: []mutationtest.Edit{
+		{File: "scalechain.go", From: "\tif a.Scale == nil {\n\t\tres.Status, res.Reason = health.StatusUnknown, health.ReasonScaleChainUnconfigured", To: "\tif a.Scale == nil {\n\t\treturn floor, nil, nil\n\t\tres.Status, res.Reason = health.StatusUnknown, health.ReasonScaleChainUnconfigured"}},
+		CaughtBy: []string{"TestWithoutAScaleChainAScaledComponentIsUnknown"}, Cause: "want Unknown as ScaleChainUnconfigured"},
+	{Name: "a paused revision is not certified", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "\t\tcase obs[0].State == loopruntimev1.ComponentPaused:\n\t\t\tpaused++\n", To: ""}},
+		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision", "TestAPausedComponentIsPausedOnlyOnceTheChainCertifiesThePause"}, Cause: "AllComponentsCertified"},
+	{Name: "a revision that pauses part of the environment is certified", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "\tcase paused == len(declared):\n", To: "\tcase paused > 0:\n"}},
+		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"}, Cause: "a server paused and its worker ready"},
+	{Name: "a namespace is left without its platform Services", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif err := a.platformServices(ctx, w, release); errors.Is(err, ErrPlatformServiceTaken) {", To: "\tif err := error(nil); errors.Is(err, ErrPlatformServiceTaken) {"}},
+		CaughtBy: []string{"TestTheFirstRevisionLeavesThePlatformServicesInItsNamespace"}, Cause: "not found"},
+	{Name: "a scaled root is created by the apply", Edits: []mutationtest.Edit{
+		{File: "scalechain.go", From: "\tif a.Scale == nil || obj.GetKind() != \"Deployment\" || scaled[o.Root] != obj.GetName() {", To: "\tif true {"}},
+		CaughtBy: []string{"TestAPausedRootIsCreatedAtZeroAndStaysThere"}, Cause: "want 0"},
+	{Name: "an apply keeps replicas a scale moved since its read", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\t\tif err := ownedByRoot(live, root); err != nil || !keeps {", To: "\t\t\tif err := ownedByRoot(live, root); err != nil || true {"}},
+		CaughtBy: []string{"TestAScaleBetweenTheReadAndTheApplyIsNotTakenBack", "TestARestoreDoesNotTakeBackAScaleBetweenItsReadAndItsWrite"}, AnyCause: []string{"the release stalled", "want the HPA's 2", "the restore ended on the replicas"}},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

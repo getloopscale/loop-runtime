@@ -48,6 +48,28 @@ const (
 	ScaleGuardConfiguration = "loop-runtime-scale-guard"
 )
 
+// ServiceName is the Service a cell serves the four handlers behind, in its platform
+// namespace, on ServicePort (the chart's templates/cell-barrier.yaml).
+const (
+	ServiceName = "loop-runtime-barrier"
+	ServicePort = int32(443)
+)
+
+// ServiceClient is the client configuration of a handler of the cell's server at path: its
+// Service in namespace, as the chart registers every handler.
+func ServiceClient(namespace, path string) admissionregistrationv1.WebhookClientConfig {
+	port := ServicePort
+	return admissionregistrationv1.WebhookClientConfig{Service: &admissionregistrationv1.ServiceReference{
+		Namespace: namespace, Name: ServiceName, Path: &path, Port: &port}}
+}
+
+// ScaleGuard is the registration of the scale guard a cell holds, and the webhooks it must
+// hold, for a server behind its Service in namespace: what scalebounds.Chain checks is
+// installed before it certifies a pause or a floor.
+func ScaleGuard(namespace string) (string, []admissionregistrationv1.ValidatingWebhook) {
+	return ScaleGuardConfiguration, scalebounds.Webhooks(ServiceClient(namespace, ScaleGuardPath))
+}
+
 // Config is who writes in a cell, and where the barrier keeps its records.
 type Config struct {
 	// Operator is the username of the cell operator: the barrier fences its writes.
