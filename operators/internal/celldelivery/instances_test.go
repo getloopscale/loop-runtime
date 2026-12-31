@@ -562,3 +562,31 @@ func TestAPinnedSecretsInstanceNameIsASubdomain(t *testing.T) {
 		t.Fatalf("the ExternalSecret is not applied as %s (%d characters): %v", want, len(want), applied(objs)[gkExternalSecret])
 	}
 }
+
+// A snapshot holds no platform Service: the cell keeps the paused responder's and the
+// interceptor's in every namespace, and a route reaches them by name, so a Service of the
+// snapshot under one of those names would take their place.
+func TestASnapshotThatHoldsAPlatformServiceIsRefused(t *testing.T) {
+	for _, platform := range []string{cellapi.PausedServiceName, cellapi.InterceptorServiceName} {
+		t.Run(platform, func(t *testing.T) {
+			s := readShared(t, "direct-manual")
+			routes := ""
+			for _, r := range s.Roots {
+				if r.Unit == loopruntimev1.OwnershipUnitRoutes {
+					routes = r.Name
+				}
+			}
+			if routes == "" {
+				t.Fatal("direct-manual has no routes root")
+			}
+			s.Objects = append(s.Objects, celldelivery.SnapshotObject{Root: routes, Manifest: map[string]any{
+				"apiVersion": "v1", "kind": "Service", "metadata": map[string]any{"name": platform},
+				"spec": map[string]any{"type": "ExternalName", "externalName": "elsewhere.example"},
+			}})
+			_, err := celldelivery.Rewrite(s, placementOf(s, "1", "1"))
+			if !errors.Is(err, celldelivery.ErrSnapshotInvalid) || !strings.Contains(err.Error(), "the cell keeps the platform Services") {
+				t.Fatalf("Rewrite of a snapshot that holds Service %s: %v, want it refused as a platform Service", platform, err)
+			}
+		})
+	}
+}
