@@ -5,7 +5,6 @@ package manifests
 
 import (
 	"fmt"
-
 	"strings"
 
 	"github.com/getloopscale/loop-runtime/pkg/cellapi"
@@ -86,7 +85,8 @@ func environmentLabels(ri renderScope) map[string]string {
 }
 
 // buildEnvironmentRouting is what the routes of the environment share: the interceptor's
-// Service when an app scales to zero, written once however many do.
+// Service when an app scales to zero, written once however many do. The operator's snapshot
+// leaves it out: the cell keeps it, and the paused Service, in every namespace it delivers to.
 func buildEnvironmentRouting(ri renderScope) ([]string, error) {
 	var docs docSet
 	for _, app := range ri.Apps {
@@ -106,6 +106,22 @@ func buildEnvironmentRouting(ri renderScope) ([]string, error) {
 		break
 	}
 	return docs.result()
+}
+
+// routeTarget is the Service every route of app leads to: the paused Service while the
+// environment is paused, the interceptor for an app that scales to zero, the weighted
+// TraefikService with progressive delivery (Argo Rollouts shifts the traffic between the
+// stable and canary Services through it), and the app's Service otherwise.
+func routeTarget(ri renderScope, app AppManifestInput, resName string, port int) traefikRouteService {
+	switch {
+	case ri.Paused:
+		return traefikRouteService{Name: cellapi.PausedServiceName, Port: cellapi.PausedServicePort}
+	case isScaleToZero(app.Autoscaling):
+		return traefikRouteService{Name: InterceptorService, Port: InterceptorPort}
+	case ri.ProgressiveDelivery:
+		return traefikRouteService{Name: resName, Kind: "TraefikService"}
+	}
+	return traefikRouteService{Name: resName, Port: port}
 }
 
 // bodyLimitName is the name of an app's body-limit middleware, in the app's namespace.
@@ -254,24 +270,7 @@ func buildIngressResources(ri renderScope, app AppManifestInput, port int) ([]st
 		},
 	}
 
-	// Routing target priority:
-	//   1. KEDA interceptor when scale-to-zero is enabled (cold-start handling).
-	//   2. TraefikService (weighted) when progressive delivery is enabled —
-	//      argo-rollouts-progressive-delivery-plan T1.4 / EC-2: route to
-	//      weighted TraefikService so Argo Rollouts can shift traffic between
-	//      stable and canary services during canary steps.
-	//   3. Direct to Service for legacy / standard apps.
-	serviceTarget := traefikRouteService{Name: resName, Port: port}
-	if isScaleToZero(app.Autoscaling) {
-		serviceTarget = traefikRouteService{Name: InterceptorService, Port: InterceptorPort}
-	} else if ri.ProgressiveDelivery {
-		// EC-2 fix: Kind=TraefikService routes to the weighted CRD; the
-		// TraefikService itself defines port/services internally.
-		serviceTarget = traefikRouteService{
-			Name: resName,
-			Kind: "TraefikService",
-		}
-	}
+	serviceTarget := routeTarget(ri, app, resName, port)
 
 	ingress := traefikIngressRoute{
 		APIVersion: "traefik.io/v1alpha1",
@@ -340,20 +339,10 @@ func buildIngressResources(ri renderScope, app AppManifestInput, port int) ([]st
 			docs.add(cdCert)
 		}
 
-		// IngressRoute always needed — Traefik must match Host() for routing.
-		// Same target priority as primary route: scale-to-zero interceptor >
-		// TraefikService (progressive delivery) > direct Service. EC-9 fix:
-		// custom domains MUST also point at TraefikService when progressive
-		// delivery is enabled, otherwise canary traffic split is bypassed.
-		cdServiceTarget := traefikRouteService{Name: resName, Port: port}
-		if isScaleToZero(app.Autoscaling) {
-			cdServiceTarget = traefikRouteService{Name: InterceptorService, Port: InterceptorPort}
-		} else if ri.ProgressiveDelivery {
-			cdServiceTarget = traefikRouteService{
-				Name: resName,
-				Kind: "TraefikService",
-			}
-		}
+		// IngressRoute always needed — Traefik must match Host() for routing. A custom
+		// domain leads where the default host does (EC-9: with progressive delivery, to the
+		// TraefikService, or the canary's split is bypassed).
+		cdServiceTarget := routeTarget(ri, app, resName, port)
 
 		cdIngress := traefikIngressRoute{
 			APIVersion: "traefik.io/v1alpha1",
