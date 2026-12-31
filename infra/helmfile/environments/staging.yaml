@@ -179,9 +179,13 @@ platformImages:
     # and shows nothing when the API does not have it.
     # Dashboard build b5e291e runs on loopzero-ui 0.14 and keeps the period of the resource
     # usage chart and the searches of Overview and Environments in the address
-    # (getloopscale/loop-console#950). The backend did not change and stays on b2dbc6f.
-    loopconsole: "develop-b2dbc6f"
-    loopconsole-dashboard: "develop-b5e291e"
+    # (getloopscale/loop-console#950).
+    # Both move to build 782fe86, by digest, from publish run 52996128353, green with the
+    # full e2e against engine 2453f87ac: the console side of cancelling a subscription at the
+    # end of its period (#2002) and the e2e harness's registry configuration
+    # (getloopscale/loop-console#981).
+    loopconsole: "develop-782fe86@sha256:8f24f9e3d1f192b6acc2a0a1267b4e6d9176506c6bcb127b1a54419546d537a7"
+    loopconsole-dashboard: "develop-782fe86@sha256:6873e2b811cd51318fe0ff3e2cc0a1a4d97034001f9114de838b57feab6c15f9"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. It has no fake driver and no
     # default driver: sandbox/compose.yaml must set LOOPSANDBOX_DRIVER, and it sets container
