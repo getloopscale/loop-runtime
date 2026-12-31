@@ -178,6 +178,10 @@ type Record struct {
 	// and still holding what was stored under their name after they went (#1202): only to
 	// delete them, so that the namespace controller collects it.
 	Cleanup []string
+	// Condemned are the objects the operator decided to delete, by UID (Writer.Delete): put on
+	// record before the DELETE is sent, and dropped only once a read proves the UID gone. No
+	// apply keeps an object whose UID is condemned (ErrCondemned).
+	Condemned map[types.UID]Condemned
 	// Resources are every resource a write was ever admitted to, sorted. The record never
 	// forgets one: they are the collections the end of the environment must list.
 	Resources []Resource
@@ -244,8 +248,9 @@ const (
 	keyCleanup    = "cleanup"
 	keyDeleting   = "deleting"
 	keyAbsence    = "absence-listing"
-	pendingPrefix = "pending."
-	settledPrefix = "settled."
+	pendingPrefix   = "pending."
+	settledPrefix   = "settled."
+	condemnedPrefix = "condemned."
 )
 
 // AbsenceListing is what the proof's live list of the namespaces with the environment's label
@@ -258,7 +263,7 @@ type AbsenceListing struct {
 }
 
 func ownKey(k string) bool {
-	return k == keyGeneration || k == keyPhase || k == keyNamespaces || k == keyResources || k == keyReleased || k == keyCleanup || k == keyDeleting || k == keyAbsence || strings.HasPrefix(k, pendingPrefix) || strings.HasPrefix(k, settledPrefix)
+	return k == keyGeneration || k == keyPhase || k == keyNamespaces || k == keyResources || k == keyReleased || k == keyCleanup || k == keyDeleting || k == keyAbsence || strings.HasPrefix(k, pendingPrefix) || strings.HasPrefix(k, settledPrefix) || strings.HasPrefix(k, condemnedPrefix)
 }
 
 // Store keeps the records of the environments as ConfigMaps of one namespace. Reads go to the
@@ -352,7 +357,7 @@ func decode(cm *corev1.ConfigMap) (Record, error) {
 		return Record{}, fmt.Errorf("record %s: generation %q: %w", cm.Name, cm.Data[keyGeneration], err)
 	}
 	r := Record{Generation: gen, Phase: Phase(cm.Data[keyPhase]), Pending: map[string]Attempt{}, Settled: map[string]int64{},
-		Extra: map[string]string{}, version: cm.ResourceVersion}
+		Condemned: map[types.UID]Condemned{}, Extra: map[string]string{}, version: cm.ResourceVersion}
 	for key, field := range map[string]any{keyNamespaces: &r.Namespaces, keyResources: &r.Resources, keyReleased: &r.Released, keyCleanup: &r.Cleanup, keyDeleting: &r.Deleting, keyAbsence: &r.AbsenceListing} {
 		if v, ok := cm.Data[key]; ok {
 			if err := json.Unmarshal([]byte(v), field); err != nil {
@@ -368,6 +373,17 @@ func decode(cm *corev1.ConfigMap) (Record, error) {
 	for k, v := range cm.Data {
 		if !ownKey(k) {
 			r.Extra[k] = v
+		}
+		if uid, ok := strings.CutPrefix(k, condemnedPrefix); ok {
+			var c Condemned
+			if err := json.Unmarshal([]byte(v), &c); err != nil {
+				return Record{}, fmt.Errorf("record %s: condemned %s: %w", cm.Name, uid, err)
+			}
+			if string(c.UID) != uid {
+				return Record{}, fmt.Errorf("record %s: condemned key %s holds UID %s", cm.Name, uid, c.UID)
+			}
+			r.Condemned[c.UID] = c
+			continue
 		}
 		if id, ok := strings.CutPrefix(k, settledPrefix); ok {
 			g, err := strconv.ParseInt(v, 10, 64)
@@ -435,6 +451,13 @@ func (s *Store) writeVersion(ctx context.Context, environment string, r Record) 
 	}
 	for id, g := range r.Settled {
 		data[settledPrefix+id] = strconv.FormatInt(g, 10)
+	}
+	for uid, c := range r.Condemned {
+		b, err := json.Marshal(c)
+		if err != nil {
+			return "", err
+		}
+		data[condemnedPrefix+string(uid)] = string(b)
 	}
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: Name(environment), ResourceVersion: r.version},
@@ -512,6 +535,7 @@ func (r Record) copy() Record {
 	c := r
 	c.Pending = maps.Clone(r.Pending)
 	c.Settled = maps.Clone(r.Settled)
+	c.Condemned = maps.Clone(r.Condemned)
 	for id, a := range c.Pending {
 		a.Owners = slices.Clone(a.Owners)
 		a.Routes = slices.Clone(a.Routes)

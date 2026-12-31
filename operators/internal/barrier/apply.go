@@ -120,6 +120,12 @@ func (w *Writer) Apply(ctx context.Context, obj *unstructured.Unstructured, stab
 		if err != nil {
 			return "", err
 		}
+		// A DELETE of this object is decided on record and may land at any time: keeping it,
+		// even by an apply that stores nothing, would leave the revision on an object about
+		// to go (#1710).
+		if _, condemned := r.Condemned[live.GetUID()]; condemned {
+			return "", fmt.Errorf("%w: %s %s/%s, UID %s", ErrCondemned, live.GetKind(), live.GetNamespace(), live.GetName(), live.GetUID())
+		}
 		for _, e := range live.GetManagedFields() {
 			if _, aid, perr := parseFieldManager(e.Manager); perr == nil {
 				if _, open := r.Pending[aid]; open {
