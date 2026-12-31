@@ -611,6 +611,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		marker, err := NewSecretValue()
 		must("step 4: generate the marker", err)
 		marker = "mk-" + marker[:24]
+		sent := time.Now()
 		status, err := CallApp(ctx, env.HTTPClient, appURL, "/health?marker="+marker)
 		must("step 4: call the app with the marker", err)
 		Expect(status).To(Equal(http.StatusOK), "step 4: the app answers the marked request")
@@ -622,7 +623,10 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			// on a connection opened before the line was ingested.
 			streamCtx, cancelStream := context.WithTimeout(ctx, 20*time.Second)
 			defer cancelStream()
-			found, err := engine.LogStreamHas(streamCtx, target.Name, ProbeEnvironment, "5m", marker)
+			// The window opens just before the marked request: step 1c may have logged
+			// thousands of lines in the minutes before, and the stream pages through
+			// them first.
+			found, err := engine.LogStreamHas(streamCtx, target.Name, ProbeEnvironment, LogStreamLookback(sent, time.Now()), marker)
 			if err != nil {
 				last = err.Error()
 			} else if !found {

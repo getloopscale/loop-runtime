@@ -319,6 +319,9 @@ func TestOperatorCreatesAndDeletesOnlyNamespacesMarkedForCleanup(t *testing.T) {
 	mustCreate(t, c.admin, plain)
 	plain.Labels = map[string]string{barrier.CleanupLabel: "shop-production"}
 	expectPolicy(t, "the admin marks an existing namespace for cleanup", c.admin.Update(ctx, plain), cleanupStaysClosedPolicy, "set only when the cell operator creates")
+	// Nor does anyone but the operator create a namespace with it: the barrier lets a stale
+	// leader release the hold of a namespace marked for cleanup (#1528).
+	expectPolicy(t, "the admin creates a namespace marked for cleanup", c.admin.Create(ctx, marked("cleanup-by-admin", nil)), cleanupStaysClosedPolicy, "set only when the cell operator creates")
 	expectAllowed(t, "the operator deletes the namespace it marked for cleanup", c.operator.Delete(ctx, marked("shop-production-b", nil)))
 }
 

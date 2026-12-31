@@ -26,6 +26,14 @@ var mutants = []mutationtest.Mutant{
 		{File: "deletion.go", From: "\t\tif err := d.Writes.MarkDeleting(ctx, environment, n.Name, uid); err != nil {", To: "\t\tif err := error(nil); err != nil {"}},
 		CaughtBy: []string{"TestApplicationNamespaceIsDeletedFirst"},
 		Cause:    "has no deletion of namespace"},
+	{Name: "a namespace another writer deletes is not put on record", Edits: []mutationtest.Edit{
+		{File: "deletion.go", From: "\t\tif n == nil {\n\t\t\tcontinue\n\t\t}\n\t\tuid, rv := n.UID, n.ResourceVersion", To: "\t\tif n == nil || n.DeletionTimestamp != nil {\n\t\t\tcontinue\n\t\t}\n\t\tuid, rv := n.UID, n.ResourceVersion"}},
+		CaughtBy: []string{"TestNamespaceAnotherWriterDeletesStillTakesItsReleases"},
+		Cause:    "has no deletion of namespace"},
+	{Name: "a namespace already being deleted is deleted again", Edits: []mutationtest.Edit{
+		{File: "deletion.go", From: "\t\tif n.DeletionTimestamp != nil {\n\t\t\tcontinue\n\t\t}\n\t\tif err := d.Client.Delete(", To: "\t\tif err := d.Client.Delete("}},
+		CaughtBy: []string{"TestNamespaceAnotherWriterDeletesStillTakesItsReleases"},
+		Cause:    "of a namespace already being deleted"},
 	{Name: "a namespace of another UID is deleted", Edits: []mutationtest.Edit{
 		{File: "deletion.go", From: "\tif n.UID != types.UID(ns.UID) {\n\t\treturn nil, fmt.Sprintf", To: "\tif false {\n\t\treturn nil, fmt.Sprintf"}},
 		CaughtBy: []string{"TestNamespaceOfAnotherIdentityIsNotDeleted"},
@@ -50,7 +58,9 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the release's finalizer goes before the namespace controller deletes it", Edits: []mutationtest.Edit{
 		{File: "deletion.go", From: "\t\tif rel.DeletionTimestamp == nil || rel.Spec.Identity.EnvironmentUID != environment ||", To: "\t\tif rel.Spec.Identity.EnvironmentUID != environment ||"}},
 		CaughtBy: []string{"TestTerminatingNamespaceTakesTheReleases"},
-		Cause:    "lost its finalizer before the namespace controller deleted it"},
+		// The barrier refuses the early removal before the release loses its finalizer: it names
+		// no attempt and its release is not being deleted (#1528).
+		Cause: "only the release of a hold or of a deleted release may name none"},
 	{Name: "the release's finalizer is kept", Edits: []mutationtest.Edit{
 		{File: "deletion.go", From: "\tfor _, ns := range ordered {\n\t\tif err := d.releaseReleases(ctx, environment, ns); err != nil {", To: "\tfor _, ns := range ordered[:0] {\n\t\tif err := d.releaseReleases(ctx, environment, ns); err != nil {"}},
 		CaughtBy: []string{"TestTerminatingNamespaceTakesTheReleases", "TestAdmittedCreateHeldDuringTheDeletionKeepsItPending"},

@@ -175,9 +175,10 @@ func serveBarrier(t *testing.T) error {
 	ctx := context.Background()
 	exempt := barrier.ExemptNamespaces(platformNamespace)
 	handler, err := barrier.Handler(barrier.WebhookConfig{
-		Writer:   operatorName,
-		Record:   &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: exempt},
-		Evidence: &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: exempt},
+		Writer:     operatorName,
+		Record:     &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: exempt},
+		Namespaces: admin,
+		Evidence:   &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: exempt},
 		Environment: func(ctx context.Context, ns string) (string, bool, error) {
 			n := &corev1.Namespace{}
 			if err := admin.Get(ctx, client.ObjectKey{Name: ns}, n); err != nil {

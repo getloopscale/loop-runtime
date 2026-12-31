@@ -353,6 +353,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		Controllers: fencedControllers,
 		Record:      &barrier.Store{Client: operatorAPI, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces(platformNamespace), Admissible: roots.Admissible},
 		Evidence:    &barrier.Store{Client: operatorAPI, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces(platformNamespace)},
+		Namespaces:  operatorAPI,
 		Environment: environmentOf,
 		References:  routes.References,
 	})

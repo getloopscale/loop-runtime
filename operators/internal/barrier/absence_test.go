@@ -280,6 +280,15 @@ func TestUnheldNamespaceIsNoProof(t *testing.T) {
 func TestClosedBarrierAdmitsOnlyTheRelease(t *testing.T) {
 	ctx := context.Background()
 	env := closedAndEmpty(t, "only-release")
+	// The release of the hold is on record before any update: the refusals below are of the
+	// updates' content, not of a release missing from the record (#1528).
+	ns := &corev1.Namespace{}
+	if err := admin.Get(ctx, client.ObjectKey{Name: env}, ns); err != nil {
+		t.Fatal(err)
+	}
+	if err := adminStore().MarkReleased(ctx, env, env, ns.UID); err != nil {
+		t.Fatal(err)
+	}
 	op := operatorClient(t)
 	rb := &rbacv1.RoleBinding{}
 	if err := op.Get(ctx, client.ObjectKey{Namespace: env, Name: barrier.HoldName}, rb); err != nil {

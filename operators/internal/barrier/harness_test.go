@@ -394,6 +394,13 @@ func (r routedRecord) Admit(ctx context.Context, environment string, a barrier.A
 	return r.plain.Admit(ctx, environment, a)
 }
 
+func (r routedRecord) Get(ctx context.Context, environment string) (barrier.Record, error) {
+	if s, ok := records.Load(environment); ok {
+		return s.(*barrier.Store).Get(ctx, environment)
+	}
+	return r.plain.Get(ctx, environment)
+}
+
 // routedEvidence lets the barrier see the DELETEs of an environment, unless its test made the
 // barrier blind to them, as when the deletions webhook is down.
 type routedEvidence struct{ plain *barrier.Store }
@@ -555,6 +562,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		Controllers: []string{controllerName},
 		System:      []string{systemCreatorName},
 		Record:      routedRecord{plain: &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: harnessExempt()}},
+		Namespaces:  admin,
 		Evidence:    routedEvidence{plain: &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: harnessExempt()}},
 		// A namespace of the tests is its own environment, unless it is named as one of none.
 		Environment: func(_ context.Context, ns string) (string, bool, error) {

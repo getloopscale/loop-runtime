@@ -347,6 +347,10 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: deliveryRBACTemplate, From: "resources: [\"networkpolicies\"]\n    verbs: [\"get\", \"list\", \"watch\", \"create\", \"update\", \"patch\"]", To: "resources: [\"networkpolicies\"]\n    verbs: [\"get\", \"list\", \"watch\"]"}},
 			CaughtBy: []string{"TestTheRegistryWriterWritesOnlyTheTenantNetworkPolicies", "TestTenantControllerCreatesTheDeliveryNamespaceAndRegistersIt"},
 			Cause:    "cannot create resource \"networkpolicies\""},
+		{Name: "anyone creates a namespace marked for cleanup", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: "request.operation == 'CREATE' ? request.userInfo.username == '{{ $operator }}' :", To: "request.operation == 'CREATE' ? true :"}},
+			CaughtBy: []string{"TestOperatorCreatesAndDeletesOnlyNamespacesMarkedForCleanup"},
+			Cause:    "the admin creates a namespace marked for cleanup"},
 		{Name: "the operator deletes a delivery namespace without a tombstone", Edits: []mutationtest.Edit{
 			{File: releasePolicyTemplate, From: "        (has(params.spec.tombstone) && params.spec.tombstone.deletedUpToEpoch >= params.spec.epoch)\n", To: "        true\n"}},
 			CaughtBy: []string{"TestOperatorDeletesADeliveryNamespaceOnlyUnderATombstoneCoveringItsEpoch", "TestOperatorCreatesAndDeletesOnlyNamespacesMarkedForCleanup"},

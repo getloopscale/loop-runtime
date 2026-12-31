@@ -107,6 +107,35 @@ func TestTerminatingNamespaceTakesTheReleases(t *testing.T) {
 	}
 }
 
+// A namespace someone else deletes before the step reaches it still goes on record as
+// deleting, by its UID, so the barrier admits the removal of the finalizer of its release and
+// the deletion ends (#1528). Without the record's entry the removal, which names no attempt,
+// is refused on every step and the namespace never terminates.
+func TestNamespaceAnotherWriterDeletesStillTakesItsReleases(t *testing.T) {
+	f := newFixture(t, fixtureOptions{})
+	if err := admin.Delete(context.Background(), f.app); err != nil {
+		t.Fatal(err)
+	}
+	mark := requests.mark()
+	f.step(t, f.namespaces())
+	for _, p := range deletes(requests.since(mark)) {
+		if p == "/api/v1/namespaces/"+f.app.Name {
+			t.Fatalf("the operator sent DELETE %s of a namespace already being deleted", p)
+		}
+	}
+	collect(t, f.app)
+	collect(t, f.run)
+	if out := f.step(t, f.namespaces()); out.Phase != envdeletion.PhaseDeleted {
+		t.Fatalf("the step once the namespaces were collected: %+v", out)
+	}
+	if uid, ok := f.record(t).DeletingUID(f.app.Name); !ok || uid != f.app.UID {
+		t.Fatalf("the record holds the deletion of %s as %q, want its UID %s", f.app.Name, uid, f.app.UID)
+	}
+	if _, ok := f.liveRelease(t); ok {
+		t.Fatal("the release is still stored after the deletion")
+	}
+}
+
 // The application namespace is deleted before the execution namespace, whatever the order
 // the registration lists them in.
 func TestApplicationNamespaceIsDeletedFirst(t *testing.T) {
