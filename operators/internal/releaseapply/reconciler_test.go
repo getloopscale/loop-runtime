@@ -111,6 +111,10 @@ func start() error {
 	if err != nil {
 		return err
 	}
+	interceptorRoutes, err := filepath.Abs(filepath.Join("..", "..", "..", "infra", "helm", "keda-http-addon-crds", "files", "http.keda.sh_interceptorroutes.yaml"))
+	if err != nil {
+		return err
+	}
 	registrations, err := filepath.Abs(filepath.Join("..", "..", "config", "crd", "bases", "runtime.getloopscale.com_environmentregistrations.yaml"))
 	if err != nil {
 		return err
@@ -130,7 +134,7 @@ func start() error {
 		return err
 	}
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{crd, roots, snapshots, ingressRoutes, middlewares, registrations},
+		CRDDirectoryPaths:     []string{crd, roots, snapshots, ingressRoutes, middlewares, interceptorRoutes, registrations},
 		CRDs:                  []*apiextensionsv1.CustomResourceDefinition{scaledObjectCRD()},
 		ErrorIfCRDPathMissing: true,
 	}

@@ -39,12 +39,13 @@ import (
 // revision is prepared and before any object of it: then the release's spec is the
 // revision's. The slot that holds the confirmed revision is never written.
 //
-// Until the barrier has a fenced DELETE of a root's dependent (#1710), a candidate that has,
-// under a root it shares with the confirmed revision, an object the confirmed revision does
-// not have there writes nothing under that root: the restore could not delete the object.
-// Confirm writes the root's objects, that one included, from the candidate's own copy and
-// before the record names it confirmed: the spec may already name a later revision, whose
-// passes would never write them (ApplyDesign.tla ConfirmDeferred).
+// The candidate's pass writes every object of its own under a shared root and deletes there
+// what it does not declare (pruneRoots, through the barrier's fenced DELETE, #1710). The
+// restore puts the confirmed revision's objects back, deletes what only the candidate put
+// there, waits for those to go, and writes the confirmed objects again before the candidate
+// is dropped (DependentDelete.tla). Confirm writes the candidate's objects of the shared roots
+// once more, from its own copy and before the record names it confirmed: the spec may already
+// name a later revision, whose passes would never write them.
 
 // ErrNoSnapshotCopy is a revision whose copy no slot holds: the cell could not restore it.
 var ErrNoSnapshotCopy = errors.New("no slot holds the revision's snapshot")
@@ -163,7 +164,9 @@ func (a *Applier) keepSnapshot(ctx context.Context, w *barrier.Writer, release *
 // Confirm records that the core confirmed the candidate revision. A slot must hold its
 // snapshot: a confirmed revision the cell could not restore is never recorded. First its
 // objects of every root it shares with the confirmed revision are written from that copy,
-// the ones its passes deferred included, and only then does the record name it confirmed.
+// and what it does not declare there is deleted, and only then does the record name it
+// confirmed. A call that deleted something fails with ErrDependentsLeaving, and the next
+// writes the roots again once those are gone.
 // A Confirm that ends between the two leaves the candidate on record with its objects
 // written: a new Confirm writes them again, which changes nothing, and confirms. A Confirm
 // of the revision the record confirms already, whatever revision is the candidate since,
@@ -186,7 +189,7 @@ func (a *Applier) Confirm(ctx context.Context, release *loopruntimev1.Environmen
 		return fmt.Errorf("confirm revision %d: %w", revision, err)
 	}
 	if rec.Confirmed != 0 {
-		end, err := a.writeShared(ctx, release, rec, revision)
+		end, err := a.writeShared(ctx, release, rec, revision, holdRouteObjects)
 		if err != nil {
 			return fmt.Errorf("confirm revision %d: %w", revision, err)
 		}
@@ -217,7 +220,9 @@ func (a *Applier) endConfirmRefusal(ctx context.Context, release *loopruntimev1.
 
 // Abandon gives up the candidate revision: the confirmed revision's objects of every root
 // the candidate shares with it are applied again, from the slot that holds the confirmed
-// snapshot, and only once each of them is written is the candidate dropped from the record.
+// snapshot, what the confirmed revision does not declare there is deleted, and only once
+// those are gone and each confirmed object is written again is the candidate dropped from
+// the record. A call that deleted something fails with ErrDependentsLeaving.
 // Any failure leaves the candidate on record, so the next call restores again. The caller
 // runs it in the release's own work queue: a pass that read the candidate and ran beside
 // it could write the candidate's objects again after the restore.
@@ -231,7 +236,11 @@ func (a *Applier) Abandon(ctx context.Context, release *loopruntimev1.Environmen
 		return fmt.Errorf("abandon revision %d: the candidate is %d", revision, rec.Candidate)
 	}
 	if rec.Confirmed != 0 {
-		end, err := a.writeShared(ctx, release, rec, rec.Confirmed)
+		candidate, _, _, err := a.sharedObjects(ctx, release, rec, rec.Candidate)
+		if err != nil {
+			return fmt.Errorf("abandon revision %d: read its objects on the shared roots: %w", revision, err)
+		}
+		end, err := a.writeShared(ctx, release, rec, rec.Confirmed, candidateRouteObjects(candidate))
 		if err == nil && end.stall != "" {
 			err = fmt.Errorf("%s: %w", end.stall, end.cause)
 		}
@@ -271,17 +280,31 @@ func (a *Applier) restored(ctx context.Context, release *loopruntimev1.Environme
 // writeShared applies, from the copy of revision, one of the record's candidate and
 // confirmed revisions, its objects of the roots the two share: the restore of the confirmed
 // revision, or the candidate's own objects before its confirmation. An object that does not
-// go ends it with the stall a pass would take.
-func (a *Applier) writeShared(ctx context.Context, release *loopruntimev1.EnvironmentRelease, rec roots.Record, revision int64) (passEnd, error) {
+// go ends it with the stall a pass would take. Then what revision does not declare on those
+// roots is deleted, the objects of routerGroup only as routeObjs says: the restore deletes
+// those the candidate's copy declares, since only the candidate's routes lead through one
+// only the candidate put there, and the confirmation holds them all, since the routers may
+// still serve the routes of the revision it replaces through one.
+func (a *Applier) writeShared(ctx context.Context, release *loopruntimev1.EnvironmentRelease, rec roots.Record, revision int64, routeObjs routeObjects) (passEnd, error) {
 	env := Environment(release)
 	if len(sharedRoots(rec)) == 0 {
 		return passEnd{}, nil
+	}
+	// A new leader may settle the candidate before its first pass: its generation goes on the
+	// record first, as a pass puts it there, or the barrier refuses every write it makes.
+	if err := a.fence(ctx, env); err != nil {
+		return passEnd{}, err
 	}
 	w := a.writer(env)
 	if open, err := w.ResolvePending(ctx); err != nil {
 		return passEnd{}, err
 	} else if len(open) > 0 {
 		return passEnd{}, fmt.Errorf("%w: %d attempts of %s have no evidence of their end yet", barrier.ErrAttemptPending, len(open), env)
+	}
+	if left, err := w.FinishCondemned(ctx); err != nil {
+		return passEnd{}, err
+	} else if len(left) > 0 {
+		return passEnd{}, fmt.Errorf("%w: %d dependents of %s are still being deleted", ErrDependentsLeaving, len(left), env)
 	}
 	written, owners, scaled, err := a.sharedObjects(ctx, release, rec, revision)
 	if err != nil {
@@ -301,6 +324,22 @@ func (a *Applier) writeShared(ctx context.Context, release *loopruntimev1.Enviro
 	}
 	if end.requeue > 0 {
 		return passEnd{}, fmt.Errorf("%w: a write of revision %d's shared roots waits for an attempt to end", barrier.ErrAttemptPending, revision)
+	}
+	if end.stall != "" {
+		return end, nil
+	}
+	// What revision does not declare on these roots goes once its own objects are written:
+	// the next call, once those are gone, writes the roots again, and only a call that
+	// deleted nothing lets the caller go on.
+	n, err := a.pruneRoots(ctx, w, release.Namespace, owners, written, routeObjs)
+	if errors.Is(err, barrier.ErrNotDependent) {
+		return passEnd{stall: ReasonObjectNotOwned, cause: err}, nil
+	}
+	if err != nil {
+		return passEnd{}, err
+	}
+	if n > 0 {
+		return passEnd{}, fmt.Errorf("%w: %d dependents of revision %d's shared roots", ErrDependentsLeaving, n, revision)
 	}
 	return end, nil
 }
@@ -467,89 +506,4 @@ func (a *Applier) liveRoot(ctx context.Context, namespace string, rec roots.Reco
 		return nil, fmt.Errorf("%w: root %s has UID %s, the record holds %s", ErrNotOwned, name, live.UID, held.UID)
 	}
 	return live, nil
-}
-
-// deferredOnSharedRoots drops, from a candidate's objects, every one under a root it shares
-// with the confirmed revision where the candidate has an object the confirmed revision does
-// not have: the restore could not remove that object (#1710). Confirm applies them all.
-func (a *Applier) deferredOnSharedRoots(ctx context.Context, release *loopruntimev1.EnvironmentRelease, names map[string]string, objects []celldelivery.SnapshotObject) ([]celldelivery.SnapshotObject, []celldelivery.SnapshotObject, error) {
-	env := Environment(release)
-	rec, err := a.Roots.Get(ctx, env)
-	if err != nil {
-		return nil, nil, err
-	}
-	if rec.Confirmed == 0 || rec.Confirmed == release.Spec.Revision {
-		return objects, nil, nil
-	}
-	shared := sharedRoots(rec)
-	if len(shared) == 0 {
-		return objects, nil, nil
-	}
-	raw, err := a.snapshotCopy(ctx, release.Namespace, env, rec.Confirmed)
-	if err != nil {
-		return nil, nil, err
-	}
-	snap, err := parseStoredSnapshot(raw)
-	if err != nil {
-		return nil, nil, err
-	}
-	confirmedNames := rec.Snapshots[rec.Confirmed]
-	placement, _, err := a.placement(ctx, env, release.Namespace, snap, confirmedNames)
-	if err != nil {
-		return nil, nil, err
-	}
-	confirmed, err := celldelivery.Rewrite(snap, placement)
-	if err != nil {
-		return nil, nil, err
-	}
-	held := map[string]bool{}
-	for _, o := range confirmed {
-		if shared[confirmedNames[o.Root]] {
-			held[objectID(confirmedNames[o.Root], o.Manifest)] = true
-		}
-	}
-	// A root with any such object is left as the confirmed revision wrote it: the rest of the
-	// candidate's objects there may depend on the one held back, such as a Deployment at zero
-	// replicas on the ScaledObject that wakes it, and would run the confirmed instance without it.
-	deferred := map[string]bool{}
-	for _, o := range objects {
-		if root := names[o.Root]; shared[root] && !held[objectID(root, o.Manifest)] {
-			deferred[root] = true
-		}
-	}
-	out := objects[:0:0]
-	for _, o := range objects {
-		if !deferred[names[o.Root]] {
-			out = append(out, o)
-		}
-	}
-	// What runs on a deferred root is the confirmed revision's objects there, under the
-	// candidate's own name of that root: the health of the candidate's component reads them.
-	candidateRoot := map[string]string{}
-	for name, root := range names {
-		candidateRoot[root] = name
-	}
-	var running []celldelivery.SnapshotObject
-	for _, o := range confirmed {
-		if root := confirmedNames[o.Root]; deferred[root] {
-			o.Root = candidateRoot[root]
-			running = append(running, o)
-		}
-	}
-	return out, running, nil
-}
-
-// objectID names an object of a root by the root, its group, kind and name.
-func objectID(root string, manifest map[string]any) string {
-	apiVersion, _ := manifest["apiVersion"].(string)
-	kind, _ := manifest["kind"].(string)
-	meta, _ := manifest["metadata"].(map[string]any)
-	name, _ := meta["name"].(string)
-	group := apiVersion
-	if i := bytes.IndexByte([]byte(apiVersion), '/'); i >= 0 {
-		group = apiVersion[:i]
-	} else {
-		group = ""
-	}
-	return root + "|" + group + "|" + kind + "|" + name
 }
