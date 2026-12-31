@@ -385,3 +385,29 @@ func TestTheSeedsFingerprintChangesOnlyWithTheirCode(t *testing.T) {
 		t.Fatal("a change to a seed left the fingerprint as it was")
 	}
 }
+
+// The maximum age is the one sync-changed.sh uses: the deploy after the 06:00 rebuild runs every
+// step, and with six hours the first deploy six hours later ran all of them again.
+func TestAStepThatRanSevenHoursAgoDoesNotRunAgain(t *testing.T) {
+	h := newOnChangeHost(t)
+	h.run()
+	var rec struct {
+		Hash  string `json:"hash"`
+		RanAt int64  `json:"ran_at"`
+	}
+	data, err := os.ReadFile(h.record())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &rec); err != nil {
+		t.Fatalf("the record is not JSON: %v\n%s", err, data)
+	}
+	rec.RanAt = time.Now().Add(-7 * time.Hour).Unix()
+	data, _ = json.Marshal(rec)
+	if err := os.WriteFile(h.record(), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if runs, out := h.run(); runs != 1 {
+		t.Fatalf("a step that ran seven hours ago ran again (%d runs):\n%s", runs, out)
+	}
+}

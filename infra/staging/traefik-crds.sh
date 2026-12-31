@@ -17,6 +17,11 @@
 # infra/preprod/sync.sh).
 #
 # --take-ownership adopts the CRDs an older traefik chart installed from its crds/ directory.
+#
+# A cell whose deployed release holds exactly what the vendored chart renders, and whose CRD
+# knows the field, is left alone. Upgrading it on every deploy moved the release's Helm
+# revision, and infra/staging/sync-changed.sh then synced traefik-crds on both cells again in
+# each deploy.
 set -euo pipefail
 
 log() { printf 'traefik-crds: %s\n' "$*" >&2; }
@@ -25,11 +30,25 @@ log() { printf 'traefik-crds: %s\n' "$*" >&2; }
 chart="infra/helm/traefik-crds"
 [[ -d "$chart" ]] || { log "run from the repository root: $chart is not here"; exit 2; }
 
+rendered="$(helm template traefik-crds "$chart" --namespace kube-system)"
+
+response_buffer_field() {
+  kubectl --context "$1" get crd middlewares.traefik.io -o \
+    'jsonpath={.spec.versions[?(@.name=="v1alpha1")].schema.openAPIV3Schema.properties.spec.properties.buffering.properties.disableResponseBuffer.type}'
+}
+
 for cell in "$@"; do
+  status="$(bash infra/staging/retry.sh helm list --namespace kube-system --kube-context "$cell" \
+    --filter '^traefik-crds$' --all -o json | jq -r '.[0].status // ""')"
+  if [[ "$status" == deployed ]] \
+    && [[ "$(bash infra/staging/retry.sh helm get manifest traefik-crds --namespace kube-system --kube-context "$cell")" == "$rendered" ]] \
+    && [[ "$(response_buffer_field "$cell")" == boolean ]]; then
+    log "$cell: the deployed release holds the vendored CRDs and the Middleware CRD knows disableResponseBuffer"
+    continue
+  fi
   bash infra/staging/retry.sh helm upgrade --install traefik-crds "$chart" --namespace kube-system \
     --kube-context "$cell" --take-ownership
-  field="$(kubectl --context "$cell" get crd middlewares.traefik.io -o \
-    'jsonpath={.spec.versions[?(@.name=="v1alpha1")].schema.openAPIV3Schema.properties.spec.properties.buffering.properties.disableResponseBuffer.type}')"
+  field="$(response_buffer_field "$cell")"
   if [[ "$field" != boolean ]]; then
     log "$cell: the Middleware CRD has no disableResponseBuffer after the install; the API would render body caps whose responses stay buffered. Not going on."
     exit 1

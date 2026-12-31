@@ -1137,3 +1137,9 @@
 2	TestAPassingRoundAnnouncesNoFailure	1.00
 2	TestTheHost2GateGivesTheCPUsBackWhenItReopens	1.00
 0	TestTheHost2GateBaselineKeepsTheTailOfProductionsAnswers	1.00
+0	TestAStepThatRanSevenHoursAgoDoesNotRunAgain	1.00
+0	TestSyncChangedLeavesAReleaseSyncedSevenHoursAgo	1.00
+0	TestSyncChangedLeavesAnUninstalledReleaseThatHelmDoesNotHave	1.00
+0	TestSyncChangedSyncsAnUninstalledReleaseThatHelmStillHas	1.00
+0	TestTraefikCRDsLeavesACellThatRunsTheVendoredCRDs	1.00
+0	TestTraefikCRDsUpgradesACellThatRunsOtherCRDs	1.00

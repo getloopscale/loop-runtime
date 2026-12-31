@@ -16,8 +16,11 @@
 #   - its Helm revision is not the one recorded then, so something else upgraded or rolled it
 #     back (infra/staging/dev-loop.sh does both);
 #   - Helm does not report it deployed;
-#   - it was last synced more than STAGING_RELEASE_MAX_AGE seconds ago (6 hours by default), so
-#     a change made with kubectl outside Helm lasts that long at most;
+#   - it was last synced more than STAGING_RELEASE_MAX_AGE seconds ago (24 hours by default), so
+#     a change made with kubectl outside Helm lasts that long at most. The nightly rebuild syncs
+#     every release each day; with six hours, the first deploy six hours after the one that
+#     followed the rebuild synced every release again (5c14bdd, 2026-12-30: 90 of 115 for
+#     their age alone);
 #   - nothing is recorded for it on that cluster. The record is kept per cluster, by the UID of
 #     its kube-system namespace, so a rebuilt cluster starts with none.
 # Anything that cannot be read (the build, a cluster's UID, Helm's list) syncs every release the
@@ -39,7 +42,7 @@ retry="${SYNC_CHANGED_RETRY:-bash $here/retry.sh}"
 helmfile_bin="${SYNC_CHANGED_HELMFILE:-helmfile}"
 helm_bin="${SYNC_CHANGED_HELM:-helm}"
 kubectl_bin="${SYNC_CHANGED_KUBECTL:-kubectl}"
-max_age="${STAGING_RELEASE_MAX_AGE:-21600}"
+max_age="${STAGING_RELEASE_MAX_AGE:-86400}"
 state="${STAGING_RELEASE_STATE:-}"
 
 log() { printf 'sync-changed: %s\n' "$*" >&2; }
@@ -109,7 +112,8 @@ salt="$(
   } | sha256sum | cut -d' ' -f1
 )"
 
-# One line per release: key (context/namespace/name), hash, context, name, namespace.
+# One line per release: key (context/namespace/name), hash, context, name, namespace, and
+# whether the environment installs it (installed: false turns a release off).
 yq -o json '.releases' "$work/build.yaml" | jq -c '.[]' >"$work/specs" || full_sync "the build is not YAML" "$@"
 : >"$work/releases"
 while IFS= read -r spec; do
@@ -128,7 +132,8 @@ while IFS= read -r spec; do
       esac
     } | sha256sum | cut -d' ' -f1
   )"
-  printf '%s/%s/%s %s %s %s %s\n' "$context" "$namespace" "$name" "$hash" "$context" "$name" "$namespace" >>"$work/releases"
+  installed="$(jq -r 'if .installed == false then "false" else "true" end' <<<"$spec")"
+  printf '%s/%s/%s %s %s %s %s %s\n' "$context" "$namespace" "$name" "$hash" "$context" "$name" "$namespace" "$installed" >>"$work/releases"
 done <"$work/specs"
 
 # Each cluster's UID and what Helm reports on it.
@@ -144,13 +149,18 @@ done
 now="$(date +%s)"
 selectors=()
 changed=()
-while read -r key hash context name namespace; do
+while read -r key hash context name namespace installed; do
   record="$state/${uid[$context]}.json"
   recorded='{}'
   [[ -f "$record" ]] && recorded="$(jq -c --arg k "$key" '.[$k] // {}' "$record" 2>/dev/null || echo '{}')"
   helm_entry="$(jq -c --arg n "$name" --arg ns "$namespace" '[.[] | select(.name == $n and .namespace == $ns)][0] // {}' "$work/helm-$context.json")"
   reason=""
-  if [[ "$(jq -r '.hash // ""' <<<"$recorded")" == "" ]]; then
+  if [[ "$installed" == false && "$helm_entry" == '{}' ]]; then
+    # Turned off and not on the cluster: as the build asks, with nothing for a sync to do. A
+    # release turned off while Helm still runs it changed its inputs and syncs, so helmfile
+    # removes it.
+    continue
+  elif [[ "$(jq -r '.hash // ""' <<<"$recorded")" == "" ]]; then
     reason="no record"
   elif [[ "$(jq -r '.hash' <<<"$recorded")" != "$hash" ]]; then
     reason="inputs changed"
