@@ -101,6 +101,11 @@ var (
 	// ErrDeliveryEnvironmentDeleting is returned for a revision of an environment whose
 	// deletion is recorded (migration delivery_environment_deletion): nothing is delivered to it after its deletion.
 	ErrDeliveryEnvironmentDeleting = errors.New("the delivery environment is being deleted")
+	// ErrDeliveryRemovalStale is returned for the removal of an environment's last app
+	// rendered from a release that is no longer the environment's ACTIVE one, or before a
+	// change of configuration (migration delivery_remove_app). Rendering it again from the
+	// environment as it is now can succeed.
+	ErrDeliveryRemovalStale = errors.New("the removal was rendered from a release or configuration the environment no longer has")
 	// ErrDeliveryWorkerCallNotAlone is returned when the worker calls a delivery function
 	// in a transaction that already wrote or locked a row. Each of the worker's calls runs
 	// in a transaction of its own (migration 000098), so that no call holds a command or a

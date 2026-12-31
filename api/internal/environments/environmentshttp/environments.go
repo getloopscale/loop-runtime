@@ -169,6 +169,24 @@ type EnvironmentHandler struct {
 	deletions    EnvironmentDeletions // records DELETE as a project deletion of the environment (#1031)
 	gitopsPaths  GitOpsPathPreparer   // optional: nil leaves the directory to the first release
 	readiness    EnvReadinessLookup   // optional: nil leaves replicas_ready out of List
+	emptiness    EnvEmptinessLookup   // optional: nil never answers an environment Empty
+}
+
+// EnvironmentStatusEmpty is the status of an environment whose last app was removed: it is
+// alive and serves nothing until the next deploy (#1999).
+const EnvironmentStatusEmpty = "empty"
+
+// EnvEmptinessLookup tells whether an environment's last app was removed
+// (store.PostgresDeliveryOutbox.EnvironmentEmpty). With no project named, every environment of
+// the name must be Empty.
+type EnvEmptinessLookup interface {
+	EnvironmentEmpty(ctx context.Context, tenantID, project, environment string) (bool, error)
+}
+
+// WithEmptiness makes Get answer status "empty" for an environment whose last app was removed.
+func (h *EnvironmentHandler) WithEmptiness(l EnvEmptinessLookup) *EnvironmentHandler {
+	h.emptiness = l
+	return h
 }
 
 // GitOpsPathPreparer writes the directory the Argo CD Application of an
@@ -643,6 +661,18 @@ func (h *EnvironmentHandler) Get(w http.ResponseWriter, r *http.Request) {
 	if detail == nil {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.NewEnvironmentNotFound(name))
 		return
+	}
+	if h.emptiness != nil {
+		empty, err := h.emptiness.EnvironmentEmpty(ctx, uc.TenantID, project, name)
+		if err != nil {
+			slog.Error("failed to read whether the environment is empty",
+				"tenant_id", uc.TenantID, "project", project, "environment", name, "error", err.Error())
+			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+			return
+		}
+		if empty {
+			detail.Status = EnvironmentStatusEmpty
+		}
 	}
 
 	httpio.WriteJSON(w, http.StatusOK, detail)

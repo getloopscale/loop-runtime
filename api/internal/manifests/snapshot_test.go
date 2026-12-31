@@ -529,3 +529,20 @@ func TestSnapshotLongCustomDomainFitsThePerRootLimit(t *testing.T) {
 		}
 	}
 }
+
+// The snapshot of a removal holds no unit and no object, and says so with empty lists: the
+// cell reads null roots as a malformed snapshot, not as an empty revision.
+func TestTheEmptySnapshotHoldsEmptyLists(t *testing.T) {
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(EmptySnapshot(), &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"roots", "objects"} {
+		if string(got[field]) != "[]" {
+			t.Errorf("%s is %s, want []", field, got[field])
+		}
+	}
+	if string(got["schemaVersion"]) != fmt.Sprint(SnapshotSchemaVersion) {
+		t.Errorf("schemaVersion is %s, want %d", got["schemaVersion"], SnapshotSchemaVersion)
+	}
+}

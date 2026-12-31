@@ -101,3 +101,23 @@ func TestADomainRequestCarriesTheCanonicalList(t *testing.T) {
 		t.Fatalf("the canonical list: %v, want it accepted", err)
 	}
 }
+
+// The removal of the last app carries the empty snapshot it was rendered with at request
+// time, with or without a renderer: nothing renders it later. One with no snapshot, or none
+// of the release it was rendered from, is refused before the database.
+func TestARemovalCarriesItsSnapshotAndRelease(t *testing.T) {
+	for _, o := range []*PostgresDeliveryOutbox{{}, {RendersStartingOperations: true}} {
+		if _, _, _, err := o.validateRequest("request", requestOf(ports.DeliveryOperationRemoveApp)); err != nil {
+			t.Fatalf("a removal with its snapshot and release (renderer %v): %v, want it accepted", o.RendersStartingOperations, err)
+		}
+		noSnapshot := requestOf(ports.DeliveryOperationRemoveApp)
+		noSnapshot.Snapshot = nil
+		noRelease := requestOf(ports.DeliveryOperationRemoveApp)
+		noRelease.ReleaseID = ""
+		for name, in := range map[string]ports.DeliveryOperationRequest{"no snapshot": noSnapshot, "no release": noRelease} {
+			if _, _, _, err := o.validateRequest("request", in); !errors.Is(err, ports.ErrDeliveryInvalidRequest) {
+				t.Errorf("a removal with %s (renderer %v): %v, want ErrDeliveryInvalidRequest", name, o.RendersStartingOperations, err)
+			}
+		}
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/health/healthhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/promotehttp"
+	"github.com/getloopscale/loop-runtime/api/internal/release/releasehttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/rollbackhttp"
 )
 
@@ -31,6 +32,7 @@ func TestDeployRoutesRefuseWhileArgoCDIsDown(t *testing.T) {
 		BuildHandler:       &buildshttp.BuildHandler{},
 		RollbackHandler:    &rollbackhttp.RollbackHandler{},
 		PromoteHandler:     &promotehttp.PromoteHandler{},
+		AppRemovalHandler:  &releasehttp.AppRemovalHandler{},
 	}
 	r := chi.NewRouter()
 	ch := newRouteChains(cfg)

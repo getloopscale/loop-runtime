@@ -43,6 +43,21 @@ SELECT EXISTS (
 -- a request with a snapshot rendered now carries. Raises LD001 or LD006.
 SELECT delivery_configuration_version(@tenant_id::text, @environment_uid::uuid)::bigint AS configuration_version;
 
+-- name: DeliveryEnvironmentsEmptiness :many
+-- The live environments of the name registered for delivery, of the project when one is named,
+-- in the tenant the session is scoped to, and whether each one is Empty (migration
+-- delivery_remove_app): the newest succeeded operation that carries a release is a remove_app.
+-- A deploy, rollback or promote that succeeds after it serves a release again.
+SELECT e.project_id, COALESCE((
+    SELECT o.operation_kind = 'remove_app' FROM delivery_operations o
+    WHERE o.tenant_id = e.tenant_id AND o.environment_uid = e.environment_uid
+      AND o.state = 'succeeded' AND o.release_id IS NOT NULL
+    ORDER BY o.revision DESC LIMIT 1), false)::boolean AS empty
+FROM delivery_environments e
+WHERE e.tenant_id = @tenant_id AND e.environment = @environment AND e.deleted_at IS NULL
+  AND (@project_id::text = '' OR e.project_id = @project_id::text)
+ORDER BY e.project_id;
+
 -- name: LastActiveDeliveryRelease :one
 -- The release a rollback "to the previous release" of an environment registered for delivery
 -- brings back: the release of the environment's succeeded operation of the highest revision

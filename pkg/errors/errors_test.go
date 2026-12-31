@@ -321,6 +321,7 @@ func TestNoInternalTermsInErrorMessages(t *testing.T) {
 		ErrSourceUploadFailed, ErrPlatformDegraded, ErrDeployServiceAuthFailed,
 		ErrSyncOperationInProgress,
 		ErrReplicasExceedPlan, ErrScalingAmbiguous, // B15
+		ErrOperationInProgress, ErrRemovalStale, ErrAppNotFound, ErrAppNotLast, ErrAppRemovalNotSupported,
 	}
 
 	for _, e := range allErrors {

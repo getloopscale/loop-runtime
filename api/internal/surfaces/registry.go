@@ -153,6 +153,8 @@ const (
 	Rollback = "rollback"
 	// Promote moves a release between environments.
 	Promote = "promote"
+	// AppRemoval removes an environment's last app, which leaves it Empty (#1999).
+	AppRemoval = "app_removal"
 	// Teams is team membership management.
 	Teams = "teams"
 	// TenantDeletion is soft-delete and restore of a tenant. It is recorded

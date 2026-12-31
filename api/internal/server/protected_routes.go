@@ -392,6 +392,12 @@ func registerReleaseRoutes(r chi.Router, cfg Config, ch routeChains) {
 		"no database — comes from `orchDeps`") {
 		r.With(ch.limited(audited("release.promoted", "release"), ch.standing)...).Post("/api/v1/projects/{name}/promote", ch.deployPath(http.HandlerFunc(cfg.PromoteHandler.Create)).ServeHTTP)
 	}
+	// Removing an app frees what it used, so it is open to a tenant whose billing standing
+	// blocks new deploys.
+	if surfaces.Recorded(cfg.Surfaces, surfaces.AppRemoval, cfg.AppRemovalHandler != nil,
+		"no database — comes from `orchDeps`") {
+		r.With(ch.limited(audited("app.removed", "app"))...).Delete("/api/v1/projects/{name}/environments/{env}/apps/{app}", cfg.AppRemovalHandler.RemoveApp)
+	}
 }
 
 func registerTeamRoutes(r chi.Router, cfg Config, ch routeChains) {

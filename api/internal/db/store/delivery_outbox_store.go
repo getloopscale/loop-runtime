@@ -80,6 +80,9 @@ var supportedDeliveryOperations = map[ports.DeliveryOperationKind]bool{
 // LD020 is an environment that left Serving after a database restore (migration 000104).
 // LD040 is a revision of an environment whose deletion is recorded, and LD043 the failure
 // of one of its retirements, which end only by their confirmation (migration delivery_environment_deletion).
+// LD044 is a removal of the last app rendered from what the environment no longer has, and
+// LD003 also refuses a removal while another operation is in flight or pending (migration
+// delivery_remove_app).
 var deliveryFunctionErrors = map[string]error{
 	"LD001": ports.ErrDeliveryEnvironmentNotFound,
 	"LD002": ports.ErrDeliveryOperationConflict,
@@ -95,6 +98,7 @@ var deliveryFunctionErrors = map[string]error{
 	"LD039": ports.ErrDeliveryConfigurationChanged,
 	"LD040": ports.ErrDeliveryEnvironmentDeleting,
 	"LD043": ports.ErrDeliveryOperationNotSupported,
+	"LD044": ports.ErrDeliveryRemovalStale,
 }
 
 // deliveryError wraps err with what failed, and with the outbox's own error when a
@@ -202,6 +206,28 @@ func (o *PostgresDeliveryOutbox) LastActiveRelease(ctx context.Context, q db.DBT
 		return "", false, deliveryError("read the last active release of "+environmentUID, err)
 	}
 	return id, true, nil
+}
+
+// EnvironmentEmpty reports, on the tenant scoped pool, whether the environment of the name
+// is Empty: its last app was removed, so it is alive and serves nothing (migration
+// delivery_remove_app). With no project named, every live environment of the name counts and
+// all of them must be Empty. An environment not registered for delivery is never Empty.
+func (o *PostgresDeliveryOutbox) EnvironmentEmpty(ctx context.Context, tenantID, projectID, environment string) (bool, error) {
+	if tenantID == "" || environment == "" {
+		return false, fmt.Errorf("delivery outbox: whether %s/%s is empty: no tenant or environment: %w", projectID, environment, ports.ErrDeliveryInvalidRequest)
+	}
+	rows, err := generated.New().DeliveryEnvironmentsEmptiness(ctx, db.Generated(o.DB), generated.DeliveryEnvironmentsEmptinessParams{
+		TenantID: tenantID, Environment: environment, ProjectID: projectID,
+	})
+	if err != nil {
+		return false, deliveryError("read whether "+projectID+"/"+environment+" is empty", err)
+	}
+	for _, row := range rows {
+		if !row.Empty {
+			return false, nil
+		}
+	}
+	return len(rows) > 0, nil
 }
 
 // RecordRevision records the next revision of the environment and the command that
