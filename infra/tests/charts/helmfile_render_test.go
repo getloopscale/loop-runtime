@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -106,7 +107,7 @@ func helmfileRunResult(t *testing.T, extraEnv []string, args ...string) (stdout,
 	full = append(full, "--skip-deps", args[len(args)-1])
 	cmd := exec.Command("helmfile", full...)
 	cmd.Dir = helmfileRoot(t)
-	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.Env = slices.Concat(os.Environ(), extraEnv, chartNetworkEnv(t))
 	// Manifests only: helmfile narrates ("Templating release=...") on stderr, and
 	// that narration is not a YAML document.
 	var errBuf bytes.Buffer
@@ -123,7 +124,7 @@ func helmfileBuildEmbedded(t *testing.T, extraEnv []string, args ...string) (std
 	full := append(append([]string{}, args...), "--state-values-set", "ociChartCopies="+ociChartCopies, "build", "--embed-values")
 	cmd := exec.Command("helmfile", full...)
 	cmd.Dir = helmfileRoot(t)
-	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.Env = slices.Concat(os.Environ(), extraEnv, chartNetworkEnv(t))
 	var errBuf bytes.Buffer
 	cmd.Stderr = &errBuf
 	_, err = cmd.Output()

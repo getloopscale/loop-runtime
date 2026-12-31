@@ -96,9 +96,16 @@ func TestStagingSeedsTheThirdPartyCredentialsFromTheHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loop := regexp.MustCompile(`for name in ([a-z -]+); do\s+kept=/etc/loop-runtime-staging/\$name\.json`).FindStringSubmatch(string(data))
+	if !strings.Contains(string(data), "-- bash infra/staging/host-secrets.sh\n") {
+		t.Fatal("taskfiles/staging.yml does not run infra/staging/host-secrets.sh")
+	}
+	script, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "staging", "host-secrets.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop := regexp.MustCompile(`(?m)^names=\(([a-z -]+)\)$`).FindStringSubmatch(string(script))
 	if loop == nil {
-		t.Fatal("taskfiles/staging.yml seeds no secret from /etc/loop-runtime-staging")
+		t.Fatal("infra/staging/host-secrets.sh names no secret to seed from the host")
 	}
 	for _, want := range []string{"ghcr-pull", "resend", "stripe"} {
 		if !strings.Contains(" "+loop[1]+" ", " "+want+" ") {

@@ -200,6 +200,16 @@ func (r *reuseRepo) env() []string {
 // observed paths and a watch status.
 func (r *reuseRepo) record(t *testing.T, scripts, job, check, status string, observed []string, goSpecs ...string) []byte {
 	t.Helper()
+	var extra []string
+	for _, spec := range goSpecs {
+		extra = append(extra, "--go", spec)
+	}
+	return r.recordWith(t, scripts, job, check, status, observed, extra...)
+}
+
+// recordWith is record with the arguments after --out given as they are.
+func (r *reuseRepo) recordWith(t *testing.T, scripts, job, check, status string, observed []string, extra ...string) []byte {
+	t.Helper()
 	tmp := t.TempDir()
 	out := filepath.Join(tmp, "observed")
 	if err := os.WriteFile(out, []byte(strings.Join(observed, "\n")+"\n"), 0o644); err != nil {
@@ -210,9 +220,7 @@ func (r *reuseRepo) record(t *testing.T, scripts, job, check, status string, obs
 	}
 	args := []string{filepath.Join(scripts, "ci_job_inputs.py"), "record", "--job", job, "--check-name", check,
 		"--root", r.dir, "--observed", out, "--out", filepath.Join(tmp, "record.json")}
-	for _, spec := range goSpecs {
-		args = append(args, "--go", spec)
-	}
+	args = append(args, extra...)
 	cmd := exec.Command("python3", args...)
 	cmd.Env = r.env()
 	if output, err := cmd.CombinedOutput(); err != nil {
@@ -618,6 +626,34 @@ func TestReusableJobsRecordWhatTheyRead(t *testing.T) {
 		}
 		if steps[record].If != "" && s.workflow == "ci.yml" {
 			t.Errorf("%s %s: the record has a condition %q", s.workflow, s.job, steps[record].If)
+		}
+	}
+}
+
+// A record told the run is not reusable says so, with the reason, over a complete watch: a run
+// scoped to a merge group's changes says it this way, since the watch's status file is the
+// watcher's and the job may not write it.
+func TestARecordToldItIsNotReusableIsIncomplete(t *testing.T) {
+	r := newReuseRepo(t)
+	scripts := reuseScripts(t, "", "", "")
+	for _, c := range []struct {
+		extra    []string
+		complete bool
+		reason   string
+	}{
+		{nil, true, ""},
+		{[]string{"--not-reusable", "scoped to the merge group's changes"}, false, "scoped to the merge group's changes"},
+	} {
+		var body struct {
+			Complete bool   `json:"complete"`
+			Reason   string `json:"reason"`
+		}
+		raw := r.recordWith(t, scripts, "tenant-isolation", tenantCheck, "complete", reuseObserved, append([]string{"--go", "api|off||./a/"}, c.extra...)...)
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Complete != c.complete || body.Reason != c.reason {
+			t.Errorf("record with %q: complete=%v reason=%q, want complete=%v reason=%q", c.extra, body.Complete, body.Reason, c.complete, c.reason)
 		}
 	}
 }

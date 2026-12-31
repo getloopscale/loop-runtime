@@ -20,7 +20,9 @@
 set -euo pipefail
 [ $# = 2 ] || { echo "usage: gate-mutants.sh reach|plan <root>" >&2; exit 2; }
 cmd=$1 root=$(cd "$2" && pwd)
-list=$root/node_modules/.gate-changed-files
+# GATE_CHANGED_FILES names another list, one path per line, as the merge queue gives it
+# (.github/scripts/scoped_mutants.sh).
+list=${GATE_CHANGED_FILES:-$root/node_modules/.gate-changed-files}
 [ -f "$list" ] || { echo "gate-mutants.sh: no list of the files the head changes ($list)" >&2; exit 2; }
 
 reach() {

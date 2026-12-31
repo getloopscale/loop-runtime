@@ -14,6 +14,21 @@ set -euo pipefail
 
 log() { printf 'cell-middlewares: %s\n' "$*" >&2; }
 
+# `cell-middlewares.sh versions <cell context>...`: each cell's traefik middlewares with their
+# resource versions, failing when rate-limit is missing. The deploy hands it to on-change.sh as a
+# probe, so a middleware changed or removed outside the deploy is applied again.
+if [[ "${1:-}" == versions ]]; then
+  shift
+  (( $# > 0 )) || { log "usage: $0 versions <cell context>..."; exit 2; }
+  for cell in "$@"; do
+    kubectl --context "$cell" -n traefik get middleware rate-limit -o name >/dev/null
+    versions="$(kubectl --context "$cell" -n traefik get middleware \
+      -o 'jsonpath={range .items[*]}{.metadata.name}={.metadata.resourceVersion} {end}')"
+    printf '%s %s\n' "$cell" "$versions"
+  done
+  exit 0
+fi
+
 (( $# > 1 )) || { log "usage: $0 <environment values file> <cell context>..."; exit 2; }
 env_file=$1
 shift

@@ -27,6 +27,13 @@ those files are in the key. A later job with the same key finds that artifact th
       Print `recordable=true` when the watch of OUT is complete and every tracked file or
       directory the checks opened is in the key. Exit 1, naming them, when one is not: the key
       misses an input, so it would reuse a result it must not.
+  formal_group_inputs.py touched --inputs FILE --changed CHANGES
+      Print `touched=true` when the changes ("<status>\t<path>" lines, git's A, M and D) reach an
+      input of the job's key: one of its files, the file of a workflow block, or the names of a
+      directory in it (a file added or removed right inside it). `touched=false` otherwise: in a
+      merge group, such a job checks nothing and records that the lot left it untouched. The
+      runtime is no file a lot changes; the nightly run checks every group on the runner of
+      the day.
 """
 
 import argparse
@@ -287,6 +294,24 @@ def verify_command(args):
     return 0
 
 
+def touched_command(args):
+    with open(args.inputs, encoding="utf-8") as f:
+        body = json.load(f)
+    keys = {k for g in body["groups"].values() for k in g["inputs"]}
+    paths = {k[2:] for k in keys if k.startswith("p:")} | {k[2:].split("#", 1)[0] for k in keys if k.startswith("b:")}
+    with open(args.changed, encoding="utf-8") as f:
+        for line in f:
+            status, _, path = line.rstrip("\n").partition("\t")
+            if not path:
+                continue
+            if path in paths or (status in ("A", "D") and os.path.dirname(path) in paths):
+                print(f"{path} ({status}) is an input of {' '.join(body['groups'])}", file=sys.stderr)
+                print("touched=true")
+                return 0
+    print("touched=false")
+    return 0
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog="formal_group_inputs.py")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -300,9 +325,12 @@ def main(argv):
     verify.add_argument("--inputs", required=True)
     verify.add_argument("--observed", required=True)
     verify.add_argument("--root", required=True)
+    touched = commands.add_parser("touched")
+    touched.add_argument("--inputs", required=True)
+    touched.add_argument("--changed", required=True)
     args = parser.parse_args(argv[1:])
     try:
-        return {"find": find_command, "verify": verify_command}[args.command](args)
+        return {"find": find_command, "verify": verify_command, "touched": touched_command}[args.command](args)
     except (Unreadable, ci_job_inputs.Incomplete) as err:
         print(f"::error::{err}", file=sys.stderr)
         return 1

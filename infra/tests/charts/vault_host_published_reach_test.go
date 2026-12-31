@@ -59,21 +59,8 @@ func mustRead(t *testing.T, p string) string {
 // helmfile for the vault-local environment and returns the combined YAML.
 func renderVaultHelmfileOpenbao(t *testing.T) string {
 	t.Helper()
-	root := repoRoot(t)
-	cmd := exec.Command(
-		"helmfile",
-		"-f", "infra/helmfile/secrets.helmfile.yaml.gotmpl",
-		"-e", "vault-local",
-		"--selector", "name=openbao",
-		"template",
-	)
-	cmd.Dir = root
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		_, howToRead := ClassifyRenderFailure(string(out))
-		t.Fatalf("helmfile template failed: %v\n%s\n\n%s", err, truncate(string(out), 1200), howToRead)
-	}
-	return string(out)
+	// The openbao chart is read from its fetched package, never downloaded (#2006).
+	return renderThirdPartyRelease(t, "secrets.helmfile.yaml.gotmpl", "vault-local", "openbao")
 }
 
 // extractServiceBlock returns the YAML block for the named Service from

@@ -1,0 +1,1 @@
+Core no longer deletes the namespace of an environment on a cell that delivers by operator and leaves it to the cell operator's retirement, which the delivery policies let finish the namespace's deletes (#2030)

@@ -160,6 +160,7 @@ jobs:
       shadow_tenant_isolation: ${{ steps.verdict.outputs.shadow_tenant_isolation }}
       shadow_operator_admission: ${{ steps.verdict.outputs.shadow_operator_admission }}
       shadow_operator_kind: ${{ steps.verdict.outputs.shadow_operator_kind }}
+      changed: ${{ steps.changes.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # A stalled clone fails here, not at the job timeout (#1603).
@@ -184,6 +185,16 @@ jobs:
           JOB_REUSE: ${{ vars.CI_JOB_REUSE }}
           REPO_DIR: .
         run: python3 .github/scripts/ci_prior_verdict.py >> "$GITHUB_OUTPUT"
+      # The files the merge group changes, for the jobs that run their mutants and TLA+ models
+      # only where the lot reaches (scoped_mutants.sh, formal_group_inputs.py touched). Empty
+      # outside a merge group and on any doubt, and then everything runs.
+      - id: changes
+        if: github.event_name == 'merge_group'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: bash .github/scripts/merge_group_changes.sh >> "$GITHUB_OUTPUT"
 
   # A pull request that changes preprod's image pins: each public image exists and this
   # repository's are the newest builds. Only there: a build published after the pins must not
@@ -599,17 +610,22 @@ jobs:
           fi
           python3 -c 'import yaml'
 
-      # The chart tests render every third-party chart the helmfiles pin, downloaded from its
-      # upstream repository (third_party_charts_render_test.go). A version that is already
-      # here is not downloaded again.
+      # The chart tests render every third-party chart the helmfiles pin and download none
+      # (third_party_charts_render_test.go, #2006). chart-mirror.sh fetch writes each package
+      # first, read from our public GHCR mirrors and checked against the sha256
+      # preprod.charts.lock records. A package already here that matches the lock is kept.
       - id: charts
         name: Cache the third-party charts
         if: startsWith(matrix.shard, 'infra')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/third-party-charts
-          key: third-party-charts-${{ hashFiles('loop-runtime/infra/helmfile/*.helmfile.yaml.gotmpl', 'loop-runtime/infra/helm/*/Chart.lock') }}
+          key: third-party-charts-${{ hashFiles('loop-runtime/infra/helmfile/environments/preprod.charts.lock') }}
           restore-keys: third-party-charts-
+      - name: Fetch the locked third-party charts
+        if: startsWith(matrix.shard, 'infra')
+        working-directory: loop-runtime
+        run: bash infra/staging/chart-mirror.sh fetch "${HOME}/.cache/third-party-charts"
 
       # Without the `live` tag only the offline tests of the journeys run: they check the
       # probe app and the client the staging journeys use, so a broken fixture fails here
@@ -656,10 +672,15 @@ jobs:
       # helm:test). No workflow ran them, and a chart change that broke one merged green
       # (#1076). -p 1: each package runs `helm dep update`, and helm processes run side by side
       # contend for helm's cache.
+      # Without the network, as the chart shards below (#2006): built first, so go downloads
+      # no module under the block.
       - name: Render the charts
         if: matrix.shard == 'infra'
         working-directory: loop-runtime/infra/tests
-        run: go test -tags helm_render -count=1 -p 1 ./helm/...
+        run: |
+          set -euo pipefail
+          go test -tags helm_render -count=1 -run '^$' ./helm/...
+          bash ../../.github/scripts/without_network.sh go test -tags helm_render -count=1 -p 1 ./helm/...
 
       # -v prints each top-level test's time, which -update-ci-shards reads to split the list
       # again (.github/scripts/package_shard.sh). One step per package, so each go test line
@@ -689,7 +710,13 @@ jobs:
           tests="$(bash ../../.github/scripts/package_shard.sh tests charts/testdata/ci-shards.tsv "${PACKAGE_SHARD}")"
           log="${RUNNER_TEMP}/package-shard.log"
           rc=0
-          go test -count=1 -v -run "${tests}" ./charts/ >"${log}" 2>&1 || rc=$?
+          # The chart tests download nothing (#2006): they run without the network, after a
+          # build that needs it for the modules. The operators install contract lists the
+          # packages of the operators module (go list -deps), so its modules are fetched here
+          # too: a merge group reads only main's cache and had none of them (baf10b3fb).
+          go test -count=1 -run '^$' ./charts/
+          go -C ../../operators mod download
+          bash ../../.github/scripts/without_network.sh go test -count=1 -v -run "${tests}" ./charts/ >"${log}" 2>&1 || rc=$?
           bash ../../.github/scripts/package_shard.sh report "${log}" "charts shard ${PACKAGE_SHARD}"
           exit "${rc}"
 
@@ -906,10 +933,21 @@ jobs:
           # The workflow run guards' mutants each migrate a database of their own with it
           # (TestWorkflowRunGuardsAreEachHeldByATest).
           LOOP_RUNTIME_MIGRATE_BIN: ${{ runner.temp }}/migrate/migrate
+          # In a merge group the workflow run guards' mutants run only when the lot changes a
+          # migration or an integration test (scoped_mutants.sh api-guards); the nightly run
+          # runs them always.
+          CHANGED: ${{ needs.prior-verdict.outputs.changed }}
         working-directory: loop-runtime/api
         run: |
           set -euo pipefail
-          go test ./tests/integration/ -count=1 -v
+          changes=all
+          if [ -n "$CHANGED" ]; then changes=$(mktemp) && jq -r '.[]' <<<"$CHANGED" >"$changes"; fi
+          skip=()
+          if [ "$(bash ../.github/scripts/scoped_mutants.sh api-guards "$changes")" = skip ]; then
+            echo "::notice::the merge group changes no migration and no integration test; the nightly run runs the workflow run guards' mutants"
+            skip=(-skip '^TestWorkflowRunGuardsAreEachHeldByATest$')
+          fi
+          go test ./tests/integration/ -count=1 -v "${skip[@]}"
 
       # The api packages whose tests need PostgreSQL ask servicetest for it; listing the
       # service here makes a missing URL fail them rather than skip, and
@@ -959,11 +997,19 @@ jobs:
         working-directory: loop-runtime
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CHANGED: ${{ needs.prior-verdict.outputs.changed }}
         run: |
           set -euo pipefail
           python3 .github/scripts/ci_job_inputs.py stop "${RUNNER_TEMP}/inputs/observed"
+          # A run scoped to a merge group's changes proved the mutants those changes reach, not
+          # the commit: its record must never be reused. The record is told so; the watch's
+          # status file is the watcher's (root) and read-only here.
+          scoped=()
+          if [ -n "$CHANGED" ]; then
+            scoped=(--not-reusable "scoped to the merge group's changes")
+          fi
           python3 .github/scripts/ci_job_inputs.py record --job tenant-isolation --check-name tenant-isolation \
-            --root . --observed "${RUNNER_TEMP}/inputs/observed" --out "${RUNNER_TEMP}/inputs/record.json" \
+            --root . --observed "${RUNNER_TEMP}/inputs/observed" --out "${RUNNER_TEMP}/inputs/record.json" "${scoped[@]}" \
             --go 'api|on||./tests/integration/ ./internal/db/... ./internal/lock/... ./internal/gitops/' \
             --go 'cmd/loop-runtime-ops|on||.'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1500,6 +1546,17 @@ jobs:
         working-directory: loop-runtime/operators/internal/releaseapply
         run: go run ./genpublished -check
 
+      # In a merge group, the mutants run only for the packages whose mutants read a file the
+      # lot changes (scoped_mutants.sh); everywhere else, and the nightly run, all of them.
+      - name: Files the merge group changes
+        env:
+          CHANGED: ${{ needs.prior-verdict.outputs.changed }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CHANGED" ]; then echo "CHANGES=all" >>"$GITHUB_ENV"; exit 0; fi
+          jq -r '.[]' <<<"$CHANGED" >"${RUNNER_TEMP}/changed"
+          echo "CHANGES=${RUNNER_TEMP}/changed" >>"$GITHUB_ENV"
+
       - name: Admission tests
         working-directory: loop-runtime/operators
         env:
@@ -1509,7 +1566,15 @@ jobs:
         run: |
           set -euo pipefail
           read -ra packages <<<"${PACKAGES}"
-          go test -count=1 -v ${RUN:+-run "${RUN}"} "${packages[@]}"
+          # One go test per line of the plan: "<skip pattern>|<packages>".
+          plan=$(bash ../.github/scripts/scoped_mutants.sh operators .. "${CHANGES:?the changes of the merge group, or all}" "${RUN:--}" "${packages[@]}")
+          rc=0
+          while IFS='|' read -r skip listed; do
+            [ -n "$listed" ] || continue
+            read -ra group <<<"${listed}"
+            go test -count=1 -v ${RUN:+-run "${RUN}"} ${skip:+-skip "${skip}"} "${group[@]}" || rc=1
+          done <<<"$plan"
+          exit "$rc"
 
       - name: Record what the job read
         working-directory: loop-runtime
@@ -1520,8 +1585,15 @@ jobs:
         run: |
           set -euo pipefail
           python3 .github/scripts/ci_job_inputs.py stop "${RUNNER_TEMP}/inputs/observed"
+          # A run scoped to a merge group's changes proved the mutants those changes reach, not
+          # the commit: its record must never be reused. The record is told so; the watch's
+          # status file is the watcher's (root) and read-only here.
+          scoped=()
+          if [ "${CHANGES:?the changes of the merge group, or all}" != all ]; then
+            scoped=(--not-reusable "scoped to the merge group's changes")
+          fi
           python3 .github/scripts/ci_job_inputs.py record --job operator-admission --check-name "${CHECK_NAME}" \
-            --root . --observed "${RUNNER_TEMP}/inputs/observed" --out "${RUNNER_TEMP}/inputs/record.json" \
+            --root . --observed "${RUNNER_TEMP}/inputs/observed" --out "${RUNNER_TEMP}/inputs/record.json" "${scoped[@]}" \
             --go "operators|off||${PACKAGES}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1847,6 +1919,9 @@ jobs:
       # formal.yml finds the result of an earlier run with the same inputs.
       actions: read
     uses: ./.github/workflows/formal.yml
+    with:
+      # The merge group's changes: formal.yml checks only the groups they reach.
+      changed: ${{ github.event_name == 'merge_group' && needs.prior-verdict.outputs.changed || '' }}
 
   # The operator guards that need real controllers (cert-manager, Traefik, the Argo
   # analysis controller), against a kind cell, through operator-apply-kind.yml: on a pull
@@ -1922,6 +1997,31 @@ jobs:
       # The answers of formal.yml's jobs are the names of this run's formal-shadow-* artifacts.
       actions: read
     steps:
+      # The nightly run (ci-reuse-audit.yml dispatches this workflow on develop with
+      # reuse_audit) runs every mutant and every group of the quick TLA+ models, where the merge
+      # queue runs only those its lot reaches. A failure of their jobs opens an issue, or
+      # comments on the open one (.github/scripts/nightly_failures.sh).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'workflow_dispatch' && inputs.reuse_audit
+        # A stalled clone fails here, not at the job timeout (#1603).
+        timeout-minutes: 2
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Open or update the issue of a failed night
+        if: github.event_name == 'workflow_dispatch' && inputs.reuse_audit
+        env:
+          TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: |
+            tenant-isolation|${{ needs.tenant-isolation.result }}
+            operator-admission|${{ needs.operator-admission.result }}
+            formal-models|${{ needs.formal-models.result }}
+        run: bash .github/scripts/nightly_failures.sh
       - name: Hold each answer to the job's result
         env:
           TOKEN: ${{ github.token }}

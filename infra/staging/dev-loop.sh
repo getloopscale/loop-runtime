@@ -430,23 +430,41 @@ for c in "${components[@]}"; do
 done
 mark "rolled out"
 
-# The journey, from the commit under test, with validate's status calls answered by the stub.
+# The journey, from the commit under test, with validate's GitHub calls answered by the stub. A
+# write (a status, an alarm issue, its comment, its closing) stays in the stub's log, so the round
+# writes nothing to GitHub. A read goes to GitHub with the caller's own headers and comes back as
+# GitHub answered it: validate's prepare reads the open alarm issues before it clears the
+# openai-key alarm (alarm.sh check-openai-key, #2029), and an impact round reads the fixture's
+# installation.
 mkdir -p "$work/state/logs"
 if ! $dry; then
   python3 -c '
-import http.server, sys
+import http.server, sys, urllib.error, urllib.request
+upstream = sys.argv[3].rstrip("/")
 log = open(sys.argv[2], "a", buffering=1)
 class Stub(http.server.BaseHTTPRequestHandler):
-    def do_POST(self):
+    def write(self):
         size = int(self.headers.get("Content-Length") or 0)
-        log.write(self.path + " " + self.rfile.read(size).decode(errors="replace") + "\n")
-        self.send_response(201); self.send_header("Content-Type", "application/json"); self.end_headers()
+        log.write(self.command + " " + self.path + " " + self.rfile.read(size).decode(errors="replace") + "\n")
+        self.send_response(201 if self.command == "POST" else 200)
+        self.send_header("Content-Type", "application/json"); self.end_headers()
         self.wfile.write(b"{}")
+    do_POST = do_PATCH = do_PUT = do_DELETE = write
     def do_GET(self):
-        self.send_response(404); self.end_headers()
+        headers = {k: v for k, v in self.headers.items() if k.lower() in ("authorization", "accept", "x-github-api-version")}
+        try:
+            with urllib.request.urlopen(urllib.request.Request(upstream + self.path, headers=headers), timeout=30) as answer:
+                status, kind, body = answer.status, answer.headers.get("Content-Type", "application/json"), answer.read()
+        except urllib.error.HTTPError as refused:
+            status, kind, body = refused.code, refused.headers.get("Content-Type", "application/json"), refused.read()
+        except (urllib.error.URLError, OSError) as failed:
+            status, kind, body = 502, "application/json", ("{\"message\": \"the dev round could not reach %s: %s\"}" % (upstream, failed)).encode()
+        log.write("GET " + self.path + " -> " + str(status) + "\n")
+        self.send_response(status); self.send_header("Content-Type", kind); self.end_headers()
+        self.wfile.write(body)
     def log_message(self, *args): pass
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Stub).serve_forever()
-' "$stub_port" "$work/state/status-calls.log" 6>&- 7>&- 8>&- 9>&- &
+' "$stub_port" "$work/state/status-calls.log" "$github_api" 6>&- 7>&- 8>&- 9>&- &
   stub=$!
   # validate posts its pending status first: the stub must answer before the journey starts.
   for _ in $(seq 50); do

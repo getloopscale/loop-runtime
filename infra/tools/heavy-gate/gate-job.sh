@@ -28,6 +28,10 @@
 #                 head changes: GATE-BLIND for each the gate gave no job of its own (#1976)
 #   mutants-<n>   one of those jobs: a package's mutants, or one MUTATIONTEST_SHARD of them, as
 #                 node_modules/.gate-mutant-parts names it
+#   affected-<module>
+#                 the fast gate's tests of one module: go test of the packages its plan lists in
+#                 node_modules/.gate-affected-parts ("<part> <module> <pattern>..."), without the
+#                 mutants (TestMutationsAreCaught), which the merge queue and the nightly run run
 #   ops, secrets  ci.yml's ops and secrets shards: cmd/loop-runtime-ops but its secret scan,
 #                 and the secret scan of the commits after GATE_BASE (SECRET_SCAN_SINCE)
 #   api-db-0..4   ci.yml's tenant-isolation job against PostgreSQL and Gitea, for a job with a
@@ -86,18 +90,39 @@ docker_tests() {
   go run ./internal/dockertest/list "./$1" || { echo "GATE-BLIND: the Docker tests of $1 cannot be listed" >&2; return 2; }
 }
 
+# fetch_charts: ci.yml's "Fetch the locked third-party charts", into LOOP_RUNTIME_CHART_CACHE: the
+# chart tests download no chart (#2006). Both sides run this script, and a base older than the
+# fetch command downloads its charts in the tests themselves, as its own CI did.
+fetch_charts() {
+  grep -q '^  fetch) ' "$root/infra/staging/chart-mirror.sh" 2> /dev/null || return 0
+  (cd "$root" && bash infra/staging/chart-mirror.sh fetch "$LOOP_RUNTIME_CHART_CACHE") < /dev/null ||
+    { echo "--- FAIL: chart-mirror.sh fetch"; return 1; }
+}
+
 # infra [<package> <shard>]: every shard of unit and charts, or that one shard.
 infra() {
   local pkg shard tests docker r=0 pkgs=${1:-unit charts} only=${2:-}
   cd infra/tests || return 2
   export LOOP_RUNTIME_CHART_CACHE=$root/.chart-cache
+  if [[ " $pkgs " == *" charts "* ]]; then
+    fetch_charts || return 1
+  fi
   for pkg in $pkgs; do
     docker=$(docker_tests "$pkg") || return 2
+    # ci.yml runs the chart shards without the network (#2006); a base older than the script
+    # runs them as its own CI did.
+    blocked=()
+    if [ "$pkg" = charts ] && [ -f ../../.github/scripts/without_network.sh ]; then
+      go test -count=1 -run '^$' "./$pkg/" < /dev/null || { echo "--- FAIL: building ./$pkg/"; return 1; }
+      # As ci.yml: the operators install contract lists the operators module's packages.
+      go -C ../../operators mod download < /dev/null || { echo "--- FAIL: fetching the operators modules"; return 1; }
+      blocked=(bash ../../.github/scripts/without_network.sh)
+    fi
     while read -r shard; do
       [ -z "$only" ] || [ "$shard" = "$only" ] || continue
       tests=$(bash ../../.github/scripts/package_shard.sh tests "$pkg/testdata/ci-shards.tsv" "$shard") || return 2
       echo "=== shard $pkg $shard"
-      go test -count=1 -v -run "$tests" ${docker:+-skip "$docker"} "./$pkg/" < /dev/null || { r=1; echo "--- FAIL: shard $pkg $shard"; }
+      "${blocked[@]}" go test -count=1 -v -run "$tests" ${docker:+-skip "$docker"} "./$pkg/" < /dev/null || { r=1; echo "--- FAIL: shard $pkg $shard"; }
     done < <(awk -F '\t' '!/^#/ { print $1 }' "$pkg/testdata/ci-shards.tsv" | sort -u)
   done
   return $r
@@ -162,6 +187,19 @@ mutant_shard() {
   MUTATIONTEST_SHARD=$shard go test -count=1 -v -run '^TestMutationsAreCaught$' "./$pkg/"
 }
 
+# affected <part>: the packages the fast gate's plan (affected_packages.py fast) lists for the
+# part, in its module. A part the plan does not list is a blind spot, never a pass over nothing.
+affected() {
+  local row module patterns
+  row=$(awk -v j="$1" '$1 == j' "$root/node_modules/.gate-affected-parts" 2> /dev/null) && [ -n "$row" ] ||
+    { echo "GATE-BLIND: $1 is not in node_modules/.gate-affected-parts"; return 2; }
+  read -r _ module patterns <<< "$row"
+  [ -n "$patterns" ] || { echo "GATE-BLIND: the plan lists no package for $1"; return 2; }
+  cd "$module" || return 2
+  # shellcheck disable=SC2086 # the plan's package patterns, one word each
+  go test -count=1 -skip '^TestMutationsAreCaught$' $patterns
+}
+
 # ci.yml's ops shard: every package of cmd/loop-runtime-ops but the secret scan, which the
 # secrets suite runs on the commits after the gate's base, as the secrets shard does.
 ops() {
@@ -177,7 +215,12 @@ ops() {
 infra_helm() {
   cd infra/tests || return 2
   export LOOP_RUNTIME_CHART_CACHE=$root/.chart-cache
-  go test -tags helm_render -count=1 -p 1 ./helm/...
+  if [ -f ../../.github/scripts/without_network.sh ]; then
+    go test -tags helm_render -count=1 -run '^$' ./helm/... || return 1
+    bash ../../.github/scripts/without_network.sh go test -tags helm_render -count=1 -p 1 ./helm/...
+  else
+    go test -tags helm_render -count=1 -p 1 ./helm/...
+  fi
 }
 
 infra_other() {
@@ -215,14 +258,25 @@ infra_package() {
 }
 
 infra_docker() {
-  local pkg docker r=0
+  local pkg docker r=0 blocked
   docker info > /dev/null 2>&1 || { echo "GATE-BLIND: no Docker daemon answers in this job; it needs HEAVY_RUN_DOCKER=1"; return 2; }
   cd infra/tests || return 2
+  export LOOP_RUNTIME_CHART_CACHE=$root/.chart-cache
   for pkg in unit charts; do
     docker=$(docker_tests "$pkg") || return 2
     [ -n "$docker" ] || continue
+    blocked=()
+    if [ "$pkg" = charts ]; then
+      fetch_charts || return 1
+      # Without the network, as in ci.yml's chart shards, built first.
+      if [ -f ../../.github/scripts/without_network.sh ]; then
+        go test -count=1 -run '^$' "./$pkg/" || { echo "--- FAIL: building ./$pkg/"; return 1; }
+        go -C ../../operators mod download || { echo "--- FAIL: fetching the operators modules"; return 1; }
+        blocked=(bash ../../.github/scripts/without_network.sh)
+      fi
+    fi
     echo "=== docker $pkg $docker"
-    go test -count=1 -v -run "$docker" "./$pkg/" || { r=1; echo "--- FAIL: docker $pkg"; }
+    "${blocked[@]}" go test -count=1 -v -run "$docker" "./$pkg/" || { r=1; echo "--- FAIL: docker $pkg"; }
   done
   return $r
 }
@@ -336,6 +390,7 @@ for s in ${GATE_SUITES:-infra pkg api}; do
     ops) (ops) > "$root/$s.log" 2>&1 ;;
     mutants) (mutants) > "$root/$s.log" 2>&1 ;;
     mutants-[0-9]*) (mutant_shard "$s") > "$root/$s.log" 2>&1 ;;
+    affected-*) (affected "$s") > "$root/$s.log" 2>&1 ;;
     # As the pull request the gate stands for: the scan reads a base on that event alone.
     secrets) (cd cmd/loop-runtime-ops && GITHUB_EVENT_NAME=pull_request SECRET_SCAN_SINCE=${GATE_BASE:?the secrets suite needs GATE_BASE} go test -count=1 ./internal/quality/trufflehogscan/) > "$root/$s.log" 2>&1 ;;
     pkg) (cd pkg && go test -count=1 ./...) > "$root/$s.log" 2>&1 ;;

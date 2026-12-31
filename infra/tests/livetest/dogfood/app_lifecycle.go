@@ -754,9 +754,20 @@ func ProbeVariable(ctx context.Context, client *http.Client, appURL, name string
 	return answer, nil
 }
 
-// EnvProbeHeader marks every answer the probe app gives itself (fixtures/env-probe/server.js),
-// so a journey tells it from an answer the edge gave in its place.
-const EnvProbeHeader = "X-Env-Probe"
+// envProbeMark is the field every JSON answer of the probe app carries
+// (fixtures/env-probe/server.js), so a journey tells it from an answer the edge gave in its
+// place. It is in the body, not a header: the staging edge's CloudFront drops the origin's own
+// response headers (#2022).
+const envProbeMark = "env_probe"
+
+// answeredByTheProbe reports whether body is a JSON answer of the probe app.
+func answeredByTheProbe(body []byte) bool {
+	var answer map[string]any
+	if json.Unmarshal(body, &answer) != nil {
+		return false
+	}
+	return answer[envProbeMark] == "answered"
+}
 
 // AppReply is one answer to a request for the deployed app.
 type AppReply struct {
@@ -797,7 +808,7 @@ func AppAnswer(ctx context.Context, client *http.Client, appURL, pathAndQuery st
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	return AppReply{Status: resp.StatusCode, FromApp: resp.Header.Get(EnvProbeHeader) != "", Body: string(raw)}, err
+	return AppReply{Status: resp.StatusCode, FromApp: answeredByTheProbe(raw), Body: string(raw)}, err
 }
 
 // CallApp requests a path of the deployed app and returns the status.

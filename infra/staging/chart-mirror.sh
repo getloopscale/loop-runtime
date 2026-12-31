@@ -39,6 +39,10 @@
 #                           tags helm push wrote under other digests. Our own charts
 #                           (ghcr.io/getloopscale) are private and are not copied. Runs in CI
 #                           (chart-mirror.yml) with CHART_MIRROR_USERNAME and CHART_MIRROR_TOKEN.
+#   chart-mirror.sh fetch <dir>
+#                           writes every third-party package the staging and preprod helmfiles
+#                           install to <dir>, read from our public mirrors and checked against
+#                           preprod.charts.lock, for the chart tests, which never download.
 #   chart-mirror.sh list    prints the upstream charts.
 #
 # The credential goes to helm on stdin, never on a command line. Run from the repository
@@ -395,6 +399,123 @@ digests() {
   log "wrote $DIGESTS"
 }
 
+# fetch <dir> fills <dir> with every third-party chart package the staging and preprod helmfiles
+# install, as <chart>-<version>.tgz, for the chart tests, which download nothing
+# (third_party_charts_render_test.go). A chart from a Helm repository is read from staging's
+# GHCR mirror, one from an OCI registry from CHART_COPIES (the copies share writes) by the
+# source digest the lock records. Each package must match the sha256 of FETCH_LOCK
+# (preprod.charts.lock, the lock staging's mirror is checked against too), so the mirror's tag
+# only names a package and cannot swap it. One already in <dir> with that sha256 is kept, and
+# nothing is read for it. No login: both mirrors are public.
+fetch() {
+  local dest=${1:?usage: chart-mirror.sh fetch <dir>} lock source copies charts tmp
+  local url oci chart version want src got pkg fetched=0 kept=0
+  lock="${FETCH_LOCK:-infra/helmfile/environments/preprod.charts.lock}"
+  copies="${CHART_COPIES:-ghcr.io/getloopscale/charts-by-digest}"
+  [ -f "$lock" ] || fail "$lock is missing: every package fetch writes is checked against it"
+  source=$(ENV_VALUES=infra/helmfile/environments/staging.yaml mirror) || exit 1
+  # Read before the loop: a failure inside a process substitution would not stop the fetch.
+  charts=$(ENV=staging upstream_charts) || exit 1
+  charts+=$'\n'$(ENV=preprod upstream_charts) || exit 1
+  charts=$(sort -u <<<"$charts")
+  mkdir -p "$dest"
+  tmp=$(mktemp -d)
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tmp'" EXIT
+  while read -r url oci chart version; do
+    [ -n "$chart" ] || continue
+    # Our own charts are not third-party, and the chart tests do not render them.
+    case "$url" in ghcr.io/getloopscale/*) continue ;; esac
+    want=$(awk -v c="$chart" -v v="$version" '$1 == c && $2 == v { print $3 }' "$lock")
+    [ -n "$want" ] || fail "$chart $version is not in $lock: run CHART_MIRROR_ENV=preprod chart-mirror.sh lock and review the change"
+    pkg="$dest/$chart-$version.tgz"
+    if [ -f "$pkg" ] && [ "$(sha256sum "$pkg" | awk '{ print $1 }')" = "$want" ]; then
+      kept=$((kept + 1))
+      continue
+    fi
+    rm -rf "${tmp:?}/chart" && mkdir "$tmp/chart"
+    if [ "$oci" = true ]; then
+      src=$(awk -v c="$chart" -v v="$version" '$1 == c && $2 == v { print $4 }' "$lock")
+      [ -n "$src" ] || fail "$chart $version comes from $url, and $lock records no source digest for it: run CHART_MIRROR_ENV=preprod chart-mirror.sh lock and review the change"
+      helm pull "oci://$copies/$chart:$version@$src" --destination "$tmp/chart" >/dev/null ||
+        fail "$chart $version cannot be pulled from $copies@$src"
+    else
+      helm pull "oci://$source/$chart" --version "$version" --destination "$tmp/chart" >/dev/null ||
+        fail "$chart $version cannot be pulled from $source"
+    fi
+    got=$(sha256sum "$tmp"/chart/*.tgz | awk '{ print $1 }') || fail "no package of $chart $version was pulled"
+    [ "$got" = "$want" ] || fail "$chart $version has sha256 $got, but $lock records $want; it was not written"
+    mv "$tmp"/chart/*.tgz "$pkg"
+    fetched=$((fetched + 1))
+  done <<<"$charts"
+  log "$fetched fetched, $kept already in $dest"
+  # The OCI references the helmfiles name, which helmfile build and template pull: staging's
+  # mirror by tag, the copies by tag and by source digest, our own charts by source digest.
+  local recorded=0
+  while read -r url oci chart version; do
+    [ -n "$chart" ] || continue
+    want=$(awk -v c="$chart" -v v="$version" '$1 == c && $2 == v { print $3 }' "$lock")
+    src=$(awk -v c="$chart" -v v="$version" '$1 == c && $2 == v { print $4 }' "$lock")
+    [ -n "$want" ] || fail "$chart $version is not in $lock: run CHART_MIRROR_ENV=preprod chart-mirror.sh lock and review the change"
+    case "$url" in
+      ghcr.io/getloopscale/*)
+        [ -n "$src" ] || continue
+        record_oci "$dest" "$url/$chart" "$src" "$want" ;;
+      *)
+        # Staging's mirror holds the charts staging installs; one only preprod installs is not there.
+        if registry_read "$source/$chart" "manifests/$version" /dev/null 2>/dev/null; then
+          record_oci "$dest" "$source/$chart" "$version" "$want"
+        fi
+        if [ "$oci" = true ]; then
+          record_oci "$dest" "$copies/$chart" "$src" "$want"
+          record_oci "$dest" "$copies/$chart" "$version" "$want"
+        fi ;;
+    esac
+    recorded=$((recorded + 1))
+  done <<<"$charts"
+  log "recorded the OCI references of $recorded charts under $dest/oci"
+}
+
+# registry_read <repository> <manifests/<ref> or blobs/<digest>> <file>: one anonymous read of the
+# OCI distribution API of the repository's registry (GHCR), with the pull token it hands out to
+# anyone for a public package. curl only: the job image of the heavy gate has no oras.
+registry_read() {
+  local host=${1%%/*} name=${1#*/} token
+  token=$(curl -fsS "https://$host/token?scope=repository:$name:pull" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["token"])') || return 1
+  curl -fsSL -o "$3" -H "Authorization: Bearer $token" \
+    -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json" \
+    "https://$host/v2/$name/$2"
+}
+
+# record_oci <dir> <repository> <tag or sha256:digest> <sha256>: writes the manifest of the
+# reference to <dir>/oci/<repository without its host>/manifests/, under the reference and under
+# its digest, and its config and chart layer to <dir>/oci/blobs/<hex>, which the chart tests
+# serve as the registry (chart_registry_proxy_test.go). The chart layer must be the package the
+# lock records.
+record_oci() {
+  local dir=$1 repo=$2 ref=$3 want=$4 path manifest digest config layer blob
+  path="$dir/oci/${repo#*/}/manifests"
+  mkdir -p "$path" "$dir/oci/blobs"
+  manifest=$(mktemp -p "$dir")
+  registry_read "$repo" "manifests/$ref" "$manifest" || fail "the manifest of $repo $ref cannot be read"
+  read -r config layer < <(python3 -I -c '
+import json, sys
+m = json.load(open(sys.argv[1]))
+layers = [l["digest"] for l in m.get("layers", []) if l.get("mediaType") == "application/vnd.cncf.helm.chart.content.v1.tar+gzip"]
+print(m["config"]["digest"], layers[0] if len(layers) == 1 else "-")
+' "$manifest") || fail "the manifest of $repo $ref cannot be decoded"
+  [ "$layer" = "sha256:$want" ] || fail "$repo $ref holds the chart layer $layer, but the lock records sha256:$want; nothing of it was recorded"
+  digest="sha256:$(sha256sum "$manifest" | awk '{ print $1 }')"
+  [[ "$ref" != sha256:* ]] || [ "$digest" = "$ref" ] || fail "$repo answered $ref with a manifest whose digest is $digest"
+  for blob in "$layer" "$config"; do
+    [ -f "$dir/oci/blobs/${blob#sha256:}" ] && continue
+    registry_read "$repo" "blobs/$blob" "$dir/oci/blobs/${blob#sha256:}" || fail "the blob $blob of $repo $ref cannot be read"
+    [ "sha256:$(sha256sum "$dir/oci/blobs/${blob#sha256:}" | awk '{ print $1 }')" = "$blob" ] || fail "the blob $blob of $repo $ref is not what its digest names"
+  done
+  cp "$manifest" "$path/$digest"
+  mv "$manifest" "$path/$ref"
+}
+
 # oras_login_ecr <mirror>: logs oras in to an ECR mirror with the caller's own AWS identity.
 oras_login_ecr() {
   local host="${1%%/*}"
@@ -425,6 +546,7 @@ case "${1:-}" in
   lock) lock ;;
   digests) digests ;;
   share) share ;;
+  fetch) fetch "${2:-}" ;;
   list) upstream_charts ;;
-  *) fail "usage: chart-mirror.sh push|share|lock|digests|login|list" ;;
+  *) fail "usage: chart-mirror.sh push|share|lock|digests|login|list|fetch <dir>" ;;
 esac

@@ -16,6 +16,15 @@
 set -euo pipefail
 : "${EDGE_DB_HOST:?}" "${EDGE_LEGO_DIR:?}"
 : "${DB_CERT_CONTEXT:?}" "${DB_CERT_NAMESPACE:?}" "${DB_CERT_SECRET:?}" "${DB_CERT_POOLER:?}"
+# `db-certificate-secret.sh versions`: the Secret's resource version and the version the pooler
+# was told, failing while either is missing. The staging deploy hands it to on-change.sh as a
+# probe, so the Secret is written again when it or the pooler changed outside the deploy.
+if [ "${1:-}" = versions ]; then
+  kubectl --context "$DB_CERT_CONTEXT" -n "$DB_CERT_NAMESPACE" get secret "$DB_CERT_SECRET" -o 'jsonpath={.metadata.resourceVersion}{"\n"}'
+  kubectl --context "$DB_CERT_CONTEXT" -n "$DB_CERT_NAMESPACE" get pooler "$DB_CERT_POOLER" \
+    -o 'jsonpath={.metadata.annotations.loopscale\.dev/client-tls-version}{"\n"}'
+  exit 0
+fi
 crt="$EDGE_LEGO_DIR/certificates/$EDGE_DB_HOST.crt"
 key="$EDGE_LEGO_DIR/certificates/$EDGE_DB_HOST.key"
 for f in "$crt" "$key"; do

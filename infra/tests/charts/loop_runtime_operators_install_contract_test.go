@@ -184,9 +184,11 @@ func binaryReadDirs(t *testing.T, opsRoot, cmdPath string) []string {
 	t.Helper()
 	cmd := exec.Command("go", "list", "-deps", "./"+cmdPath)
 	cmd.Dir = opsRoot
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("go list -deps ./%s (in %s): %v", cmdPath, opsRoot, err)
+		t.Fatalf("go list -deps ./%s (in %s): %v\n%s", cmdPath, opsRoot, err, stderr.String())
 	}
 	const prefix = "github.com/getloopscale/loop-runtime/operators/"
 	dirs := []string{cmdPath}

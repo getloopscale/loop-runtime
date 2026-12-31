@@ -924,41 +924,48 @@ func TestLogStreamLookback_StartsJustBeforeTheMarkedRequest(t *testing.T) {
 }
 
 // An answer the edge gave in the app's place, such as Traefik's 503 "no available server" in the
-// instant after a release went active, is not the app's answer: only one that carries the
-// probe app's mark is (fixtures/env-probe/server.js).
+// instant after a release went active, is not the app's answer: only one whose body carries the
+// probe app's mark is (fixtures/env-probe/server.js). The mark is in the body because the
+// staging edge's CloudFront drops the origin's own response headers, so a header never reached
+// the journey and every answer of the app read as the edge's (#2022). A JSON answer without
+// the mark, such as an edge's own {"error":"not found"}, is still the edge's.
 func TestAppAnswerTellsTheAppFromTheEdge(t *testing.T) {
-	edge := true
+	answerWith := ""
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if edge {
+		switch answerWith {
+		case "edge":
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = io.WriteString(w, "no available server\n")
-			return
+		case "edge-json":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":"not found"}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":"not found","env_probe":"answered"}`)
 		}
-		w.Header().Set(EnvProbeHeader, "answered")
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"error":"not found"}`)
 	}))
 	defer server.Close()
-	answer, err := AppAnswer(context.Background(), server.Client(), server.URL, "/health")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if answer.Status != http.StatusServiceUnavailable || answer.FromApp {
-		t.Errorf("the edge's answer = %+v, want status 503 not from the app", answer)
-	}
-	if got := answer.String(); got != "HTTP 503 from the edge: no available server" {
-		t.Errorf("the edge's answer reads %q", got)
-	}
-	edge = false
-	answer, err = AppAnswer(context.Background(), server.Client(), server.URL, "/health")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if answer.Status != http.StatusNotFound || !answer.FromApp {
-		t.Errorf("the app's answer = %+v, want status 404 from the app", answer)
-	}
-	if got := answer.String(); got != `HTTP 404 from the app: {"error":"not found"}` {
-		t.Errorf("the app's answer reads %q", got)
+	for _, tc := range []struct {
+		answerWith string
+		status     int
+		fromApp    bool
+		reads      string
+	}{
+		{"edge", http.StatusServiceUnavailable, false, "HTTP 503 from the edge: no available server"},
+		{"edge-json", http.StatusNotFound, false, `HTTP 404 from the edge: {"error":"not found"}`},
+		{"app", http.StatusNotFound, true, `HTTP 404 from the app: {"error":"not found","env_probe":"answered"}`},
+	} {
+		answerWith = tc.answerWith
+		answer, err := AppAnswer(context.Background(), server.Client(), server.URL, "/health")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if answer.Status != tc.status || answer.FromApp != tc.fromApp {
+			t.Errorf("%s: answer = %+v, want status %d, from the app %v", tc.answerWith, answer, tc.status, tc.fromApp)
+		}
+		if got := answer.String(); got != tc.reads {
+			t.Errorf("%s: the answer reads %q, want %q", tc.answerWith, got, tc.reads)
+		}
 	}
 }
 

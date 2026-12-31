@@ -1,0 +1,1 @@
+prod-host: the dashboard runs loop-console develop 4b6c458, which shows an engine without cells (NO_DELIVERY_PLANE) as the install's mode instead of an error. The fix is getloopscale/loop-console#966, for getloopscale/loop-console#965. (#1994)
