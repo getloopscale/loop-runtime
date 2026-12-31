@@ -47,6 +47,10 @@ type Component struct {
 	// that refer to that routes root. RouteDigest identifies them (RouteDigest).
 	Routes      []*unstructured.Unstructured
 	RouteDigest string
+	// AppRoutes are every IngressRoute this pass applied for the routes and domain roots that
+	// refer to the workload, wherever they send requests: a revision that pauses the component
+	// sends each of them to the paused responder (pauseRule).
+	AppRoutes []*unstructured.Unstructured
 	// Health is the release the component is certified for.
 	Health health.Release
 	// Served is what the cell's routers must serve for the component's routes to be proven:
@@ -123,6 +127,16 @@ func (r replicaRule) Evaluate(ctx context.Context, c Component) (health.Result, 
 		return health.Result{Component: c.Name, Role: c.Role, Release: c.Health, Status: health.StatusUnknown, Reason: reason,
 			Message: fmt.Sprintf(format, args...)}, nil
 	}
+	// A component the canonical ScaledObject scales is read against the floor the scale chain
+	// certified: after a resume or another change of its bounds, never before.
+	floor, uncertified, err := r.applier.floorRule(ctx, c, exp.MinReplicas)
+	if err != nil {
+		return health.Result{}, err
+	}
+	if uncertified != nil {
+		return *uncertified, nil
+	}
+	exp.MinReplicas = floor
 	dep := c.Object("Deployment")
 	if dep == nil {
 		return unknown(health.ReasonWorkloadNotFound, "the revision applies no Deployment for %s", c.Name)
@@ -263,6 +277,13 @@ func componentsOf(release *loopruntimev1.EnvironmentRelease, snap celldelivery.S
 			// the one its proof is bound to.
 			if twins := previewRoutesOf(applied[r.Name], svc.GetName()); p.Serving[r.Name] != p.Roots[r.Name] && len(twins) > 0 {
 				c.Routes = twins
+			}
+		}
+		for _, root := range routesOf[r.Name] {
+			for _, o := range applied[root] {
+				if o.GetKind() == "IngressRoute" {
+					c.AppRoutes = append(c.AppRoutes, o)
+				}
 			}
 		}
 		if len(c.Routes) > 0 {
@@ -433,7 +454,19 @@ func (a *Applier) certify(ctx context.Context, release *loopruntimev1.Environmen
 		declared = append(declared, c.Name)
 		res := health.Result{Component: c.Name, Role: c.Role, Release: c.Health, Status: health.StatusUnknown, Reason: health.ReasonUnsupportedRole,
 			Message: fmt.Sprintf("role %s has no rule in this operator", c.Role)}
-		if rule := a.rule(c.Role); rule != nil {
+		// A component the revision pauses is decided by the pause, whatever its role: it is
+		// Paused once the pause is certified, which certifies the revision as Ready does.
+		paused, perr := c.pausedBy()
+		rule := a.rule(c.Role)
+		switch {
+		case perr != nil:
+			rule = nil
+			res = health.Result{Component: c.Name, Role: c.Role, Release: c.Health, Status: health.StatusUnknown,
+				Reason: health.ReasonInvalidExpectation, Message: perr.Error()}
+		case paused:
+			rule = pauseRuleOf{applier: a}
+		}
+		if rule != nil {
 			if c.Owner == nil {
 				return reconcile.Result{}, fmt.Errorf("certify component %s: its root is not on record", c.Name)
 			}
@@ -533,7 +566,8 @@ func componentStatus(c Component, res health.Result, intent loopruntimev1.Releas
 		message = fmt.Sprintf("the rule of %s answered for component %s of %s", c.Name, res.Component, res.Release)
 	}
 	switch state {
-	case loopruntimev1.ComponentReady, loopruntimev1.ComponentProgressing, loopruntimev1.ComponentStalled, loopruntimev1.ComponentUnknown:
+	case loopruntimev1.ComponentReady, loopruntimev1.ComponentProgressing, loopruntimev1.ComponentStalled, loopruntimev1.ComponentUnknown,
+		loopruntimev1.ComponentPaused:
 	default:
 		state, reason, message = loopruntimev1.ComponentUnknown, string(health.ReasonInvalidExpectation), fmt.Sprintf("the rule of %s answered state %q", c.Name, res.Status)
 	}

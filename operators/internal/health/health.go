@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/cli-utils/pkg/kstatus/status"
 
 	"github.com/getloopscale/loop-runtime/operators/third_party/kubernetes/deploymentutil"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
 
 // Role is what a long-running component does, which decides what makes it ready.
@@ -83,6 +84,11 @@ const (
 	// StatusUnknown: what was observed cannot decide; nothing that depends on the component's
 	// health may be decided on it.
 	StatusUnknown Status = "Unknown"
+	// StatusPaused: the revision pauses the component and the pause is certified: no pod of
+	// it runs, the autoscaler holds it at zero and its routes lead to the paused responder. It
+	// is the state the revision declares, not a degradation: a paused component certifies its
+	// revision as a Ready one does.
+	StatusPaused Status = cellapi.ComponentStatePaused
 )
 
 // Reason is why a component is in its status.
@@ -119,6 +125,22 @@ const (
 	ReasonEndpointsServeOtherPods   Reason = "EndpointsServeOtherPods"
 	ReasonEndpointsNotReady         Reason = "EndpointsNotReady"
 	ReasonRouteNotProven            Reason = "RouteNotProven"
+	// ReasonPaused: the pause of the component is certified (StatusPaused).
+	ReasonPaused Reason = cellapi.ComponentReasonPaused
+	// ReasonPauseNotCertified: the revision pauses the component and the scale chain has not
+	// certified the pause yet (scalebounds.Chain.CertifyPause).
+	ReasonPauseNotCertified Reason = "PauseNotCertified"
+	// ReasonPausedPodsRemain: the pause is certified and a pod of the Deployment still runs.
+	ReasonPausedPodsRemain Reason = "PausedPodsRemain"
+	// ReasonRouteNotPaused: the revision pauses the component and a route of it does not lead
+	// to the paused responder alone.
+	ReasonRouteNotPaused Reason = "RouteNotPaused"
+	// ReasonFloorNotCertified: the scale chain has not certified the floor of the component's
+	// ScaledObject yet (scalebounds.Chain.CertifyFloor), so its capacity is not known to hold.
+	ReasonFloorNotCertified Reason = "FloorNotCertified"
+	// ReasonScaleChainUnconfigured: the component is scaled by a ScaledObject and the operator
+	// has no scale chain to certify its pause or its floor with.
+	ReasonScaleChainUnconfigured Reason = "ScaleChainUnconfigured"
 )
 
 // Expectation is what the operator knows of the component it applied for a release.

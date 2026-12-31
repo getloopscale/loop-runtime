@@ -141,6 +141,8 @@ func autoscaledWorker(t *testing.T, namespace string) []byte {
 // the HPA and keep the component at TemplateNotApplied for as long as the HPA holds it.
 func TestAnAutoscaledComponentIsReadyAtTheReplicasOfItsAutoscaler(t *testing.T) {
 	f := componentOf(t, func(ns string) []byte { return autoscaledWorker(t, ns) }, nil)
+	// The chain certifies the floor once the Deployment holds it.
+	f.applier.Scale = &stubScale{guard: true}
 	f.passes(t)
 	ctx, ns := context.Background(), f.release.Namespace
 
