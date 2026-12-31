@@ -17,9 +17,11 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
+	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
 	"github.com/getloopscale/loop-runtime/api/internal/placement/placementhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 const (
@@ -52,7 +54,7 @@ func newEdgeRoute(cfg config.Config, crossTenant *db.PgxAdapter, shutdownCtx con
 	}
 	cells := placement.NewRoundRobinEngine(nil, &store.PostgresCellStore{DB: crossTenant}, cfg.MaxTenantsPerCell)
 	routes := placement.EdgeRouteSources{source, customDomainRoutes{hosts: &store.PostgresDomainStore{DB: crossTenant}},
-		deliveryRoutes{snapshots: &store.PostgresDeliveryOutbox{DB: crossTenant}},
+		newDeliveryRoutes(&store.PostgresDeliveryOutbox{DB: crossTenant}, metrics.EdgeRouteSnapshotsInvalid, logger),
 		placement.CanaryRoutes{Cells: cfg.EdgeCanaryCellIDs(), InternalDomain: cfg.BaseDomain}}
 	handler, router := edgeRouteHandler(cfg, routes, cells, publisher, logger)
 	if router == nil {
@@ -143,25 +145,63 @@ type routeSnapshots interface {
 // deliveryRoutes is the route source for the environments the cell operator delivers.
 type deliveryRoutes struct {
 	snapshots routeSnapshots
+	invalid   prometheus.Counter
+	logger    *slog.Logger
+
+	mu        sync.Mutex
+	lastKnown map[string][]placement.EdgeRoute // tenant → the routes of its last readable listing
+}
+
+func newDeliveryRoutes(snapshots routeSnapshots, invalid prometheus.Counter, logger *slog.Logger) *deliveryRoutes {
+	return &deliveryRoutes{snapshots: snapshots, invalid: invalid, logger: logger, lastKnown: map[string][]placement.EdgeRoute{}}
 }
 
 // ListEdgeRoutes returns a route of its tenant for each host the environments' latest
-// snapshots route. A snapshot it cannot read fails the listing: its hosts would leave the
-// index without a word.
-func (d deliveryRoutes) ListEdgeRoutes(ctx context.Context) ([]placement.EdgeRoute, error) {
+// snapshots route. A snapshot it cannot read is its tenant's problem alone: that tenant keeps
+// the routes of its last listing the edge could read, or none, and the others are routed as
+// usual. The refusal is never silent: it is logged as an error with the tenant and the reason
+// and counted in loop_runtime_edge_route_snapshots_invalid_total, which alerts (#2025).
+func (d *deliveryRoutes) ListEdgeRoutes(ctx context.Context) ([]placement.EdgeRoute, error) {
 	snapshots, err := d.snapshots.RouteSnapshots(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("delivery routes: %w", err)
 	}
-	var routes []placement.EdgeRoute
+	fresh := map[string][]placement.EdgeRoute{}
+	unreadable := map[string]bool{}
+	var order []string
 	for _, s := range snapshots {
+		if _, seen := fresh[s.TenantID]; !seen && !unreadable[s.TenantID] {
+			order = append(order, s.TenantID)
+			fresh[s.TenantID] = nil
+		}
+		if unreadable[s.TenantID] {
+			continue
+		}
 		hosts, err := manifests.SnapshotRouteHosts(s.Snapshot)
 		if err != nil {
-			return nil, fmt.Errorf("delivery routes: a snapshot of tenant %s: %w", s.TenantID, err)
+			d.invalid.Inc()
+			d.logger.Error("edge routes of a tenant kept at their last readable snapshot: a snapshot cannot be read",
+				"component", "edge-router", "tenant_id", s.TenantID, "error", err)
+			unreadable[s.TenantID] = true
+			continue
 		}
 		for _, h := range hosts {
-			routes = append(routes, placement.EdgeRoute{Hostname: h, TenantID: s.TenantID})
+			fresh[s.TenantID] = append(fresh[s.TenantID], placement.EdgeRoute{Hostname: h, TenantID: s.TenantID})
 		}
 	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	known := make(map[string][]placement.EdgeRoute, len(order))
+	var routes []placement.EdgeRoute
+	for _, tenant := range order {
+		tenantRoutes := fresh[tenant]
+		if unreadable[tenant] {
+			tenantRoutes = d.lastKnown[tenant]
+		}
+		known[tenant] = tenantRoutes
+		routes = append(routes, tenantRoutes...)
+	}
+	d.lastKnown = known
 	return routes, nil
 }

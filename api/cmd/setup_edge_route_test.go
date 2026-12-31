@@ -4,13 +4,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
@@ -147,7 +153,7 @@ func TestEdgeRouteResolvesAnEnvironmentTheOperatorDelivers(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.Config{BaseDomain: "apps.example.com", PublicDomain: "apps.example.com", EdgeRouteToken: "tok"}
-	source := placement.EdgeRouteSources{deliveryRoutes{snapshots: staticRouteSnapshots{{TenantID: "tenant-a", Snapshot: snapshot}}}}
+	source := placement.EdgeRouteSources{newDeliveryRoutes(staticRouteSnapshots{{TenantID: "tenant-a", Snapshot: snapshot}}, prometheus.NewCounter(prometheus.CounterOpts{Name: "test_operator_delivers_total"}), quietLogger())}
 	h, r := edgeRouteHandler(cfg, source, staticTenantCells{"tenant-a": "cell-1"}, nil, quietLogger())
 	if h == nil || r == nil {
 		t.Fatal("not wired with a token")
@@ -164,11 +170,86 @@ func TestEdgeRouteResolvesAnEnvironmentTheOperatorDelivers(t *testing.T) {
 	}
 }
 
-// A snapshot the edge cannot read fails the refresh, naming its tenant, rather than dropping
-// the environment's hosts without a word.
-func TestEdgeRouteRefusesASnapshotItCannotRead(t *testing.T) {
-	_, err := deliveryRoutes{snapshots: staticRouteSnapshots{{TenantID: "tenant-a", Snapshot: []byte("{")}}}.ListEdgeRoutes(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "tenant-a") {
-		t.Fatalf("err = %v, want a refusal naming tenant-a", err)
+// switchingRouteSnapshots answers each listing with the next of its rounds, then the last.
+type switchingRouteSnapshots struct {
+	rounds [][]ports.DeliveryRouteSnapshot
+	next   int
+}
+
+func (s *switchingRouteSnapshots) RouteSnapshots(context.Context) ([]ports.DeliveryRouteSnapshot, error) {
+	round := s.rounds[min(s.next, len(s.rounds)-1)]
+	s.next++
+	return round, nil
+}
+
+func directManualSnapshot(t *testing.T) []byte {
+	t.Helper()
+	snapshot, err := os.ReadFile("../internal/manifests/testdata/cell-snapshot/direct-manual.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snapshot
+}
+
+func hostsOf(routes []placement.EdgeRoute, tenant string) []string {
+	var hosts []string
+	for _, r := range routes {
+		if r.TenantID == tenant {
+			hosts = append(hosts, r.Hostname)
+		}
+	}
+	return hosts
+}
+
+// A snapshot the edge cannot read is the problem of its tenant alone: the other tenants
+// keep being routed, and the refusal is counted and logged with the tenant and the reason
+// (#2025). Before, one such snapshot failed the whole listing, and no app of any tenant got
+// a route.
+func TestEdgeRouteKeepsRoutingTheOtherTenantsPastASnapshotItCannotRead(t *testing.T) {
+	invalid := prometheus.NewCounter(prometheus.CounterOpts{Name: "test_edge_route_snapshots_invalid_total"})
+	var logs bytes.Buffer
+	routes := newDeliveryRoutes(staticRouteSnapshots{
+		{TenantID: "tenant-bad", Snapshot: []byte("{}")},
+		{TenantID: "tenant-a", Snapshot: directManualSnapshot(t)},
+	}, invalid, slog.New(slog.NewTextHandler(&logs, nil)))
+
+	got, err := routes.ListEdgeRoutes(context.Background())
+	if err != nil {
+		t.Fatalf("one tenant's snapshot failed the listing of every tenant: %v", err)
+	}
+	if hosts := hostsOf(got, "tenant-a"); !slices.Equal(hosts, []string{"tenant-a-shop-api-direct-manual.apps.example.com"}) {
+		t.Errorf("hosts of tenant-a = %v, want its snapshot's", hosts)
+	}
+	if hosts := hostsOf(got, "tenant-bad"); len(hosts) != 0 {
+		t.Errorf("hosts of tenant-bad = %v, want none: it never had a snapshot the edge could read", hosts)
+	}
+	if n := testutil.ToFloat64(invalid); n != 1 {
+		t.Errorf("invalid snapshots counted = %v, want 1", n)
+	}
+	if line := logs.String(); !strings.Contains(line, "level=ERROR") || !strings.Contains(line, "tenant-bad") ||
+		!strings.Contains(line, "schema version 0") {
+		t.Errorf("log = %q, want an error naming tenant-bad and the reason", line)
+	}
+}
+
+// A tenant whose snapshot turns unreadable keeps the routes of its last snapshot the edge
+// could read, so its apps stay served; once it leaves the listing its routes go.
+func TestEdgeRouteKeepsATenantsLastKnownRoutesWhileItsSnapshotIsUnreadable(t *testing.T) {
+	good := directManualSnapshot(t)
+	source := &switchingRouteSnapshots{rounds: [][]ports.DeliveryRouteSnapshot{
+		{{TenantID: "tenant-a", Snapshot: good}},
+		{{TenantID: "tenant-a", Snapshot: []byte("{")}},
+		{},
+	}}
+	routes := newDeliveryRoutes(source, prometheus.NewCounter(prometheus.CounterOpts{Name: "test_last_known_total"}), quietLogger())
+	want := []string{"tenant-a-shop-api-direct-manual.apps.example.com"}
+	for round, wantHosts := range [][]string{want, want, nil} {
+		got, err := routes.ListEdgeRoutes(context.Background())
+		if err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		if hosts := hostsOf(got, "tenant-a"); !slices.Equal(hosts, wantHosts) {
+			t.Errorf("round %d: hosts of tenant-a = %v, want %v", round, hosts, wantHosts)
+		}
 	}
 }
