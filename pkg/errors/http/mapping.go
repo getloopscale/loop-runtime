@@ -76,6 +76,9 @@ func defaultStatusByCode() map[string]int {
 		"REMOVAL_STALE":               http.StatusConflict,           // 409: the removal was prepared from what the environment no longer has
 		"APP_NOT_LAST":                http.StatusConflict,           // 409: only the last app can be removed for now
 		"APP_REMOVAL_NOT_SUPPORTED":   http.StatusConflict,           // 409: only the cell's operator removes an app
+		"ENVIRONMENT_ALREADY_PAUSED":  http.StatusConflict,           // 409: resume before pausing again
+		"ENVIRONMENT_NOT_PAUSED":      http.StatusConflict,           // 409: nothing to resume
+		"PAUSE_NOT_SUPPORTED_ON_CELL": http.StatusConflict,           // 409: only the cell's operator pauses an environment
 		"PROJECT_BEING_DELETED":       http.StatusConflict,           // 409
 		"BUILD_ALREADY_COMPLETED":     http.StatusConflict,           // 409
 		"PROJECT_EXISTS":              http.StatusConflict,           // 409

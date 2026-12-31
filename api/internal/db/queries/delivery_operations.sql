@@ -69,3 +69,27 @@ WHERE o.tenant_id = @tenant_id AND o.environment_uid = @environment_uid
   AND o.state = 'succeeded' AND r.status = 'SUPERSEDED'
 ORDER BY o.revision DESC
 LIMIT 1;
+
+-- name: DeliveryPauseState :one
+-- The pause of an environment registered for delivery, from its pause and resume operations,
+-- the only record of it (ports.DeliveryPauseState). A pause and a resume take configuration
+-- numbers from one sequence per environment, so the newest by configuration_seq is the last
+-- one asked for. requested: the newest that has not failed, been cancelled or superseded is a
+-- pause. effective: the newest that succeeded is a pause. operation_recorded: the operation
+-- the caller is about to ask for is already recorded.
+SELECT
+    COALESCE((
+        SELECT o.operation_kind = 'pause' FROM delivery_operations o
+        WHERE o.tenant_id = @tenant_id AND o.environment_uid = @environment_uid::uuid
+          AND o.operation_kind IN ('pause', 'resume')
+          AND o.state IN ('pending', 'starting', 'in_flight', 'succeeded')
+        ORDER BY o.configuration_seq DESC LIMIT 1), false)::boolean AS requested,
+    COALESCE((
+        SELECT o.operation_kind = 'pause' FROM delivery_operations o
+        WHERE o.tenant_id = @tenant_id AND o.environment_uid = @environment_uid::uuid
+          AND o.operation_kind IN ('pause', 'resume') AND o.state = 'succeeded'
+        ORDER BY o.configuration_seq DESC LIMIT 1), false)::boolean AS effective,
+    EXISTS (
+        SELECT 1 FROM delivery_operations o
+        WHERE o.tenant_id = @tenant_id AND o.operation_id = @operation_id::uuid
+    )::boolean AS operation_recorded;

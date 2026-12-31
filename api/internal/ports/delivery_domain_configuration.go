@@ -118,11 +118,15 @@ func checkDomainConfiguration(raw []byte) error {
 }
 
 // CheckOperationConfiguration checks the configuration of a change of configuration against
-// its kind's contract. Only the domain kind has one so far; the others are JSON objects the
-// outbox records as asked.
+// its kind's contract: the domain list, the scale of one app, or the pause or resume.
 func CheckOperationConfiguration(kind DeliveryOperationKind, raw []byte) error {
-	if kind == DeliveryOperationDomain {
+	switch kind {
+	case DeliveryOperationDomain:
 		return checkDomainConfiguration(raw)
+	case DeliveryOperationScale:
+		return checkScaleConfiguration(raw)
+	case DeliveryOperationPause, DeliveryOperationResume:
+		return checkPauseConfiguration(kind, raw)
 	}
-	return nil
+	return fmt.Errorf("%w: kind %q carries no configuration", ErrDeliveryInvalidRequest, kind)
 }
