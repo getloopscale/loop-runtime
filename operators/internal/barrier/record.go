@@ -182,6 +182,15 @@ type Record struct {
 	// record before the DELETE is sent, and dropped only once a read proves the UID gone. No
 	// apply keeps an object whose UID is condemned (ErrCondemned).
 	Condemned map[types.UID]Condemned
+	// CondemnedGeneration is the generation of the last leader that knows condemnations, which
+	// Condemn and Advance write. A leader of an operator from before them advances the record
+	// and leaves the key as it is, so a record whose generation moved past it was led, since,
+	// by one that may have kept a condemned object for a revision of its own: the next Advance
+	// marks the condemnations untrusted instead of letting a finish delete that object. A
+	// DELETE already sent across the rollback, or sent by a stale leader paused after its last
+	// read of the record, can still land on an object that operator kept unchanged; no later
+	// leader can recall it (DependentDelete.tla, OldLeader, which holds none in flight).
+	CondemnedGeneration int64
 	// Resources are every resource a write was ever admitted to, sorted. The record never
 	// forgets one: they are the collections the end of the environment must list.
 	Resources []Resource
@@ -248,9 +257,11 @@ const (
 	keyCleanup    = "cleanup"
 	keyDeleting   = "deleting"
 	keyAbsence    = "absence-listing"
-	pendingPrefix   = "pending."
-	settledPrefix   = "settled."
-	condemnedPrefix = "condemned."
+	// keyCondemnedGeneration is Record.CondemnedGeneration.
+	keyCondemnedGeneration = "condemned-generation"
+	pendingPrefix          = "pending."
+	settledPrefix          = "settled."
+	condemnedPrefix        = "condemned."
 )
 
 // AbsenceListing is what the proof's live list of the namespaces with the environment's label
@@ -263,7 +274,7 @@ type AbsenceListing struct {
 }
 
 func ownKey(k string) bool {
-	return k == keyGeneration || k == keyPhase || k == keyNamespaces || k == keyResources || k == keyReleased || k == keyCleanup || k == keyDeleting || k == keyAbsence || strings.HasPrefix(k, pendingPrefix) || strings.HasPrefix(k, settledPrefix) || strings.HasPrefix(k, condemnedPrefix)
+	return k == keyGeneration || k == keyPhase || k == keyNamespaces || k == keyResources || k == keyReleased || k == keyCleanup || k == keyDeleting || k == keyAbsence || k == keyCondemnedGeneration || strings.HasPrefix(k, pendingPrefix) || strings.HasPrefix(k, settledPrefix) || strings.HasPrefix(k, condemnedPrefix)
 }
 
 // Store keeps the records of the environments as ConfigMaps of one namespace. Reads go to the
@@ -370,6 +381,11 @@ func decode(cm *corev1.ConfigMap) (Record, error) {
 	default:
 		return Record{}, fmt.Errorf("record %s: unknown phase %q", cm.Name, r.Phase)
 	}
+	if v, ok := cm.Data[keyCondemnedGeneration]; ok {
+		if r.CondemnedGeneration, err = strconv.ParseInt(v, 10, 64); err != nil {
+			return Record{}, fmt.Errorf("record %s: condemned generation %q: %w", cm.Name, v, err)
+		}
+	}
 	for k, v := range cm.Data {
 		if !ownKey(k) {
 			r.Extra[k] = v
@@ -434,6 +450,9 @@ func (s *Store) writeVersion(ctx context.Context, environment string, r Record) 
 			return "", err
 		}
 		data[key] = string(b)
+	}
+	if r.CondemnedGeneration != 0 {
+		data[keyCondemnedGeneration] = strconv.FormatInt(r.CondemnedGeneration, 10)
 	}
 	if r.AbsenceListing != nil {
 		b, err := json.Marshal(r.AbsenceListing)
@@ -607,7 +626,18 @@ func (s *Store) Advance(ctx context.Context, environment string, generation int6
 		if generation <= r.Generation {
 			return false, fmt.Errorf("barrier: generation %d is not after %d", generation, r.Generation)
 		}
+		if len(r.Condemned) > 0 && r.CondemnedGeneration != r.Generation {
+			// A leader that ignores condemnations led since the last that knows them: it may
+			// have kept any of the objects for a revision of its own. Each condemnation stays
+			// on record, untrusted: a deletion already under way is still waited for, and no
+			// DELETE is sent again (Writer.FinishCondemned).
+			for uid, c := range r.Condemned {
+				c.Untrusted = true
+				r.Condemned[uid] = c
+			}
+		}
 		r.Generation = generation
+		r.CondemnedGeneration = generation
 		// Admit refuses an attempt of an older generation on its generation from now on: what
 		// was settled in an open record no longer needs a word of its own. AdmitCleanup, the
 		// only admission of a closing record, has no generation, and keeps needing it.
