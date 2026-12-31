@@ -286,6 +286,17 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     brings v1's own release back on the same URL with the descriptor's replica count. It
 #     reads the cell's EnvironmentRelease and the app's Ready pods, and deletes its identity;
 #     the team stays until the rebuild.
+#   scale-pause-resume: signs up a new account, pins its team to cell-1, which the cell
+#     operator delivers, before the team has a project, moves the team to Pro through a Stripe
+#     test-mode checkout, and deploys v1 of env-probe. It scales to 2 and 3 on the same release
+#     and Deployment, deploys v2 and rolls back keeping 3, scales back to 2, then pauses: no pod
+#     left, autoscaling.keda.sh/paused-replicas "0" on the canonical ScaledObject, every
+#     component Paused, and for a minute every request answered 503 with
+#     X-Loopscale-State: paused and no pod woken. The same pause under the same key answers the
+#     same operation, under a new key 409 ENVIRONMENT_ALREADY_PAUSED. It resumes at 2, and a
+#     second resume answers 409 ENVIRONMENT_NOT_PAUSED. A watch of the public URL fails any
+#     request not answered 200 while it scales and rolls back. It deletes its project, team,
+#     Stripe customer and identity. At most 25 minutes.
 #   probe-failure: deploys the env-probe app to its own project with a healthcheck path
 #     the app answers 404 on, waits for the deploy to fail at the sync timeout and checks
 #     that GET /builds/{id} names the probe, its GET path and port, and the 404 in
@@ -344,7 +355,7 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     no deployed environment has (memory-edge and lens-judge reach memory and lens with a key
 #     minted on the console)
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || webhook-inbox || gitops-pair || probe-failure || image-size-cap || build-cache-reuse || tenant-registry-isolation || every-cell || alert-signals || admission-limits || policy-probes || networkpolicy-guard || api-rbac || openbao-provisioning || plan-limits || early-access-waves || cell-identity || cell-barrier || cell-operator-deploy}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || webhook-inbox || gitops-pair || probe-failure || image-size-cap || build-cache-reuse || tenant-registry-isolation || every-cell || alert-signals || admission-limits || policy-probes || networkpolicy-guard || api-rbac || openbao-provisioning || plan-limits || early-access-waves || cell-identity || cell-barrier || cell-operator-deploy || scale-pause-resume}"
 # JOURNEYS split into groups that run side by side (infra/staging/journey-groups.sh), one
 # per line as "<identity>: <label filter>"; the journeys of a group run one after another,
 # as the whole suite used to. One after another the journeys took 23 minutes, most of it
@@ -392,6 +403,7 @@ JOURNEY_GROUPS=(
 "cells: every-cell"
 "cells: cell-identity || cell-barrier"
 "cells: cell-operator-deploy"
+"cells: scale-pause-resume"
 )
 # The journeys this environment cannot run leave their groups. They are declared in LEFT_OUT,
 # each with its reason, so a journey is never left out by a Skip or by its absence here.
