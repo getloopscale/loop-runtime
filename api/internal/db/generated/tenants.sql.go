@@ -165,20 +165,167 @@ func (q *Queries) AdminLockTenantsForEviction(ctx context.Context, db DBTX, doll
 	return items, nil
 }
 
-const cancelPendingDeletion = `-- name: CancelPendingDeletion :exec
+const cancelPendingDeletion = `-- name: CancelPendingDeletion :execrows
 DELETE FROM tenants_pending_deletion
-WHERE tenant_id = $1
+WHERE tenant_id = $1 AND state = 'pending' AND NOT force AND grace_until > now()
 `
 
-// Idempotent DELETE: returns nil error when no pending deletion exists
-// for the tenant.
-func (q *Queries) CancelPendingDeletion(ctx context.Context, db DBTX, tenantID string) error {
-	_, err := db.Exec(ctx, cancelPendingDeletion, tenantID)
-	return err
+// The restore: removes the pending row only while it can still be restored, a request with
+// a grace period that has not ended and that no worker has claimed. The condition is read
+// under the row lock, with the database's clock, as the claim reads it (#874): of a restore
+// and a claim, one changes the row and the other finds nothing. No row changed means there
+// was nothing to restore.
+func (q *Queries) CancelPendingDeletion(ctx context.Context, db DBTX, tenantID string) (int64, error) {
+	result, err := db.Exec(ctx, cancelPendingDeletion, tenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const claimDueTenantDeletions = `-- name: ClaimDueTenantDeletions :many
+
+UPDATE tenants_pending_deletion
+SET state = 'deleting',
+    started_at = COALESCE(started_at, now()),
+    lease_until = now() + make_interval(secs => $1::double precision),
+    lease_token = gen_random_uuid(),
+    attempt_count = attempt_count + 1
+WHERE tenant_id IN (
+    SELECT p.tenant_id FROM tenants_pending_deletion p
+    WHERE p.next_attempt_at <= now()
+      AND ((p.state = 'pending' AND (p.force OR p.grace_until <= now()))
+        OR (p.state = 'deleting' AND (p.lease_until IS NULL OR p.lease_until < now())))
+    ORDER BY p.next_attempt_at
+    LIMIT $2
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING tenant_id, requested_by, reason, force, attempt_count, started_at, lease_token
+`
+
+type ClaimDueTenantDeletionsParams struct {
+	LeaseSeconds float64 `json:"lease_seconds"`
+	Batch        int32   `json:"batch"`
+}
+
+type ClaimDueTenantDeletionsRow struct {
+	TenantID     string             `json:"tenant_id"`
+	RequestedBy  string             `json:"requested_by"`
+	Reason       string             `json:"reason"`
+	Force        bool               `json:"force"`
+	AttemptCount int32              `json:"attempt_count"`
+	StartedAt    pgtype.Timestamptz `json:"started_at"`
+	LeaseToken   pgtype.UUID        `json:"lease_token"`
+}
+
+// =========================================================================
+// TENANT DELETION WORKER (#874)
+// =========================================================================
+// tenantpredicate:exempt
+// Cross-tenant pool: the tenant deletion worker on the leader. Takes the requests whose
+// grace period ended (or that were forced) and the deletions whose worker's lease ran out,
+// moves them to 'deleting', holds them for the lease under a new token and counts the
+// attempt. tenant_id and lease_token are returned, and every later statement names both.
+func (q *Queries) ClaimDueTenantDeletions(ctx context.Context, db DBTX, arg ClaimDueTenantDeletionsParams) ([]ClaimDueTenantDeletionsRow, error) {
+	rows, err := db.Query(ctx, claimDueTenantDeletions, arg.LeaseSeconds, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ClaimDueTenantDeletionsRow
+	for rows.Next() {
+		var i ClaimDueTenantDeletionsRow
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.RequestedBy,
+			&i.Reason,
+			&i.Force,
+			&i.AttemptCount,
+			&i.StartedAt,
+			&i.LeaseToken,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countLiveStripeSubscriptionsOfTenant = `-- name: CountLiveStripeSubscriptionsOfTenant :one
+SELECT count(*)::bigint FROM subscriptions
+WHERE tenant_id = $1 AND stripe_subscription_id IS NOT NULL AND stripe_subscription_id <> ''
+  AND status NOT IN ('canceled', 'incomplete_expired')
+`
+
+// After MoveAccountSubscriptionOffTenant: a subscription still under the team is the one of
+// an Account with no other team. One that Stripe still bills must be cancelled first, or the
+// purge would remove the platform's record of a subscription that keeps charging.
+func (q *Queries) CountLiveStripeSubscriptionsOfTenant(ctx context.Context, db DBTX, tenantID string) (int64, error) {
+	row := db.QueryRow(ctx, countLiveStripeSubscriptionsOfTenant, tenantID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countTenantCustomDomains = `-- name: CountTenantCustomDomains :one
+SELECT count(*)::bigint FROM custom_domains WHERE tenant_id = $1
+`
+
+// The custom domains left under the tenant. The project deletion removes a project's domains
+// through the domain provisioner (#2001), so one left here is a defect the purge reports:
+// their foreign key to tenants would refuse the tenant's delete anyway.
+func (q *Queries) CountTenantCustomDomains(ctx context.Context, db DBTX, tenantID string) (int64, error) {
+	row := db.QueryRow(ctx, countTenantCustomDomains, tenantID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countTenantProjects = `-- name: CountTenantProjects :one
+SELECT count(*)::bigint FROM projects WHERE tenant_id = $1
+`
+
+func (q *Queries) CountTenantProjects(ctx context.Context, db DBTX, tenantID string) (int64, error) {
+	row := db.QueryRow(ctx, countTenantProjects, tenantID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const deferTenantDeletion = `-- name: DeferTenantDeletion :execrows
+UPDATE tenants_pending_deletion
+SET last_error = $1, last_error_at = now(), next_attempt_at = $2,
+    lease_until = NULL, lease_token = NULL
+WHERE tenant_id = $3 AND state = 'deleting' AND lease_token = $4
+`
+
+type DeferTenantDeletionParams struct {
+	LastError     *string            `json:"last_error"`
+	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
+	TenantID      string             `json:"tenant_id"`
+	LeaseToken    pgtype.UUID        `json:"lease_token"`
+}
+
+// Ends an attempt that has more to do: records why and when to look again, and releases the
+// lease. A worker whose lease was taken over changes nothing.
+func (q *Queries) DeferTenantDeletion(ctx context.Context, db DBTX, arg DeferTenantDeletionParams) (int64, error) {
+	result, err := db.Exec(ctx, deferTenantDeletion,
+		arg.LastError,
+		arg.NextAttemptAt,
+		arg.TenantID,
+		arg.LeaseToken,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const getPendingDeletion = `-- name: GetPendingDeletion :one
-SELECT tenant_id, requested_at, requested_by, reason, grace_until, force, attempt_count
+SELECT tenant_id, requested_at, requested_by, reason, grace_until, force, attempt_count, state, started_at
 FROM tenants_pending_deletion
 WHERE tenant_id = $1
 `
@@ -191,6 +338,8 @@ type GetPendingDeletionRow struct {
 	GraceUntil   pgtype.Timestamptz `json:"grace_until"`
 	Force        bool               `json:"force"`
 	AttemptCount int32              `json:"attempt_count"`
+	State        string             `json:"state"`
+	StartedAt    pgtype.Timestamptz `json:"started_at"`
 }
 
 // Returns the pending deletion record for a tenant, or pgx.ErrNoRows
@@ -207,7 +356,37 @@ func (q *Queries) GetPendingDeletion(ctx context.Context, db DBTX, tenantID stri
 		&i.GraceUntil,
 		&i.Force,
 		&i.AttemptCount,
+		&i.State,
+		&i.StartedAt,
 	)
+	return i, err
+}
+
+const getTenantSlug = `-- name: GetTenantSlug :one
+SELECT slug FROM tenants WHERE id = $1
+`
+
+func (q *Queries) GetTenantSlug(ctx context.Context, db DBTX, tenantID string) (string, error) {
+	row := db.QueryRow(ctx, getTenantSlug, tenantID)
+	var slug string
+	err := row.Scan(&slug)
+	return slug, err
+}
+
+const getTenantTombstone = `-- name: GetTenantTombstone :one
+SELECT tenant_id, deleted_at, reason FROM tenant_tombstones WHERE tenant_id = $1
+`
+
+type GetTenantTombstoneRow struct {
+	TenantID  string             `json:"tenant_id"`
+	DeletedAt pgtype.Timestamptz `json:"deleted_at"`
+	Reason    string             `json:"reason"`
+}
+
+func (q *Queries) GetTenantTombstone(ctx context.Context, db DBTX, tenantID string) (GetTenantTombstoneRow, error) {
+	row := db.QueryRow(ctx, getTenantTombstone, tenantID)
+	var i GetTenantTombstoneRow
+	err := row.Scan(&i.TenantID, &i.DeletedAt, &i.Reason)
 	return i, err
 }
 
@@ -246,35 +425,40 @@ func (q *Queries) InsertPendingDeletion(ctx context.Context, db DBTX, arg Insert
 	return err
 }
 
-const insertTombstone = `-- name: InsertTombstone :exec
+const insertTenantTombstone = `-- name: InsertTenantTombstone :one
 INSERT INTO tenant_tombstones
   (tenant_id, tenant_slug, requested_by, reason, resources_cleaned, resources_failed)
 VALUES
-  ($1, $2, $3, $4, $5, $6)
-ON CONFLICT (tenant_id) DO NOTHING
+  ($1, $2, $3, $4, $5, NULL)
+RETURNING tenant_id, deleted_at
 `
 
-type InsertTombstoneParams struct {
+type InsertTenantTombstoneParams struct {
 	TenantID         string `json:"tenant_id"`
 	TenantSlug       string `json:"tenant_slug"`
 	RequestedBy      string `json:"requested_by"`
 	Reason           string `json:"reason"`
 	ResourcesCleaned []byte `json:"resources_cleaned"`
-	ResourcesFailed  []byte `json:"resources_failed"`
 }
 
-// Writes the permanent audit record after tenant deletion completes.
-// Idempotent on tenant_id (re-running with same input is a no-op).
-func (q *Queries) InsertTombstone(ctx context.Context, db DBTX, arg InsertTombstoneParams) error {
-	_, err := db.Exec(ctx, insertTombstone,
+type InsertTenantTombstoneRow struct {
+	TenantID  string             `json:"tenant_id"`
+	DeletedAt pgtype.Timestamptz `json:"deleted_at"`
+}
+
+// The tombstone of a purge, in the purge's transaction. RETURNING says whether this
+// transaction wrote it: a tenant is purged once.
+func (q *Queries) InsertTenantTombstone(ctx context.Context, db DBTX, arg InsertTenantTombstoneParams) (InsertTenantTombstoneRow, error) {
+	row := db.QueryRow(ctx, insertTenantTombstone,
 		arg.TenantID,
 		arg.TenantSlug,
 		arg.RequestedBy,
 		arg.Reason,
 		arg.ResourcesCleaned,
-		arg.ResourcesFailed,
 	)
-	return err
+	var i InsertTenantTombstoneRow
+	err := row.Scan(&i.TenantID, &i.DeletedAt)
+	return i, err
 }
 
 const listTenantIDsByPattern = `-- name: ListTenantIDsByPattern :many
@@ -338,4 +522,110 @@ func (q *Queries) ListTenantIDsByPattern(ctx context.Context, db DBTX, dollar_1 
 		return nil, err
 	}
 	return items, nil
+}
+
+const listTenantProjectsForDeletion = `-- name: ListTenantProjectsForDeletion :many
+SELECT id, name FROM projects WHERE tenant_id = $1 ORDER BY name
+`
+
+type ListTenantProjectsForDeletionRow struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+func (q *Queries) ListTenantProjectsForDeletion(ctx context.Context, db DBTX, tenantID string) ([]ListTenantProjectsForDeletionRow, error) {
+	rows, err := db.Query(ctx, listTenantProjectsForDeletion, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTenantProjectsForDeletionRow
+	for rows.Next() {
+		var i ListTenantProjectsForDeletionRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockClaimedTenantDeletion = `-- name: LockClaimedTenantDeletion :one
+SELECT tenant_id FROM tenants_pending_deletion
+WHERE tenant_id = $1 AND state = 'deleting' AND lease_token = $2
+FOR UPDATE
+`
+
+type LockClaimedTenantDeletionParams struct {
+	TenantID   string      `json:"tenant_id"`
+	LeaseToken pgtype.UUID `json:"lease_token"`
+}
+
+// First statement of the purge's transaction: the claimed row, locked, under this worker's
+// token. No row means another worker holds the deletion and this purge must not run.
+func (q *Queries) LockClaimedTenantDeletion(ctx context.Context, db DBTX, arg LockClaimedTenantDeletionParams) (string, error) {
+	row := db.QueryRow(ctx, lockClaimedTenantDeletion, arg.TenantID, arg.LeaseToken)
+	var tenant_id string
+	err := row.Scan(&tenant_id)
+	return tenant_id, err
+}
+
+const moveAccountSubscriptionOffTenant = `-- name: MoveAccountSubscriptionOffTenant :execrows
+UPDATE subscriptions s
+SET tenant_id = o.id, updated_at = now()
+FROM (
+    SELECT t.id, t.account_id FROM tenants t
+    JOIN tenants purged ON purged.id = $1 AND purged.account_id = t.account_id
+    WHERE t.id <> $1
+    ORDER BY t.created_at, t.id
+    LIMIT 1
+) o
+WHERE s.tenant_id = $1 AND s.account_id = o.account_id
+`
+
+// A subscription belongs to the Account (one per Account); its tenant_id names the team it
+// was opened under. When that team is purged and the Account has another, the subscription
+// moves to the Account's oldest other team instead of going with the purged one, which would
+// drop the billing of every other team of the Account.
+func (q *Queries) MoveAccountSubscriptionOffTenant(ctx context.Context, db DBTX, tenantID string) (int64, error) {
+	result, err := db.Exec(ctx, moveAccountSubscriptionOffTenant, tenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const purgeTenantUsageRecords = `-- name: PurgeTenantUsageRecords :execrows
+DELETE FROM usage_records WHERE tenant_id = $1
+`
+
+// The tenant's usage records, whose foreign key to tenants restricts the tenant's delete.
+func (q *Queries) PurgeTenantUsageRecords(ctx context.Context, db DBTX, tenantID string) (int64, error) {
+	result, err := db.Exec(ctx, purgeTenantUsageRecords, tenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setTenantDeletionStep = `-- name: SetTenantDeletionStep :execrows
+UPDATE tenants_pending_deletion SET step = $1
+WHERE tenant_id = $2 AND state = 'deleting' AND lease_token = $3
+`
+
+type SetTenantDeletionStepParams struct {
+	Step       string      `json:"step"`
+	TenantID   string      `json:"tenant_id"`
+	LeaseToken pgtype.UUID `json:"lease_token"`
+}
+
+func (q *Queries) SetTenantDeletionStep(ctx context.Context, db DBTX, arg SetTenantDeletionStepParams) (int64, error) {
+	result, err := db.Exec(ctx, setTenantDeletionStep, arg.Step, arg.TenantID, arg.LeaseToken)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

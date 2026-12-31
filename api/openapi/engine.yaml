@@ -1203,9 +1203,34 @@ paths:
       tags:
       - tenants
       summary: Restore a soft-deleted tenant
+      description: >-
+        Cancels the team's deletion while its grace period runs. Once the grace period ended,
+        the deletion was forced, or a worker took it, the team can no longer be restored.
       responses:
         '200':
           description: restore a soft-deleted tenant
+        '410':
+          description: the deletion can no longer be cancelled (GRACE_PERIOD_EXPIRED)
+  /api/v1/tenants/{id}/deletion:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      tags:
+      - tenants
+      summary: Where a team's deletion stands
+      description: >-
+        pending_deletion while it can still be restored (with grace_until), deleting once a
+        worker took it, and deleted once the team's data is gone (an admin key reads that
+        one, since the team's members no longer exist).
+      responses:
+        '200':
+          description: "the deletion: id, status, requested_at, grace_until, started_at, projects_remaining, completed_at"
+        '404':
+          description: the team has no deletion (NO_DELETION)
   /api/v1/webhooks/github:
     post:
       tags:

@@ -155,12 +155,17 @@ type stubTenantDeletionStore struct{}
 func (s *stubTenantDeletionStore) RequestDeletion(_ context.Context, _ tenantshttp.DeletionRequest) (*tenantshttp.DeletionRecord, error) {
 	return &tenantshttp.DeletionRecord{}, nil
 }
-func (s *stubTenantDeletionStore) CancelDeletion(_ context.Context, _ string) error { return nil }
+func (s *stubTenantDeletionStore) CancelDeletion(_ context.Context, _ string) (bool, error) {
+	return false, nil
+}
 func (s *stubTenantDeletionStore) GetPendingDeletion(_ context.Context, _ string) (*tenantshttp.DeletionRecord, error) {
 	return nil, nil
 }
-func (s *stubTenantDeletionStore) WriteTombstone(_ context.Context, _ tenantshttp.TombstoneRecord) error {
-	return nil
+func (s *stubTenantDeletionStore) GetTombstone(_ context.Context, _ string) (*ports.TenantTombstone, error) {
+	return nil, nil
+}
+func (s *stubTenantDeletionStore) CountProjects(_ context.Context, _ string) (int64, error) {
+	return 0, nil
 }
 
 // stubTenantEvictor implements routes.TenantEvictor.
@@ -253,6 +258,7 @@ func TestRouter_AllRoutesRegistered(t *testing.T) {
 		LogStreamHandler:          logshttp.NewLogStreamHandler(nil, nil, logshttp.LogStreamHandlerOpts{}),
 		GitHubWebhookHandler:      &stubGitHubWebhookHandler{},
 		TenantDeletionStore:       &stubTenantDeletionStore{},
+		TenantDeletionGracePeriod: 24 * time.Hour,
 		Guards:                    server.RouteGuards{IdempotencyStore: &stubIdempotencyStore{}},
 		Admin:                     server.AdminConfig{APIEnabled: true, Evictor: &stubTenantEvictor{}},
 	}

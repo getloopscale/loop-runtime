@@ -116,25 +116,120 @@ VALUES
   ($1, $2, $3, $4, $5)
 ON CONFLICT (tenant_id) DO NOTHING;
 
--- name: CancelPendingDeletion :exec
--- Idempotent DELETE: returns nil error when no pending deletion exists
--- for the tenant.
+-- name: CancelPendingDeletion :execrows
+-- The restore: removes the pending row only while it can still be restored, a request with
+-- a grace period that has not ended and that no worker has claimed. The condition is read
+-- under the row lock, with the database's clock, as the claim reads it (#874): of a restore
+-- and a claim, one changes the row and the other finds nothing. No row changed means there
+-- was nothing to restore.
 DELETE FROM tenants_pending_deletion
-WHERE tenant_id = $1;
+WHERE tenant_id = $1 AND state = 'pending' AND NOT force AND grace_until > now();
 
 -- name: GetPendingDeletion :one
 -- Returns the pending deletion record for a tenant, or pgx.ErrNoRows
 -- when none exists (wrapper maps ErrNoRows → (nil, nil) per legacy
 -- contract).
-SELECT tenant_id, requested_at, requested_by, reason, grace_until, force, attempt_count
+SELECT tenant_id, requested_at, requested_by, reason, grace_until, force, attempt_count, state, started_at
 FROM tenants_pending_deletion
 WHERE tenant_id = $1;
 
--- name: InsertTombstone :exec
--- Writes the permanent audit record after tenant deletion completes.
--- Idempotent on tenant_id (re-running with same input is a no-op).
+-- =========================================================================
+-- TENANT DELETION WORKER (#874)
+-- =========================================================================
+
+-- tenantpredicate:exempt
+-- name: ClaimDueTenantDeletions :many
+-- Cross-tenant pool: the tenant deletion worker on the leader. Takes the requests whose
+-- grace period ended (or that were forced) and the deletions whose worker's lease ran out,
+-- moves them to 'deleting', holds them for the lease under a new token and counts the
+-- attempt. tenant_id and lease_token are returned, and every later statement names both.
+UPDATE tenants_pending_deletion
+SET state = 'deleting',
+    started_at = COALESCE(started_at, now()),
+    lease_until = now() + make_interval(secs => @lease_seconds::double precision),
+    lease_token = gen_random_uuid(),
+    attempt_count = attempt_count + 1
+WHERE tenant_id IN (
+    SELECT p.tenant_id FROM tenants_pending_deletion p
+    WHERE p.next_attempt_at <= now()
+      AND ((p.state = 'pending' AND (p.force OR p.grace_until <= now()))
+        OR (p.state = 'deleting' AND (p.lease_until IS NULL OR p.lease_until < now())))
+    ORDER BY p.next_attempt_at
+    LIMIT @batch
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING tenant_id, requested_by, reason, force, attempt_count, started_at, lease_token;
+
+-- name: SetTenantDeletionStep :execrows
+UPDATE tenants_pending_deletion SET step = @step
+WHERE tenant_id = @tenant_id AND state = 'deleting' AND lease_token = @lease_token;
+
+-- name: DeferTenantDeletion :execrows
+-- Ends an attempt that has more to do: records why and when to look again, and releases the
+-- lease. A worker whose lease was taken over changes nothing.
+UPDATE tenants_pending_deletion
+SET last_error = @last_error, last_error_at = now(), next_attempt_at = @next_attempt_at,
+    lease_until = NULL, lease_token = NULL
+WHERE tenant_id = @tenant_id AND state = 'deleting' AND lease_token = @lease_token;
+
+-- name: LockClaimedTenantDeletion :one
+-- First statement of the purge's transaction: the claimed row, locked, under this worker's
+-- token. No row means another worker holds the deletion and this purge must not run.
+SELECT tenant_id FROM tenants_pending_deletion
+WHERE tenant_id = @tenant_id AND state = 'deleting' AND lease_token = @lease_token
+FOR UPDATE;
+
+-- name: CountTenantCustomDomains :one
+-- The custom domains left under the tenant. The project deletion removes a project's domains
+-- through the domain provisioner (#2001), so one left here is a defect the purge reports:
+-- their foreign key to tenants would refuse the tenant's delete anyway.
+SELECT count(*)::bigint FROM custom_domains WHERE tenant_id = @tenant_id;
+
+-- name: MoveAccountSubscriptionOffTenant :execrows
+-- A subscription belongs to the Account (one per Account); its tenant_id names the team it
+-- was opened under. When that team is purged and the Account has another, the subscription
+-- moves to the Account's oldest other team instead of going with the purged one, which would
+-- drop the billing of every other team of the Account.
+UPDATE subscriptions s
+SET tenant_id = o.id, updated_at = now()
+FROM (
+    SELECT t.id, t.account_id FROM tenants t
+    JOIN tenants purged ON purged.id = @tenant_id AND purged.account_id = t.account_id
+    WHERE t.id <> @tenant_id
+    ORDER BY t.created_at, t.id
+    LIMIT 1
+) o
+WHERE s.tenant_id = @tenant_id AND s.account_id = o.account_id;
+
+-- name: CountLiveStripeSubscriptionsOfTenant :one
+-- After MoveAccountSubscriptionOffTenant: a subscription still under the team is the one of
+-- an Account with no other team. One that Stripe still bills must be cancelled first, or the
+-- purge would remove the platform's record of a subscription that keeps charging.
+SELECT count(*)::bigint FROM subscriptions
+WHERE tenant_id = @tenant_id AND stripe_subscription_id IS NOT NULL AND stripe_subscription_id <> ''
+  AND status NOT IN ('canceled', 'incomplete_expired');
+
+-- name: PurgeTenantUsageRecords :execrows
+-- The tenant's usage records, whose foreign key to tenants restricts the tenant's delete.
+DELETE FROM usage_records WHERE tenant_id = @tenant_id;
+
+-- name: InsertTenantTombstone :one
+-- The tombstone of a purge, in the purge's transaction. RETURNING says whether this
+-- transaction wrote it: a tenant is purged once.
 INSERT INTO tenant_tombstones
   (tenant_id, tenant_slug, requested_by, reason, resources_cleaned, resources_failed)
 VALUES
-  ($1, $2, $3, $4, $5, $6)
-ON CONFLICT (tenant_id) DO NOTHING;
+  (@tenant_id, @tenant_slug, @requested_by, @reason, @resources_cleaned, NULL)
+RETURNING tenant_id, deleted_at;
+
+-- name: GetTenantSlug :one
+SELECT slug FROM tenants WHERE id = @tenant_id;
+
+-- name: GetTenantTombstone :one
+SELECT tenant_id, deleted_at, reason FROM tenant_tombstones WHERE tenant_id = @tenant_id;
+
+-- name: CountTenantProjects :one
+SELECT count(*)::bigint FROM projects WHERE tenant_id = @tenant_id;
+
+-- name: ListTenantProjectsForDeletion :many
+SELECT id, name FROM projects WHERE tenant_id = @tenant_id ORDER BY name;

@@ -368,6 +368,7 @@ func wireDatabaseHandlers(sc *server.Config, w serverWiring) {
 	// The soft-deletion cycle (DELETE /tenants/{id}, restore):
 	// the router registers those routes only when this store is set (B-117).
 	sc.TenantDeletionStore = store.NewTenantDeletionStoreSqlc(d)
+	sc.TenantDeletionGracePeriod = w.cfg.TenantDeletionGracePeriod
 	sc.AuditWriter = newAuditWriter(func(ctx context.Context, e store.AuditEntry) error {
 		return store.WriteAuditLog(ctx, d, e)
 	}, w.logger)

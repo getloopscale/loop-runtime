@@ -5720,7 +5720,14 @@ CREATE TABLE public.tenants_pending_deletion (
     force boolean DEFAULT false NOT NULL,
     attempt_count integer DEFAULT 0 NOT NULL,
     last_error text,
-    last_error_at timestamp with time zone
+    last_error_at timestamp with time zone,
+    state text DEFAULT 'pending'::text NOT NULL,
+    step text DEFAULT ''::text NOT NULL,
+    started_at timestamp with time zone,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    lease_until timestamp with time zone,
+    lease_token uuid,
+    CONSTRAINT tenants_pending_deletion_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'deleting'::text])))
 );
 
 ALTER TABLE ONLY public.tenants_pending_deletion FORCE ROW LEVEL SECURITY;

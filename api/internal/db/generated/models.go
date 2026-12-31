@@ -903,15 +903,21 @@ type TenantTombstone struct {
 }
 
 type TenantsPendingDeletion struct {
-	TenantID     string             `json:"tenant_id"`
-	RequestedAt  pgtype.Timestamptz `json:"requested_at"`
-	RequestedBy  string             `json:"requested_by"`
-	Reason       string             `json:"reason"`
-	GraceUntil   pgtype.Timestamptz `json:"grace_until"`
-	Force        bool               `json:"force"`
-	AttemptCount int32              `json:"attempt_count"`
-	LastError    *string            `json:"last_error"`
-	LastErrorAt  pgtype.Timestamptz `json:"last_error_at"`
+	TenantID      string             `json:"tenant_id"`
+	RequestedAt   pgtype.Timestamptz `json:"requested_at"`
+	RequestedBy   string             `json:"requested_by"`
+	Reason        string             `json:"reason"`
+	GraceUntil    pgtype.Timestamptz `json:"grace_until"`
+	Force         bool               `json:"force"`
+	AttemptCount  int32              `json:"attempt_count"`
+	LastError     *string            `json:"last_error"`
+	LastErrorAt   pgtype.Timestamptz `json:"last_error_at"`
+	State         string             `json:"state"`
+	Step          string             `json:"step"`
+	StartedAt     pgtype.Timestamptz `json:"started_at"`
+	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
+	LeaseUntil    pgtype.Timestamptz `json:"lease_until"`
+	LeaseToken    pgtype.UUID        `json:"lease_token"`
 }
 
 type UsageRecord struct {

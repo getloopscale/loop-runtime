@@ -18,6 +18,8 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/environments"
 	"github.com/getloopscale/loop-runtime/api/internal/orchestrationbreaker"
+	"github.com/getloopscale/loop-runtime/api/internal/projects"
+	"github.com/getloopscale/loop-runtime/api/internal/tenants"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -201,5 +203,40 @@ func TestBuildAddsTheSBOMReconcilerOnlyWithScansAndCredentials(t *testing.T) {
 	}
 	if !slices.Contains(with, "sbom-reconciler") {
 		t.Errorf("loops with scans = %v, want the SBOM reconciler", with)
+	}
+}
+
+type stubProjectDeleter struct{ projects.Deleter }
+type stubProjectDeletions struct{ tenants.ProjectDeletions }
+type stubTenantObjects struct{ tenants.TenantObject }
+
+// A deleted team is deleted by the tenant deletion worker (#874), which needs the project
+// deletion worker to carry out the deletions it opens and the Tenant objects to delete: it
+// runs with all three, and without any of them a team would wait for ever.
+func TestBuildRunsTheTenantDeletionWorkerOnlyWithWhatItNeeds(t *testing.T) {
+	all := Deps{ProjectDeleter: stubProjectDeleter{}, TenantProjectDeletions: stubProjectDeletions{}, TenantObjects: stubTenantObjects{}}
+	if names := loopNames(buildWith(t, all)); !slices.Contains(names, "tenant-deletion") {
+		t.Fatalf("loops = %v, want tenant-deletion", names)
+	}
+	for name, d := range map[string]Deps{
+		"no project deleter":   {TenantProjectDeletions: stubProjectDeletions{}, TenantObjects: stubTenantObjects{}},
+		"no project deletions": {ProjectDeleter: stubProjectDeleter{}, TenantObjects: stubTenantObjects{}},
+		"no Tenant objects":    {ProjectDeleter: stubProjectDeleter{}, TenantProjectDeletions: stubProjectDeletions{}},
+	} {
+		if names := loopNames(buildWith(t, d)); slices.Contains(names, "tenant-deletion") {
+			t.Errorf("%s: loops = %v, want no tenant-deletion", name, names)
+		}
+	}
+}
+
+// An install without a delivery plane deletes teams too (#874): it has no projects and no
+// Tenant objects, and its housekeeping runs the tenant deletion worker.
+func TestAnInstallWithoutADeliveryPlaneRunsTheTenantDeletionWorker(t *testing.T) {
+	names := loopNames(BuildHousekeeping(Deps{
+		WorkerPool:             &db.PgxAdapter{},
+		TenantProjectDeletions: tenants.NoDeliveryPlane{}, TenantObjects: tenants.NoDeliveryPlane{},
+	}, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	if !slices.Contains(names, "tenant-deletion") {
+		t.Fatalf("housekeeping loops = %v, want tenant-deletion", names)
 	}
 }

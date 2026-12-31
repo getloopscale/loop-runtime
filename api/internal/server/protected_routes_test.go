@@ -4,10 +4,12 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -62,6 +64,13 @@ type (
 )
 
 // fullProtectedConfig mounts every protected route family.
+
+// GetPendingDeletion answers that no deletion runs: every route of the full configuration
+// passes the being-deleted gate (#874) and reaches the gate a test exercises.
+func (stubTenantDeletion) GetPendingDeletion(context.Context, string) (*tenantshttp.DeletionRecord, error) {
+	return nil, nil
+}
+
 func fullProtectedConfig() Config {
 	return Config{
 		TokenValidator:            fixedTokenValidator{},
@@ -88,6 +97,7 @@ func fullProtectedConfig() Config {
 		AppRemovalHandler:         &releasehttp.AppRemovalHandler{},
 		TeamHandler:               &teamshttp.TeamHandler{},
 		TenantDeletionStore:       stubTenantDeletion{},
+		TenantDeletionGracePeriod: 24 * time.Hour,
 		BillingHandler:            &billinghttp.BillingHandler{},
 		EnvironmentHandler:        &environmentshttp.EnvironmentHandler{},
 		DomainHandler:             &domainshttp.DomainHandler{},
@@ -176,7 +186,7 @@ var protectedFamilies = []protectedFamily{
 		"DELETE /api/v1/teams/members/{username}", "PATCH /api/v1/teams/members/{username}",
 		"DELETE /api/v1/teams/invites/{inviteID}"}},
 	{surfaces.TenantDeletion, func(c *Config) { c.TenantDeletionStore = nil }, []string{
-		"DELETE /api/v1/tenants/{id}", "POST /api/v1/tenants/{id}/restore"}},
+		"DELETE /api/v1/tenants/{id}", "GET /api/v1/tenants/{id}/deletion", "POST /api/v1/tenants/{id}/restore"}},
 	{surfaces.Billing, func(c *Config) { c.BillingHandler = nil }, []string{
 		"GET /api/v1/billing", "GET /api/v1/billing/standing", "POST /api/v1/billing/portal"}},
 	{surfaces.Environments, func(c *Config) { c.EnvironmentHandler = nil }, []string{

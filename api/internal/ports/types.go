@@ -403,16 +403,10 @@ type DeletionRecord struct {
 	GraceUntil   *time.Time `json:"grace_until,omitempty"`
 	Force        bool       `json:"force"`
 	AttemptCount int        `json:"attempt_count"`
-}
-
-// TombstoneRecord is the permanent audit record for a deleted tenant.
-type TombstoneRecord struct {
-	TenantID         string
-	TenantSlug       string
-	RequestedBy      string
-	Reason           string
-	ResourcesCleaned map[string]interface{}
-	ResourcesFailed  map[string]interface{}
+	// State is TenantDeletionPending while the request can be restored and
+	// TenantDeletionDeleting once a worker claimed it.
+	State     string     `json:"state"`
+	StartedAt *time.Time `json:"started_at,omitempty"`
 }
 
 // TenantDeletionStore provides access to tenant deletion data in PostgreSQL.
@@ -421,15 +415,19 @@ type TenantDeletionStore interface {
 	// record if tenant is already pending deletion.
 	RequestDeletion(ctx context.Context, input DeletionRequest) (*DeletionRecord, error)
 
-	// CancelDeletion removes the pending deletion record (restore within grace).
-	// Returns nil if no pending deletion exists (idempotent).
-	CancelDeletion(ctx context.Context, tenantID string) error
+	// CancelDeletion removes the pending deletion record while it can still be restored:
+	// its grace period has not ended and no worker claimed it. It reports whether it
+	// removed one; false is no error.
+	CancelDeletion(ctx context.Context, tenantID string) (bool, error)
 
 	// GetPendingDeletion returns the pending deletion record for a tenant, or nil.
 	GetPendingDeletion(ctx context.Context, tenantID string) (*DeletionRecord, error)
 
-	// WriteTombstone writes a permanent audit record after tenant deletion completes.
-	WriteTombstone(ctx context.Context, tombstone TombstoneRecord) error
+	// GetTombstone returns the tombstone of a deleted tenant, or nil.
+	GetTombstone(ctx context.Context, tenantID string) (*TenantTombstone, error)
+
+	// CountProjects returns how many projects the tenant still has.
+	CountProjects(ctx context.Context, tenantID string) (int64, error)
 }
 
 // Preview represents a preview environment created for a pull request.

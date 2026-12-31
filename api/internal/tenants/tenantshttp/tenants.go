@@ -13,6 +13,7 @@ package tenantshttp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -33,7 +34,6 @@ type (
 	TenantDeletionStore = ports.TenantDeletionStore
 	DeletionRequest     = ports.DeletionRequest
 	DeletionRecord      = ports.DeletionRecord
-	TombstoneRecord     = ports.TombstoneRecord
 )
 
 // TenantDeletionResponse is the 202 response for DELETE /api/v1/tenants/:id.
@@ -52,17 +52,24 @@ type TenantHandler struct {
 	// key (auth.Authenticator.ValidateAdminAPIKey in production).
 	isAdminKey func(string) bool
 	logger     *slog.Logger
+	// gracePeriod is how long a team owner's deletion request can be restored before the
+	// tenant deletion worker carries it out (#874).
+	gracePeriod time.Duration
 }
 
 // NewTenantHandler creates a new handler for tenant lifecycle operations.
-func NewTenantHandler(store TenantDeletionStore, logger *slog.Logger, isAdminKey func(string) bool) *TenantHandler {
+func NewTenantHandler(store TenantDeletionStore, logger *slog.Logger, isAdminKey func(string) bool, gracePeriod time.Duration) *TenantHandler {
 	if isAdminKey == nil {
 		panic("tenants: NewTenantHandler requires the admin-key check")
+	}
+	if gracePeriod <= 0 {
+		panic(fmt.Sprintf("tenants: NewTenantHandler requires a positive grace period, got %v", gracePeriod))
 	}
 	return &TenantHandler{
 		deletionStore: store,
 		logger:        logger,
 		isAdminKey:    isAdminKey,
+		gracePeriod:   gracePeriod,
 	}
 }
 
@@ -114,10 +121,10 @@ func (h *TenantHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Calculate grace period: 24h for self-service, 0 for force/admin
+	// The grace period of the platform for a request, none for force.
 	var graceUntil *time.Time
 	if !force {
-		t := time.Now().Add(24 * time.Hour)
+		t := time.Now().Add(h.gracePeriod)
 		graceUntil = &t
 	}
 
@@ -142,7 +149,8 @@ func (h *TenantHandler) Delete(w http.ResponseWriter, r *http.Request) {
 
 	msg := "Team scheduled for deletion"
 	if record.GraceUntil != nil {
-		msg = "Team scheduled for deletion. You can restore it within 24 hours using: loop-runtime team restore"
+		msg = fmt.Sprintf("Team scheduled for deletion. You can restore it until %s with POST /api/v1/tenants/%s/restore",
+			record.GraceUntil.UTC().Format(time.RFC3339), record.TenantID)
 	}
 	if force {
 		msg = "Team deletion initiated (force mode, no grace period)"
@@ -208,17 +216,17 @@ func (h *TenantHandler) Restore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check grace period
-	if record.GraceUntil != nil && time.Now().After(*record.GraceUntil) {
-		httpio.WriteErrorJSON(w, http.StatusGone, "GRACE_PERIOD_EXPIRED",
-			"The grace period has expired. Team deletion is in progress and cannot be cancelled.")
-		return
-	}
-
-	// Cancel the deletion
-	if err := h.deletionStore.CancelDeletion(ctx, tenantID); err != nil {
+	// The cancel is conditional in the database: it removes the request only while the
+	// grace period runs and no worker claimed it, so a restore never races a purge (#874).
+	restored, err := h.deletionStore.CancelDeletion(ctx, tenantID)
+	if err != nil {
 		h.logger.Error("failed to cancel deletion", "tenant", tenantID, "error", err)
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+		return
+	}
+	if !restored {
+		httpio.WriteErrorJSON(w, http.StatusGone, "GRACE_PERIOD_EXPIRED",
+			"The grace period has expired. Team deletion is in progress and cannot be cancelled.")
 		return
 	}
 
@@ -239,4 +247,132 @@ func (h *TenantHandler) Restore(w http.ResponseWriter, r *http.Request) {
 // the pending deletion it meant to restore was never found.
 func actOnTenant(ctx context.Context, tenantID string) context.Context {
 	return dbtx.WithTenantScope(ctx, tenantID)
+}
+
+// TenantDeletionStatus is the answer of GET /api/v1/tenants/{id}/deletion.
+type TenantDeletionStatus struct {
+	TenantID string `json:"id"`
+	// Status is pending_deletion while the request can be restored, deleting once the
+	// worker took it, and deleted once the tenant is gone.
+	Status            string     `json:"status"`
+	RequestedAt       *time.Time `json:"requested_at,omitempty"`
+	GraceUntil        *time.Time `json:"grace_until,omitempty"`
+	StartedAt         *time.Time `json:"started_at,omitempty"`
+	ProjectsRemaining int64      `json:"projects_remaining"`
+	CompletedAt       *time.Time `json:"completed_at,omitempty"`
+}
+
+// The values of TenantDeletionStatus.Status.
+const (
+	DeletionStatusPending  = "pending_deletion"
+	DeletionStatusDeleting = "deleting"
+	DeletionStatusDeleted  = "deleted"
+)
+
+// Deletion handles GET /api/v1/tenants/:id/deletion: where the tenant's deletion is (#874).
+// 404 NO_DELETION when the tenant has neither a deletion request nor a tombstone.
+func (h *TenantHandler) Deletion(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	uc := auth.GetUserContext(ctx)
+	if uc == nil {
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrUnauthorized)
+		return
+	}
+	tenantID := chi.URLParam(r, "id")
+	if tenantID == "" {
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrMissingField.Wrap("tenant ID is required"))
+		return
+	}
+	if !h.isAdminKey(r.Header.Get("X-Admin-Key")) && uc.TenantID != tenantID {
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrForbidden)
+		return
+	}
+	ctx = actOnTenant(ctx, tenantID)
+
+	status, err := h.deletionStatus(ctx, tenantID)
+	if err != nil {
+		h.logger.Error("failed to read the tenant deletion", "tenant", tenantID, "error", err)
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+		return
+	}
+	if status == nil {
+		httpio.WriteErrorJSON(w, http.StatusNotFound, "NO_DELETION", "This team has no deletion request")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(status)
+}
+
+func (h *TenantHandler) deletionStatus(ctx context.Context, tenantID string) (*TenantDeletionStatus, error) {
+	record, err := h.deletionStore.GetPendingDeletion(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if record != nil {
+		projects, err := h.deletionStore.CountProjects(ctx, tenantID)
+		if err != nil {
+			return nil, err
+		}
+		requested := record.RequestedAt
+		status := &TenantDeletionStatus{
+			TenantID: tenantID, Status: DeletionStatusPending, RequestedAt: &requested,
+			GraceUntil: record.GraceUntil, StartedAt: record.StartedAt, ProjectsRemaining: projects,
+		}
+		if record.State == ports.TenantDeletionDeleting {
+			status.Status = DeletionStatusDeleting
+		}
+		return status, nil
+	}
+	tomb, err := h.deletionStore.GetTombstone(ctx, tenantID)
+	if err != nil || tomb == nil {
+		return nil, err
+	}
+	completed := tomb.DeletedAt
+	return &TenantDeletionStatus{TenantID: tenantID, Status: DeletionStatusDeleted, CompletedAt: &completed}, nil
+}
+
+// TenantBeingDeletedCode is the code of the refusal of a change to a tenant whose deletion
+// runs. Its field names are a stability contract with the CLI and the dashboard.
+const TenantBeingDeletedCode = "TENANT_BEING_DELETED"
+
+// RequireNotBeingDeleted refuses, with 409 TENANT_BEING_DELETED, a request that would create
+// or change what runs in a tenant whose deletion a worker took (#874): a project created or a
+// deploy accepted then would outlive the purge, or keep the worker waiting for it. A tenant
+// still in its grace period works as before. A store that cannot answer refuses the request:
+// the gate fails closed. A nil store passes every request.
+func RequireNotBeingDeleted(store TenantDeletionStore, tenantFrom func(r *http.Request) string, logger *slog.Logger) func(http.Handler) http.Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			tenantID := tenantFrom(r)
+			if store == nil || tenantID == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			record, err := store.GetPendingDeletion(actOnTenant(r.Context(), tenantID), tenantID)
+			if err != nil {
+				logger.Error("tenant deletion state unreadable; refusing the request", "tenant", tenantID, "error", err)
+				httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrPlatformDegraded.Wrap(
+					"the team's deletion state could not be read; retry or contact support"))
+				return
+			}
+			if record == nil || record.State != ports.TenantDeletionDeleting {
+				next.ServeHTTP(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": TenantBeingDeletedCode,
+				"message": "This team is being deleted and can no longer be restored, so nothing can be created or deployed in it. " +
+					"GET /api/v1/tenants/" + tenantID + "/deletion shows the progress.",
+				"tenant_id": tenantID,
+			})
+		})
+	}
 }

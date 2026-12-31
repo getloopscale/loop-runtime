@@ -199,6 +199,8 @@ type Config struct {
 	AuditWriter         mwaudit.AuditWriter
 	AuditHandler        *audithttp.AuditHandler
 	TenantDeletionStore tenantshttp.TenantDeletionStore
+	// TenantDeletionGracePeriod is config.TenantDeletionGracePeriod (#874).
+	TenantDeletionGracePeriod time.Duration
 	// BillingHandler — T1.6 of deep-review-remediation-plan (closes
 	// find_billing_route_not_wired HIGH). Wires GET /api/v1/billing and
 	// POST /api/v1/billing/portal. Nil-safe: when nil, the routes are

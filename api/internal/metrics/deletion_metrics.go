@@ -36,6 +36,19 @@ var (
 		Help: "Seconds since the oldest unfinished project deletion was asked for; 0 when none runs.",
 	})
 
+	// TenantDeletionsCompleted counts tenants the tenant deletion worker purged (#874).
+	TenantDeletionsCompleted = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "loop_runtime_tenant_deletions_completed_total",
+		Help: "Tenants the tenant deletion worker purged after their grace period, with a tombstone written.",
+	})
+
+	// TenantDeletionAttemptFailures counts failed attempts of tenant deletions by the step
+	// they stopped at. Waiting for the projects or the Tenant object to go is not a failure.
+	TenantDeletionAttemptFailures = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "loop_runtime_tenant_deletion_attempt_failures_total",
+		Help: "Failed attempts of tenant deletions, by the step the attempt stopped at; each is retried.",
+	}, []string{"step"})
+
 	// RegistryRepositoryDeletions counts what happened to each tenant image repository the
 	// platform meant to delete: deleted, not_found (already gone), in_use (a live project
 	// pushed to it, left alone), failed (retried), would_delete (the sweep in dry-run mode).

@@ -586,3 +586,27 @@ func applyTenantSpec(t *apiv1.Tenant, spec ports.TenantCRSpec, buildConcurrency 
 		t.Spec.Environments = []apiv1.TenantEnvironmentEntry{}
 	}
 }
+
+// DeleteTenant deletes the tenant's Tenant CR, for the tenant deletion worker (#874), and
+// reports whether it is gone. The delete is an ordinary one: the operator's finalizer first
+// removes the tenant-level resources, so the CR stays, being deleted, until it has. Calling
+// it again while the CR is going sends no second delete.
+func (m *TenantCRManager) DeleteTenant(ctx context.Context, tenantID string) (bool, error) {
+	var t apiv1.Tenant
+	if err := m.Client.Get(ctx, tenantKey(tenantID), &t); err != nil {
+		if k8serrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, fmt.Errorf("tenant CR: get %s: %w", tenantID, err)
+	}
+	if t.DeletionTimestamp != nil {
+		return false, nil
+	}
+	if err := m.Client.Delete(ctx, &t, client.Preconditions{UID: &t.UID}); err != nil {
+		if k8serrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, fmt.Errorf("tenant CR: delete %s: %w", tenantID, err)
+	}
+	return false, nil
+}
