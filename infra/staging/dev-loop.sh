@@ -37,7 +37,10 @@
 # rebuild's window, does not start.
 #
 # The journey's ceiling is about twice its measured time (journey_seconds below), so a round
-# that overruns gives staging back soon. A journey with no measure needs DEV_LOOP_JOURNEY_SECONDS.
+# that overruns gives staging back soon. Any other journey of the official validate takes the
+# time its journey groups are recorded to take on staging (DEV_LOOP_DURATIONS, by default
+# infra/validate/environments/staging-journey-durations.json) plus the 20% journey-groups.sh
+# allows before it warns. A journey in no group needs DEV_LOOP_JOURNEY_SECONDS.
 #
 # The API renders the snapshot the cell operator applies, so naming either swaps both: an API of
 # the branch beside the cell operator of develop is refused by the cell for its operator level.
@@ -79,7 +82,28 @@ rebuild_window="${DEV_LOOP_REBUILD_WINDOW_UTC:-05:30}"
 lock_wait="${DEV_LOOP_LOCK_WAIT_SECONDS:-3600}"
 # Measured on staging on 2026-12-29: j10 29 to 36 s, cell-operator-deploy 355 s (steps 1 to 7).
 declare -A journey_seconds=([j10]=90 [cell-operator-deploy]=720)
+durations="${DEV_LOOP_DURATIONS:-$(dirname "${BASH_SOURCE[0]}")/../validate/environments/staging-journey-durations.json}"
+# group_ceiling <label filter>: the recorded seconds of every group that holds a journey of the
+# filter, summed once per group, plus 20% and rounded up; nothing when a journey is in no group.
+group_ceiling() {
+  [[ -r "$durations" ]] || return 0
+  python3 -I -c '
+import json, math, sys
+groups = json.load(open(sys.argv[1]))["groups"]
+total, seen = 0, set()
+for journey in (j.strip() for j in sys.argv[2].split("||")):
+    found = [g for g in groups if journey in (x.strip() for x in g.split(":", 1)[1].split("||"))]
+    if not found:
+        sys.exit(0)
+    for g in found:
+        if g not in seen:
+            seen.add(g)
+            total += groups[g]["seconds"]
+print(math.ceil(total * 1.2))
+' "$durations" "$1"
+}
 journey_max="${DEV_LOOP_JOURNEY_SECONDS:-${journey_seconds[$journey]:-}}"
+[[ -n "$journey_max" ]] || journey_max=$(group_ceiling "$journey")
 [[ "$journey_max" =~ ^[0-9]+$ ]] || {
   echo "dev-loop: journey '$journey' has no measured ceiling; set DEV_LOOP_JOURNEY_SECONDS to about twice its time" >&2
   exit 2
