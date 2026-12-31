@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # Copyright 2025-2026 The LoopRuntime Authors
 #
-# dev-loop.sh [--dry-run] [--keep] <sha> <journey> <component>...
+# dev-loop.sh [--dry-run] [--keep] <sha> <journey> [<component>...]
 #
 # One round of the inner loop on the staging host. The dev images of <sha>, which
 # .github/workflows/dev-image.yml published as ghcr.io/getloopscale/<image>:dev-<sha7>, replace the
@@ -12,6 +12,10 @@
 # manifest, so the next deploy sees no drift once the images are back. --keep leaves the dev
 # images in place; the next deploy and the 06:00 rebuild undo them.
 # The round writes no status to GitHub: validate's status calls go to a stub on 127.0.0.1.
+#
+# With no component, the round swaps nothing: the journey runs from the commit under test against
+# the images staging runs. That proves a fix to a journey or to a script validate.sh runs, which
+# needs no image, without waiting for a merge, a deploy and the official round.
 #
 # DEV_LOOP_ENV="<component>:<KEY>=<value> ..." sets settings the deployed chart does not give
 # the commit on the component's containers for the round, over the ConfigMap the chart loads;
@@ -42,7 +46,7 @@
 # that would change something.
 set -euo pipefail
 
-usage() { echo "usage: $0 [--dry-run] [--keep] <sha> <journey> <component>..." >&2; exit 2; }
+usage() { echo "usage: $0 [--dry-run] [--keep] <sha> <journey> [<component>...]" >&2; exit 2; }
 
 dry=false keep=false
 while [[ "${1:-}" == --* ]]; do
@@ -53,7 +57,7 @@ while [[ "${1:-}" == --* ]]; do
   esac
   shift
 done
-[[ $# -ge 3 ]] || usage
+[[ $# -ge 2 ]] || usage
 sha="$1" journey="$2"
 shift 2
 components=("$@")
@@ -109,7 +113,7 @@ done
 
 started=$(date +%s)
 mark() { printf 'dev-loop: %4ds %s\n' "$(( $(date +%s) - started ))" "$*"; }
-mark "components: ${components[*]}; journey $journey, ceiling ${journey_max}s"
+mark "components: ${components[*]:-none, the journey alone}; journey $journey, ceiling ${journey_max}s"
 # Runs a command that changes the platform, or prints it under --dry-run. What it runs gets no
 # lock descriptor, so a leftover child never keeps the locks after the round.
 change() {
