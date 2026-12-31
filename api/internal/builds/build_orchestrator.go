@@ -202,10 +202,14 @@ type BuildOrchestrator struct {
 	// It is the Delivery itself when that reads it (release.DeliveryRouter), so a binary
 	// that delivers through the outbox has it with nothing more to wire.
 	deliveredReleases DeliveredReleases
-	signedImages      SignedImageFinder // nil = every app is built
-	imageRegistry     ImageRegistry     // nil = every recorded image is held
-	sources           sourcearchive.Registry
-	buildRegistry     BuildRegistry
+	// registrations tells an environment its cell's operator delivers, whose apps cannot
+	// scale to zero yet (refuseScaleToZeroOnOperatorCell). It is the Delivery itself when
+	// that reads it, as deliveredReleases is.
+	registrations DeliveryRegistrations
+	signedImages  SignedImageFinder // nil = every app is built
+	imageRegistry ImageRegistry     // nil = every recorded image is held
+	sources       sourcearchive.Registry
+	buildRegistry BuildRegistry
 }
 
 // defaultArgocdSyncTimeout is used when no timeout is configured.
@@ -223,6 +227,7 @@ func NewBuildOrchestrator(deps BuildOrchestratorDeps) *BuildOrchestrator {
 	// config.Validate guarantees a registry: the k3d default exists only in development.
 	registryURL := deps.RegistryURL
 	delivered, _ := deps.Delivery.(DeliveredReleases)
+	registrations, _ := deps.Delivery.(DeliveryRegistrations)
 	return &BuildOrchestrator{
 		deletions:           deps.Deletions,
 		buildStore:          deps.BuildStore,
@@ -245,6 +250,7 @@ func NewBuildOrchestrator(deps BuildOrchestratorDeps) *BuildOrchestrator {
 		deployTimelineSpawn: deps.DeployTimelineSpawn, // plan T5.1: nil = no-op
 		deployEventStore:    deps.DeployEventStore,    // J-16 slice 3: nil = no emit
 		deliveredReleases:   delivered,
+		registrations:       registrations,
 		signedImages:        deps.SignedImages,
 		imageRegistry:       deps.ImageRegistry,
 		sources:             deps.Sources,
