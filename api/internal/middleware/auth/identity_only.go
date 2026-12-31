@@ -17,15 +17,32 @@ import (
 // no team. It is for a route that authorizes the caller against the team in its path, which the
 // route resolves itself: GET /api/v1/tenants/{id}/deletion, whose team the purge may have removed
 // with every membership (#2030), so resolving the caller's team first would refuse the user who
-// asked for the deletion. A service-auth request is refused: the route takes a user's token.
+// asked for the deletion. A trusted service's request is checked as on every route, and its user
+// is taken without the team it names.
 func (a *Authenticator) IdentityOnly(validator TokenValidator) func(http.Handler) http.Handler {
 	cache := &sync.Map{}
 	var cacheSize atomic.Int64
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("X-Service-Auth") != "" {
-				a.emitFailure(r, AuthFailureServiceMismatch, "X-Service-Auth on a route that takes a user's token", nil)
-				writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "This route takes a user's token: Authorization: Bearer <token>")
+			// A trusted service acting for a user (the console, the MCP server, the journeys):
+			// the shared secret and the signature, as on every other route, and the user it
+			// names, with no team resolved from it.
+			if serviceAuth := r.Header.Get("X-Service-Auth"); serviceAuth != "" {
+				userID := r.Header.Get("X-Loop-Runtime-User-ID")
+				tenantID := r.Header.Get("X-Loop-Runtime-Tenant")
+				if !a.validateServiceAuth(serviceAuth) || userID == "" || tenantID == "" {
+					a.emitFailure(r, AuthFailureServiceMismatch, "invalid X-Service-Auth on a route that resolves no team", nil)
+					writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Invalid service authentication")
+					return
+				}
+				client, signer, ok := a.verifiedService(w, r, userID, tenantID)
+				if !ok {
+					return
+				}
+				markAuthenticated(r.Context())
+				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userContextKey, &UserContext{
+					UserID: userID, Email: r.Header.Get("X-Loop-Runtime-Email"), Client: client, Signer: signer,
+				})))
 				return
 			}
 			authHeader := r.Header.Get("Authorization")
