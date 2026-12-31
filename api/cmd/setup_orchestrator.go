@@ -16,6 +16,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/builds/imagecheck"
 	"github.com/getloopscale/loop-runtime/api/internal/environments"
+	"github.com/getloopscale/loop-runtime/api/internal/environments/pausehttp"
 	"github.com/getloopscale/loop-runtime/api/internal/logs/logsadapter"
 	"github.com/getloopscale/loop-runtime/api/internal/logs/logshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/projectmetrics/projectmetricshttp"
@@ -134,6 +135,7 @@ type OrchestratorDeps struct {
 	RollbackHandler     *rollbackhttp.RollbackHandler
 	PromoteHandler      *promotehttp.PromoteHandler
 	AppRemovalHandler   *releasehttp.AppRemovalHandler
+	PauseHandler        *pausehttp.Handler
 	StatusHandler       *statushttp.StatusHandler
 	MetricsProxyHandler *projectmetricshttp.MetricsProxyHandler // T1.2 J-18 — Prometheus query_range proxy (nil = degraded 503)
 	ScaleHandler        *scalinghttp.ScaleHandler
@@ -550,6 +552,8 @@ func setupOrchestrator(
 	})
 	// A scale of any other environment keeps GitOps.
 	scaleHandler.SetOperator(&release.OperatorScale{Configuration: operatorConfiguration, Configs: scalingStore})
+	// The pause and the resume of an environment registered for delivery.
+	pauseHandler := pausehttp.NewHandler(projectStore, operatorConfiguration)
 	if releaseScaler != nil {
 		scaleHandler.SetDeliverer(releaseScaler)
 	} else {
@@ -659,6 +663,7 @@ func setupOrchestrator(
 		RollbackHandler:     rollbackHandler,
 		PromoteHandler:      promoteHandler,
 		AppRemovalHandler:   appRemovalHandler,
+		PauseHandler:        pauseHandler,
 		StatusHandler:       statusHandler,
 		MetricsProxyHandler: metricsProxyHandler,
 		ScaleHandler:        scaleHandler,

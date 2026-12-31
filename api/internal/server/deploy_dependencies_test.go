@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
+	"github.com/getloopscale/loop-runtime/api/internal/environments/pausehttp"
 	"github.com/getloopscale/loop-runtime/api/internal/health/healthhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/promotehttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/releasehttp"
@@ -33,6 +34,7 @@ func TestDeployRoutesRefuseWhileArgoCDIsDown(t *testing.T) {
 		RollbackHandler:    &rollbackhttp.RollbackHandler{},
 		PromoteHandler:     &promotehttp.PromoteHandler{},
 		AppRemovalHandler:  &releasehttp.AppRemovalHandler{},
+		PauseHandler:       &pausehttp.Handler{},
 	}
 	r := chi.NewRouter()
 	ch := newRouteChains(cfg)

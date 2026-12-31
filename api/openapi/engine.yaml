@@ -870,6 +870,76 @@ paths:
         "200": {description: "the rollbacks, under the key rollbacks"}
         "400": {description: invalid limit}
 
+  /api/v1/projects/{name}/pause:
+    parameters: [$ref: "#/components/parameters/ProjectName"]
+    post:
+      tags: [projects]
+      summary: Pause an environment
+      description: >-
+        Asks for the pause of the environment and answers with the operation that pauses it.
+        Every app of the environment is held at zero replicas and keeps its scale, and every
+        route leads to the cell's paused page, which answers 503 with X-Loopscale-State: paused.
+        GET /api/v1/environments answers paused true from the request on, and
+        each component's state Paused once the cell has paused it. The environment's events
+        report the end of the operation as pause.succeeded, pause.failed, pause.cancelled or
+        pause.superseded. Only an environment its cell's operator delivers can be paused. The
+        Idempotency-Key is required: the same key answers the same operation, even after the
+        environment changed.
+      parameters:
+      - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PauseRequest"}
+      responses:
+        "202":
+          description: pause accepted
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PauseAccepted"}
+        "400": {description: "no Idempotency-Key (MISSING_IDEMPOTENCY_KEY), or a body that is not one object naming the environment (INVALID_REQUEST, MISSING_FIELD)"}
+        "404": {description: project not found (PROJECT_NOT_FOUND)}
+        "422": {description: the Idempotency-Key was sent before with another body or to another endpoint}
+        "409":
+          description: "nothing was asked for: the environment is already paused or asked to pause (ENVIRONMENT_ALREADY_PAUSED; resume it first), it is not delivered by its cell's operator (PAUSE_NOT_SUPPORTED_ON_CELL), the Idempotency-Key already asked for another change (DELIVERY_OPERATION_CONFLICT), or it is being deleted (PROJECT_BEING_DELETED)"
+        "503":
+          description: "the environment is recovering from a database restore (ENVIRONMENT_RECOVERING), or its lock stayed busy past its timeout (LOCK_TIMEOUT). Nothing was asked for, and the same request may be sent again"
+
+  /api/v1/projects/{name}/resume:
+    parameters: [$ref: "#/components/parameters/ProjectName"]
+    post:
+      tags: [projects]
+      summary: Resume a paused environment
+      description: >-
+        Asks for the resume of a paused environment and answers with the operation that resumes
+        it. Every app comes back to the scale the environment keeps, and every route to the app.
+        GET /api/v1/environments answers paused false from the request on. The environment's
+        events report the end of the operation as resume.succeeded, resume.failed,
+        resume.cancelled or resume.superseded. The Idempotency-Key is required: the same key
+        answers the same operation.
+      parameters:
+      - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PauseRequest"}
+      responses:
+        "202":
+          description: resume accepted
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PauseAccepted"}
+        "400": {description: "no Idempotency-Key (MISSING_IDEMPOTENCY_KEY), or a body that is not one object naming the environment (INVALID_REQUEST, MISSING_FIELD)"}
+        "402": {$ref: "#/components/responses/PaymentRequired"}
+        "404": {description: project not found (PROJECT_NOT_FOUND)}
+        "422": {description: the Idempotency-Key was sent before with another body or to another endpoint}
+        "409":
+          description: "nothing was asked for: the environment is not paused nor asked to pause (ENVIRONMENT_NOT_PAUSED), it is not delivered by its cell's operator (PAUSE_NOT_SUPPORTED_ON_CELL), the Idempotency-Key already asked for another change (DELIVERY_OPERATION_CONFLICT), or it is being deleted (PROJECT_BEING_DELETED)"
+        "503":
+          description: "the environment is recovering from a database restore (ENVIRONMENT_RECOVERING), or its lock stayed busy past its timeout (LOCK_TIMEOUT). Nothing was asked for, and the same request may be sent again"
+
   /api/v1/projects/{name}/scale:
     parameters: [$ref: "#/components/parameters/ProjectName"]
     post:
@@ -1517,6 +1587,41 @@ components:
           description: >-
             active, or empty when the environment's last app was removed and it serves nothing
             until the next deploy
+        paused:
+          type: boolean
+          description: >-
+            the pause its owner asked for, true from the request of a pause until a resume is
+            asked for; always false for an environment its cell's operator does not deliver
+        components:
+          type: array
+          description: >-
+            the health of each component of the active revision, as the cell last reported it;
+            absent for an environment delivered through GitOps and until the cell reports the
+            active revision
+          items:
+            type: object
+            required: [name, state]
+            properties:
+              name: {type: string}
+              state: {type: string, description: "Ready, Paused, Progressing or Degraded"}
+              reason: {type: string}
+    PauseRequest:
+      type: object
+      additionalProperties: false
+      required: [environment]
+      properties:
+        environment: {type: string, minLength: 1}
+    PauseAccepted:
+      type: object
+      required: [operation_id, project, environment, status, state]
+      properties:
+        operation_id: {type: string}
+        project: {type: string}
+        environment: {type: string}
+        status: {type: string, enum: [pending]}
+        state:
+          type: string
+          description: "the operation's state: pending, starting or in_flight, or the transition it ended in when the same Idempotency-Key is sent after it ended"
     EnvironmentCreated:
       type: object
       required: [name, project, status]

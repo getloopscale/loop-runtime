@@ -19,6 +19,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/domains/domainshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/environments/environmentshttp"
+	"github.com/getloopscale/loop-runtime/api/internal/environments/pausehttp"
 	"github.com/getloopscale/loop-runtime/api/internal/integrations/integrationshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/logs/logshttp"
 	policy "github.com/getloopscale/loop-runtime/api/internal/middleware/policy"
@@ -95,6 +96,7 @@ func fullProtectedConfig() Config {
 		RollbackHandler:           &rollbackhttp.RollbackHandler{},
 		PromoteHandler:            &promotehttp.PromoteHandler{},
 		AppRemovalHandler:         &releasehttp.AppRemovalHandler{},
+		PauseHandler:              &pausehttp.Handler{},
 		TeamHandler:               &teamshttp.TeamHandler{},
 		TenantDeletionStore:       stubTenantDeletion{},
 		TenantDeletionGracePeriod: 24 * time.Hour,
@@ -181,6 +183,8 @@ var protectedFamilies = []protectedFamily{
 		"POST /api/v1/projects/{name}/promote"}},
 	{surfaces.AppRemoval, func(c *Config) { c.AppRemovalHandler = nil }, []string{
 		"DELETE /api/v1/projects/{name}/environments/{env}/apps/{app}"}},
+	{surfaces.Pause, func(c *Config) { c.PauseHandler = nil }, []string{
+		"POST /api/v1/projects/{name}/pause", "POST /api/v1/projects/{name}/resume"}},
 	{surfaces.Teams, func(c *Config) { c.TeamHandler = nil }, []string{
 		"GET /api/v1/teams/members", "POST /api/v1/teams/members",
 		"DELETE /api/v1/teams/members/{username}", "PATCH /api/v1/teams/members/{username}",
