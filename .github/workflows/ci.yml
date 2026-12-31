@@ -160,6 +160,7 @@ jobs:
       shadow_tenant_isolation: ${{ steps.verdict.outputs.shadow_tenant_isolation }}
       shadow_operator_admission: ${{ steps.verdict.outputs.shadow_operator_admission }}
       shadow_operator_kind: ${{ steps.verdict.outputs.shadow_operator_kind }}
+      changed: ${{ steps.changes.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # A stalled clone fails here, not at the job timeout (#1603).
@@ -184,6 +185,16 @@ jobs:
           JOB_REUSE: ${{ vars.CI_JOB_REUSE }}
           REPO_DIR: .
         run: python3 .github/scripts/ci_prior_verdict.py >> "$GITHUB_OUTPUT"
+      # The files the merge group changes, for the jobs that run their mutants and TLA+ models
+      # only where the lot reaches (scoped_mutants.sh, formal_group_inputs.py touched). Empty
+      # outside a merge group and on any doubt, and then everything runs.
+      - id: changes
+        if: github.event_name == 'merge_group'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: bash .github/scripts/merge_group_changes.sh >> "$GITHUB_OUTPUT"
 
   # A pull request that changes preprod's image pins: each public image exists and this
   # repository's are the newest builds. Only there: a build published after the pins must not
@@ -919,10 +930,21 @@ jobs:
           # The workflow run guards' mutants each migrate a database of their own with it
           # (TestWorkflowRunGuardsAreEachHeldByATest).
           LOOP_RUNTIME_MIGRATE_BIN: ${{ runner.temp }}/migrate/migrate
+          # In a merge group the workflow run guards' mutants run only when the lot changes a
+          # migration or an integration test (scoped_mutants.sh api-guards); the nightly run
+          # runs them always.
+          CHANGED: ${{ github.event_name == 'merge_group' && needs.prior-verdict.outputs.changed || '' }}
         working-directory: loop-runtime/api
         run: |
           set -euo pipefail
-          go test ./tests/integration/ -count=1 -v
+          changes=all
+          if [ -n "$CHANGED" ]; then changes=$(mktemp) && jq -r '.[]' <<<"$CHANGED" >"$changes"; fi
+          skip=()
+          if [ "$(bash ../.github/scripts/scoped_mutants.sh api-guards "$changes")" = skip ]; then
+            echo "::notice::the merge group changes no migration and no integration test; the nightly run runs the workflow run guards' mutants"
+            skip=(-skip '^TestWorkflowRunGuardsAreEachHeldByATest$')
+          fi
+          go test ./tests/integration/ -count=1 -v "${skip[@]}"
 
       # The api packages whose tests need PostgreSQL ask servicetest for it; listing the
       # service here makes a missing URL fail them rather than skip, and
@@ -1513,6 +1535,17 @@ jobs:
         working-directory: loop-runtime/operators/internal/releaseapply
         run: go run ./genpublished -check
 
+      # In a merge group, the mutants run only for the packages whose mutants read a file the
+      # lot changes (scoped_mutants.sh); everywhere else, and the nightly run, all of them.
+      - name: Files the merge group changes
+        env:
+          CHANGED: ${{ github.event_name == 'merge_group' && needs.prior-verdict.outputs.changed || '' }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CHANGED" ]; then echo "CHANGES=all" >>"$GITHUB_ENV"; exit 0; fi
+          jq -r '.[]' <<<"$CHANGED" >"${RUNNER_TEMP}/changed"
+          echo "CHANGES=${RUNNER_TEMP}/changed" >>"$GITHUB_ENV"
+
       - name: Admission tests
         working-directory: loop-runtime/operators
         env:
@@ -1522,7 +1555,7 @@ jobs:
         run: |
           set -euo pipefail
           read -ra packages <<<"${PACKAGES}"
-          go test -count=1 -v ${RUN:+-run "${RUN}"} "${packages[@]}"
+          bash ../.github/scripts/scoped_mutants.sh operators .. "${CHANGES:?the changes of the merge group, or all}" "${RUN:--}" "${packages[@]}"
 
       - name: Record what the job read
         working-directory: loop-runtime
@@ -1860,6 +1893,9 @@ jobs:
       # formal.yml finds the result of an earlier run with the same inputs.
       actions: read
     uses: ./.github/workflows/formal.yml
+    with:
+      # The merge group's changes: formal.yml checks only the groups they reach.
+      changed: ${{ github.event_name == 'merge_group' && needs.prior-verdict.outputs.changed || '' }}
 
   # The operator guards that need real controllers (cert-manager, Traefik, the Argo
   # analysis controller), against a kind cell, through operator-apply-kind.yml: on a pull

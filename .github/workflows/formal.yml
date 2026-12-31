@@ -18,10 +18,21 @@
 # pull request reuses, and only while the repository variable FORMAL_GROUP_REUSE is `on`;
 # otherwise every job runs and logs the result it would have reused, and ci.yml's reuse-audit
 # opens an issue where such a job failed.
+#
+# In a merge group, ci.yml passes the lot's changes (input `changed`), and a group none of whose
+# inputs they reach checks nothing: its proof says the lot left it untouched and names the base
+# its result stands on (formal_group_inputs.py touched). With no changes, as on a push, a dispatch
+# and the nightly run (ci-reuse-audit.yml), every group runs.
 name: Formal models
 
 on:
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      changed:
+        description: The merge group's changes, a JSON list of "<status>\t<path>" (git's A, M and D); empty runs every group.
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -355,13 +366,28 @@ jobs:
           mkdir -p "$(dirname "$INPUTS")"
           python3 .github/scripts/formal_group_inputs.py find --script "$SCRIPT" --groups "$JOB_GROUPS" \
             --root . --out "$INPUTS" --apply "$APPLY" >>"$GITHUB_OUTPUT"
+      # A merge group runs only the groups its changes reach; with no changes, every group runs.
+      - name: Whether the merge group touches the group
+        id: touched
+        env:
+          CHANGED: ${{ inputs.changed }}
+          INPUTS: ${{ runner.temp }}/formal-inputs/inputs.json
+        run: |
+          set -euo pipefail
+          if [ -z "$CHANGED" ]; then
+            echo "touched=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changes=$(mktemp)
+          jq -r '.[]' <<<"$CHANGED" >"$changes"
+          python3 .github/scripts/formal_group_inputs.py touched --inputs "$INPUTS" --changed "$changes" >>"$GITHUB_OUTPUT"
       - name: Watch what the checks read
-        if: steps.inputs.outputs.reused == 'false'
+        if: steps.inputs.outputs.reused == 'false' && steps.touched.outputs.touched == 'true'
         run: python3 .github/scripts/ci_job_inputs.py start "$GITHUB_WORKSPACE" "$RUNNER_TEMP/formal-read/opened"
       # The group, then each group of matrix.also, with the same script. Every group runs even
       # when one before it failed, so the log names every failure of the job.
       - name: Check the models of the group
-        if: steps.inputs.outputs.reused == 'false'
+        if: steps.inputs.outputs.reused == 'false' && steps.touched.outputs.touched == 'true'
         timeout-minutes: ${{ matrix.minutes }}
         env:
           FORMAL_LOG_DIR: ${{ runner.temp }}/formal-logs
@@ -386,7 +412,7 @@ jobs:
       # depends on something it does not compare.
       - name: Hold what the checks read to the key
         id: verify
-        if: steps.inputs.outputs.reused == 'false'
+        if: steps.inputs.outputs.reused == 'false' && steps.touched.outputs.touched == 'true'
         env:
           INPUTS: ${{ runner.temp }}/formal-inputs/inputs.json
         run: |
@@ -404,11 +430,14 @@ jobs:
           SCRIPT: ${{ matrix.script }}
           PASSED: ${{ runner.temp }}/formal-passed
           REUSED: ${{ steps.inputs.outputs.reused }}
+          TOUCHED: ${{ steps.touched.outputs.touched }}
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
           commit=$(git rev-parse HEAD)
           suffix=""
           [ "$REUSED" = false ] || suffix=" reused ${REUSED}"
+          [ "${TOUCHED:-true}" != false ] || suffix=" untouched ${MERGE_GROUP_BASE}"
           mkdir -p "$PASSED"
           for group in $JOB_GROUPS; do
             printf '%s quick %s%s\n' "$SCRIPT" "$commit" "$suffix" >"$PASSED/$group"

@@ -124,7 +124,7 @@ func TestOperatorAdmissionJobRunsTheEnvtestSuite(t *testing.T) {
 			t.Errorf("step %q uses %q, not pinned to a commit SHA", step.Name, step.Uses)
 		}
 		installs = installs || strings.Contains(step.Run, "infra/tools/install-envtest.sh \"${ENVTEST_K8S_VERSION}\"") && strings.Contains(step.Run, "KUBEBUILDER_ASSETS=")
-		runs = runs || slices.Equal(executedLines(step.Run), []string{"set -euo pipefail", `read -ra packages <<<"${PACKAGES}"`, `go test -count=1 -v ${RUN:+-run "${RUN}"} "${packages[@]}"`}) &&
+		runs = runs || slices.Equal(executedLines(step.Run), []string{"set -euo pipefail", `read -ra packages <<<"${PACKAGES}"`, `bash ../.github/scripts/scoped_mutants.sh operators .. "${CHANGES:?the changes of the merge group, or all}" "${RUN:--}" "${packages[@]}"`}) &&
 			step.Env["PACKAGES"] == "${{ matrix.packages }}" && step.Env["RUN"] == "${{ matrix.run }}" && step.Env["MUTATIONTEST_SHARD"] == "${{ matrix.mutants }}"
 	}
 	// The last step reports the shard in an output named after it, which CI gate requires.

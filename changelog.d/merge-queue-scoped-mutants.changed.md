@@ -1,0 +1,1 @@
+CI: in a merge group, the operator mutants, the workflow run guards' mutants and the quick TLC groups run only where the lot's changes reach them; a push, a dispatch and the nightly run still run all of them. A lot whose changes cannot be read runs everything. (#2017)

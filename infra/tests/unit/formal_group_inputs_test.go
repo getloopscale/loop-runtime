@@ -362,8 +362,9 @@ func TestFormalJobsReuseOnlyOnAPullRequestWithTheSwitchOn(t *testing.T) {
 		t.Errorf("APPLY of %q = %q, want %q", find.Name, got, want)
 	}
 	for _, name := range []string{"Watch what the checks read", "Check the models of the group", "Hold what the checks read to the key"} {
-		if got := formalStep(t, "group", name).If; got != "steps.inputs.outputs.reused == 'false'" {
-			t.Errorf("step %q runs if %q, want only when nothing was reused", name, got)
+		// ... and only when the merge group touches the group (TestAFormalGroupRunsUnlessTheMergeGroupLeavesItUntouched).
+		if got := formalStep(t, "group", name).If; got != "steps.inputs.outputs.reused == 'false' && steps.touched.outputs.touched == 'true'" {
+			t.Errorf("step %q runs if %q, want only when nothing was reused and the group is touched", name, got)
 		}
 	}
 	var record ciStep

@@ -39,7 +39,9 @@ for proof in "$passed"/*; do
   [ "$sha" = "$commit" ] || wrong+="  $group: commit ${sha:-(none)}, not $commit"$'\n'
   # A job that reused the result of an earlier run with the same inputs names that run
   # (.github/scripts/formal_group_inputs.py).
-  if [[ $rest =~ ^reused\ [0-9]+$ ]]; then
+  # A group a merge group's changes did not reach names the base its result stands on
+  # (formal_group_inputs.py touched).
+  if [[ $rest =~ ^reused\ [0-9]+$ ]] || [[ $rest =~ ^untouched\ [0-9a-f]{40}$ ]]; then
     reused+="  $group: ${rest}"$'\n'
   elif [ -n "$rest" ]; then
     wrong+="  $group: text after the commit: $rest"$'\n'
