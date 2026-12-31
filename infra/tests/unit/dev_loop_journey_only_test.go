@@ -34,7 +34,8 @@ func journeyOnlyRepo(t *testing.T, record string) devLoopRepo {
 	if err := os.MkdirAll(filepath.Dir(validate), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	body := fmt.Sprintf("echo \"args=$* journeys=$VALIDATE_JOURNEYS api=$DEPLOY_GITHUB_API\" >>%q\n", record)
+	body := fmt.Sprintf("echo \"args=$* journeys=${VALIDATE_JOURNEYS:-none} bind=${VALIDATE_BIND_CMD:-default} api=$DEPLOY_GITHUB_API "+
+		"last-green=$(cat \"$DEPLOY_STATE_DIR/validate/impact/last-green\" 2>/dev/null)\" >>%q\n", record)
 	if err := os.WriteFile(validate, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +46,10 @@ func journeyOnlyRepo(t *testing.T, record string) devLoopRepo {
 	return r
 }
 
-func TestADevRoundOfAJourneyAloneRunsItWithNoImageSwapped(t *testing.T) {
+// runJourneyOnlyRound runs dev-loop.sh with no component over journeyOnlyRepo and returns what
+// the commit's validate.sh recorded, the kubectl and helm calls, the round's output and the repo.
+func runJourneyOnlyRound(t *testing.T, journey string, extraEnv ...string) (string, string, string, devLoopRepo) {
+	t.Helper()
 	stubs, calls, state := t.TempDir(), filepath.Join(t.TempDir(), "calls"), t.TempDir()
 	record := filepath.Join(t.TempDir(), "record")
 	repo := journeyOnlyRepo(t, record)
@@ -61,30 +65,35 @@ func TestADevRoundOfAJourneyAloneRunsItWithNoImageSwapped(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "staging", "dev-loop.sh"), repo.sha, "app-lifecycle")
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "staging", "dev-loop.sh"), repo.sha, journey)
 	cmd.Env = append(os.Environ(),
 		"PATH="+stubs+":"+os.Getenv("PATH"),
 		"DEV_LOOP_LOCK_DIR="+t.TempDir(),
 		"DEV_LOOP_LEFT_DIR="+t.TempDir(),
 		"DEV_LOOP_KENV=/nonexistent",
 		"DEV_LOOP_STUB_PORT=18997",
-		"DEV_LOOP_JOURNEY_SECONDS=120",
 		"DEV_LOOP_REBUILD_WINDOW_UTC="+time.Now().UTC().Add(12*time.Hour).Format("15:04"),
 		githubEnv,
 	)
-	cmd.Env = append(cmd.Env, repo.env(state)...)
+	cmd.Env = append(append(cmd.Env, repo.env(state)...), extraEnv...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("a round of a journey alone failed: %v\n%s", err, out)
+		t.Fatalf("a round of %s alone failed: %v\n%s", journey, err, out)
 	}
 	ran, _ := os.ReadFile(record)
+	log, _ := os.ReadFile(calls)
+	return string(ran), string(log), string(out), repo
+}
+
+func TestADevRoundOfAJourneyAloneRunsItWithNoImageSwapped(t *testing.T) {
+	ranText, logText, outText, repo := runJourneyOnlyRound(t, "app-lifecycle", "DEV_LOOP_JOURNEY_SECONDS=120")
+	ran, log, out := []byte(ranText), []byte(logText), []byte(outText)
 	if !strings.Contains(string(ran), "args=staging "+repo.sha) || !strings.Contains(string(ran), "journeys=app-lifecycle") {
 		t.Errorf("the journey did not run from the commit under test:\n%s\nround output:\n%s", ran, out)
 	}
 	if !strings.Contains(string(ran), "api=http://127.0.0.1:18997") {
 		t.Errorf("the journey's statuses were not sent to the round's stub:\n%s", ran)
 	}
-	log, _ := os.ReadFile(calls)
 	for _, changed := range []string{"set image", "set env", "rollout", "helm "} {
 		if strings.Contains(string(log), changed) {
 			t.Errorf("a round of a journey alone ran %q:\n%s", changed, log)
@@ -117,5 +126,18 @@ func TestADevRoundTakesItsCeilingFromItsJourneyGroupsRecordedTime(t *testing.T) 
 	code, out := devLoopDryRun(t, nil, "app-lifecycle", "tenant-operator")
 	if code == 2 || !strings.Contains(out, want) {
 		t.Errorf("a round of app-lifecycle exited %d:\n%s\nwant a %s from its group's recorded time", code, out, want)
+	}
+}
+
+// A batch is proven by the declared groups its paths reach, each as its own identity and side by
+// side as in the official round: the round named "impact" passes no journey filter, lets
+// validate.sh pick the groups from the paths changed since the commit staging runs, and binds the
+// fixture's installation as the official round does.
+func TestADevRoundByImpactLetsValidatePickTheGroupsSinceTheCommitStagingRuns(t *testing.T) {
+	ran, _, out, repo := runJourneyOnlyRound(t, "impact")
+	for _, want := range []string{"journeys=none", "bind=default", "last-green=" + repo.base} {
+		if !strings.Contains(ran, want) {
+			t.Errorf("the impact round's validate.sh ran without %q:\n%s\nround output:\n%s", want, ran, out)
+		}
 	}
 }
