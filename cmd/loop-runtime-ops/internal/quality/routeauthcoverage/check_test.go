@@ -280,7 +280,10 @@ func TestCheck_RealTreeStillPasses(t *testing.T) {
 	// removes an environment's last app (#1999).
 	// 2026-12-31, later: 52 direct. GET /api/v1/tenants/{id}/deletion reports where a team's
 	// deletion stands (#874).
-	if out.PassCount != 88 {
-		t.Errorf("expected the 88 routes the AST enumerator sees (52 direct + 36 in the `r.With(...)` shape, measured 2026-12-31); got %d; if this changed on purpose, update the number and say why", out.PassCount)
+	// 2026-12-31, later still: 51 direct. That GET moves out of the protected routes to its own
+	// declared mount, behind IdentityOnly, so the user who deleted a team can read it once the
+	// team is gone (#2030).
+	if out.PassCount != 87 {
+		t.Errorf("expected the 87 routes the AST enumerator sees (51 direct + 36 in the `r.With(...)` shape, measured 2026-12-31); got %d; if this changed on purpose, update the number and say why", out.PassCount)
 	}
 }

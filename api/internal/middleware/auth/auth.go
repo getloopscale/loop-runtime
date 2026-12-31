@@ -132,47 +132,9 @@ func (a *Authenticator) MiddlewareWithTTL(validator TokenValidator, store Member
 					tenantID := r.Header.Get("X-Loop-Runtime-Tenant")
 					email := r.Header.Get("X-Loop-Runtime-Email")
 					if userID != "" && tenantID != "" {
-						// Dual-control: Ed25519 signature gate (Phase 1 + Phase 2 logic).
-						sigPresent := hasServiceAuthSignatureHeaders(r)
-						client, signer := "", ""
-						if sigPresent {
-							serviceAuthSignaturePresent.WithLabelValues("present").Inc()
-							res := a.verifyServiceAuthSignature(r, userID, tenantID)
-							if res.reason == rejectNonceStoreUnavailable {
-								// Fail closed: without the store a replay looks like a first use.
-								// 503 and not 401, so the caller keeps its user's session and
-								// signs a new request.
-								serviceAuthNonceStoreErrors.Inc()
-								slog.ErrorContext(r.Context(), "service-auth: signed request refused, the nonce store did not answer",
-									"error", res.err)
-								writeError(w, http.StatusServiceUnavailable, "AUTH_SERVICE_UNAVAILABLE",
-									"The platform cannot check signed requests right now. Sign the request again and retry.")
-								return
-							}
-							if !res.ok {
-								serviceAuthSignatureRejected.WithLabelValues(string(res.reason)).Inc()
-								a.emitFailure(r, AuthFailureServiceMismatch,
-									"service-auth signature rejected: "+string(res.reason),
-									map[string]any{"requested_tenant": tenantID, "user_id": userID, "reject_reason": string(res.reason)})
-								writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Invalid service authentication")
-								return
-							}
-							signer = res.signer
-							// Only v2 signs the client header; under v1 it is the caller's claim.
-							if res.version == 2 {
-								client = trustedClient(r)
-							}
-						} else {
-							serviceAuthSignaturePresent.WithLabelValues("absent").Inc()
-							if a.cfg.RequireSignature || a.cfg.RequireSignatureV2 {
-								// Phase 2+ — unsigned no longer accepted.
-								a.emitFailure(r, AuthFailureServiceMismatch,
-									"service-auth signature required (Phase 2)",
-									map[string]any{"requested_tenant": tenantID, "user_id": userID, "reject_reason": "signature_missing"})
-								writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Invalid service authentication")
-								return
-							}
-							// Phase 1 — fall through to legacy single-control path.
+						client, signer, ok := a.verifiedService(w, r, userID, tenantID)
+						if !ok {
+							return
 						}
 
 						// Resolve role from DB — same authority as Bearer path
@@ -311,4 +273,52 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 		"code":    code,
 		"message": message,
 	})
+}
+
+// verifiedService checks the Ed25519 signature of a service-auth request whose shared secret
+// validated, under the signature phase in force, for the user and the team it names. It returns
+// the client and the signer the signature vouches for, or false once it wrote the refusal.
+func (a *Authenticator) verifiedService(w http.ResponseWriter, r *http.Request, userID, tenantID string) (client, signer string, ok bool) {
+	// Dual-control: Ed25519 signature gate (Phase 1 + Phase 2 logic).
+	sigPresent := hasServiceAuthSignatureHeaders(r)
+	if sigPresent {
+		serviceAuthSignaturePresent.WithLabelValues("present").Inc()
+		res := a.verifyServiceAuthSignature(r, userID, tenantID)
+		if res.reason == rejectNonceStoreUnavailable {
+			// Fail closed: without the store a replay looks like a first use.
+			// 503 and not 401, so the caller keeps its user's session and
+			// signs a new request.
+			serviceAuthNonceStoreErrors.Inc()
+			slog.ErrorContext(r.Context(), "service-auth: signed request refused, the nonce store did not answer",
+				"error", res.err)
+			writeError(w, http.StatusServiceUnavailable, "AUTH_SERVICE_UNAVAILABLE",
+				"The platform cannot check signed requests right now. Sign the request again and retry.")
+			return "", "", false
+		}
+		if !res.ok {
+			serviceAuthSignatureRejected.WithLabelValues(string(res.reason)).Inc()
+			a.emitFailure(r, AuthFailureServiceMismatch,
+				"service-auth signature rejected: "+string(res.reason),
+				map[string]any{"requested_tenant": tenantID, "user_id": userID, "reject_reason": string(res.reason)})
+			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Invalid service authentication")
+			return "", "", false
+		}
+		signer = res.signer
+		// Only v2 signs the client header; under v1 it is the caller's claim.
+		if res.version == 2 {
+			client = trustedClient(r)
+		}
+	} else {
+		serviceAuthSignaturePresent.WithLabelValues("absent").Inc()
+		if a.cfg.RequireSignature || a.cfg.RequireSignatureV2 {
+			// Phase 2+ — unsigned no longer accepted.
+			a.emitFailure(r, AuthFailureServiceMismatch,
+				"service-auth signature required (Phase 2)",
+				map[string]any{"requested_tenant": tenantID, "user_id": userID, "reject_reason": "signature_missing"})
+			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Invalid service authentication")
+			return "", "", false
+		}
+		// Phase 1 — fall through to legacy single-control path.
+	}
+	return client, signer, true
 }

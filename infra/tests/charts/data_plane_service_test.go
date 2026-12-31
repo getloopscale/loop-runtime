@@ -4,6 +4,7 @@
 package charts
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,6 +39,7 @@ type container struct {
 	ReadinessProbe  map[string]any `yaml:"readinessProbe"`
 	LivenessProbe   map[string]any `yaml:"livenessProbe"`
 	SecurityContext map[string]any `yaml:"securityContext"`
+	Resources       map[string]any `yaml:"resources"`
 	Ports           []struct {
 		ContainerPort int `yaml:"containerPort"`
 	} `yaml:"ports"`
@@ -567,5 +569,40 @@ func TestDataPlaneServiceRefusesAHealthPathOnAWorkerThatServesNothing(t *testing
 	}
 	if _, err := renderChartE(t, uniqueChart(t, "data-plane-service"), "loop-runtime-memory", nil, f); err == nil {
 		t.Error("rendered a worker probe with no port to probe")
+	}
+}
+
+// A worker with no port says that it is alive through a command, or a stopped one looks
+// the same as a working one until somebody notices that its queue only grows.
+func TestDataPlaneServiceRestartsAWorkerWhoseHealthCommandFails(t *testing.T) {
+	values := strings.Replace(dataPlaneValues, "workers:\n",
+		"workers:\n  - name: queue\n    command: [\"run\", \"queue\"]\n    healthCommand: [\"sh\", \"-c\", \"test -e /tmp/alive\"]\n", 1)
+	docs := renderDataPlane(t, values)
+	c := asWorkload(t, findDoc(t, docs, "Deployment", "loop-runtime-memory-queue")).Spec.Template.Spec.Containers[0]
+	command, _ := dig(c.LivenessProbe, "exec", "command").([]any)
+	if len(command) != 3 || command[2] != "test -e /tmp/alive" {
+		t.Errorf("worker liveness = %v, want its healthCommand", c.LivenessProbe)
+	}
+	plain := asWorkload(t, findDoc(t, docs, "Deployment", "loop-runtime-memory-worker")).Spec.Template.Spec.Containers[0]
+	if plain.LivenessProbe != nil {
+		t.Errorf("a worker with no healthCommand is probed: %v", plain.LivenessProbe)
+	}
+}
+
+// One process of a service may need far more memory than the others: looprag's worker reads
+// scanned pages, and its API does not.
+func TestDataPlaneServiceGivesAWorkerItsOwnResources(t *testing.T) {
+	values := strings.Replace(dataPlaneValues, "workers:\n",
+		"workers:\n  - name: queue\n    command: [\"run\", \"queue\"]\n    resources: { limits: { memory: 2Gi } }\n", 1)
+	docs := renderDataPlane(t, values)
+	limit := func(name string) string {
+		c := asWorkload(t, findDoc(t, docs, "Deployment", name)).Spec.Template.Spec.Containers[0]
+		return fmt.Sprint(dig(c.Resources, "limits", "memory"))
+	}
+	if got := limit("loop-runtime-memory-queue"); got != "2Gi" {
+		t.Errorf("the queue worker's memory limit = %s, want its own 2Gi", got)
+	}
+	if got, want := limit("loop-runtime-memory-worker"), limit("loop-runtime-memory"); got != want {
+		t.Errorf("a worker without resources has the limit %s, want the service's %s", got, want)
 	}
 }

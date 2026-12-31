@@ -204,9 +204,11 @@ rules:
   - apiGroups: ["events.k8s.io"]
     resources: ["events"]
     verbs: ["create", "patch"]
+  # Update only to release a parameter being deleted, once the retirement proved its
+  # namespace empty (loop-runtime-cell-registry-writes holds it to that, #2030).
   - apiGroups: ["runtime.getloopscale.com"]
     resources: ["cellenvironments"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["get", "list", "watch", "update"]
   # The ownership roots of an environment's revisions (operators/internal/roots): created,
   # handed back to the stable field manager and deleted in the foreground to retire them.
   - apiGroups: ["runtime.getloopscale.com"]

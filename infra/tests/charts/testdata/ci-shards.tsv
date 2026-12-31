@@ -13,10 +13,12 @@
 0	TestDataPlaneServiceAdmitsOnlyTheCallersItNames	0.03
 0	TestDataPlaneServiceConnectsEachProcessAsItsOwnRole	0.03
 0	TestDataPlaneServiceCreatesNoServiceAccountByDefault	0.03
+0	TestDataPlaneServiceGivesAWorkerItsOwnResources	0.03
 0	TestDataPlaneServiceHasNoNetworkPolicyByDefault	0.03
 0	TestDataPlaneServiceMigratesBeforeTheAppStarts	0.03
 0	TestDataPlaneServiceProbesItsHealthPath	0.03
 0	TestDataPlaneServiceRefusesAHealthPathOnAWorkerThatServesNothing	0.03
+0	TestDataPlaneServiceRestartsAWorkerWhoseHealthCommandFails	0.03
 0	TestDataPlaneServiceRunsEachWorkerWithTheAppsEnvironment	0.03
 0	TestDataPlaneServiceWaitsForItsDatabaseBeforeStarting	0.03
 0	TestDataPlaneServiceWithoutRolesConnectsAsTheOwner	0.03
@@ -230,6 +232,10 @@
 1	TestNodePoolChartRefusesUnboundedOrRefusedCapacity	0.36
 1	TestOnlyProdHostRunsTheAPIWithoutADeliveryPlane	2.41
 1	TestOpenBaoAuditTrail	0.62
+1	TestAwaitPromtailReadGivesThePipelineAMomentAfterTheLastByte	0.02
+1	TestAwaitPromtailReadStopsWhenPromtailExits	0.01
+1	TestAwaitPromtailReadTimesOutWithWhatPromtailRead	0.02
+1	TestAwaitPromtailReadWaitsForTheLastByteOfALateStart	0.01
 1	TestOperatorCharts_GrantNoClusterWideSecretOrConfigMapAccess	0.11
 1	TestOperatorMetricsServicesAreScraped	0.14
 1	TestOperatorsReachGiteaInTheNamespaceCoreInstallsItIn	0.34
@@ -261,6 +267,7 @@
 1	TestProdHostBootstrapCreatesNoDatabase	1.00
 1	TestProdHostConsoleReadsTheKeysOfPromptsAndGuardrails	6.00
 1	TestProdHostDistributesThePostgresServerAuthority	1.00
+1	TestProdHostGivesLoopRagItsRolesAndItsOwnModelKey	6.00
 1	TestProdHostGivesPromptsAndGuardrailsTheirDatabaseAndBootstrap	6.00
 1	TestProdHostHasThePreviewTLSOptionBesideItsDefault	0.50
 1	TestProdHostPostgresClientsMountTheServerAuthority	1.00

@@ -29,6 +29,8 @@ var prodHostAgentServices = []agentService{
 	{name: "loopprompt", bootstrapEnv: "LOOPPROMPT_ADMIN_BOOTSTRAP_TOKEN", requestCPU: "25m", requestMemory: "160Mi", limitMemory: "384Mi"},
 	// staging, 7 days: 155 MiB max, 136 p95; 11m max.
 	{name: "loopguardrails", bootstrapEnv: "TRUST_BOOTSTRAP_TOKEN", extensions: []string{"vector"}, requestCPU: "25m", requestMemory: "192Mi", limitMemory: "512Mi"},
+	// The API. Its worker, which reads scanned pages, has resources of its own.
+	{name: "looprag", bootstrapEnv: "LOOPRAG_ADMIN_BOOTSTRAP_TOKEN", extensions: []string{"vector"}, requestCPU: "50m", requestMemory: "256Mi", limitMemory: "1Gi"},
 }
 
 func TestProdHostRunsPromptsAndGuardrailsFromItsECR(t *testing.T) {
@@ -140,7 +142,6 @@ func TestProdHostConsoleReadsTheKeysOfPromptsAndGuardrails(t *testing.T) {
 	}
 }
 
-
 // loopprompt sends each tenant's prompt spans to looptrace with the address and mint-write key
 // `seed loopprompt-span-export` writes in loopprompt-span-export (data-plane-keys.yaml). It
 // reads both from that Secret, optional, so the pod starts before the seed has run, and with
@@ -161,5 +162,51 @@ func TestProdHostPromptsSendsItsSpansToLooptrace(t *testing.T) {
 	}
 	for name := range want {
 		t.Errorf("loopprompt does not read %s", name)
+	}
+}
+
+// looprag serves as rag_app, which row level security binds to one workspace, and its worker runs
+// as rag_worker. platform-postgres sets the password of each from its role Secret, and the pods
+// connect with the one in the Secret `looprag`: they have to be the same generated value. Its
+// OpenAI key is a file of its own, so its monthly limit is not shared with another service.
+func TestProdHostGivesLoopRagItsRolesAndItsOwnModelKey(t *testing.T) {
+	secrets := prodHostSecrets(t)
+	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", prodHost, "looprag", environmentOutputs(prodHost)...)
+	own := secrets["loop-runtime-data-plane/looprag"]
+	declared := map[string]string{}
+	for _, d := range asList(dig(environmentFile(t, prodHost), "platformPostgres", "databases")) {
+		if dig(d, "name") != "looprag" {
+			continue
+		}
+		for _, r := range asList(dig(d, "roles")) {
+			name, _ := dig(r, "name").(string)
+			declared[name], _ = dig(r, "passwordSecret").(string)
+		}
+	}
+	roles := asList(dig(values, "postgres", "roles"))
+	if len(roles) != 2 {
+		t.Fatalf("looprag has %d roles, want rag_app and rag_worker", len(roles))
+	}
+	for _, r := range roles {
+		name, _ := dig(r, "name").(string)
+		key, _ := dig(r, "passwordKey").(string)
+		role := secrets["loop-runtime-data-plane/"+declared[name]]
+		if role["username"] != name {
+			t.Errorf("platform-postgres reads %s from %q, which names %q", name, declared[name], role["username"])
+		}
+		if !strings.HasPrefix(role["password"], "{generated:") || role["password"] != own[key] {
+			t.Errorf("platform-postgres sets %s's password from %q and looprag connects with %q", name, role["password"], own[key])
+		}
+	}
+	model := own["openai-api-key"]
+	for name, data := range secrets {
+		for key, value := range data {
+			if value == model && (name != "loop-runtime-data-plane/looprag" || key != "openai-api-key") {
+				t.Errorf("%s/%s shares looprag's OpenAI key %q", name, key, model)
+			}
+		}
+	}
+	if !strings.HasPrefix(model, "{file:") {
+		t.Errorf("looprag's OpenAI key is %q, want a file the owner writes", model)
 	}
 }

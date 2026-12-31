@@ -389,9 +389,12 @@ type BootstrapStore interface {
 type DeletionRequest struct {
 	TenantID    string
 	RequestedBy string
-	Reason      string // "user_request" | "trial_expired" | "admin_evict"
-	GraceUntil  *time.Time
-	Force       bool
+	// RequestedByUserID is the identity of the user who asked, empty for an operator or the
+	// platform. The tombstone keeps it, so the user can learn the team is gone (#2030).
+	RequestedByUserID string
+	Reason            string // "user_request" | "trial_expired" | "admin_evict"
+	GraceUntil        *time.Time
+	Force             bool
 }
 
 // DeletionRecord represents a pending deletion in the database.

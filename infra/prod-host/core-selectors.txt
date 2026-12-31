@@ -1,6 +1,6 @@
 # The core.helmfile releases prod-host syncs, one name per line (helmfile -l name=<name>).
-# The control plane, its identity, the console, platform-postgres, LoopTrace, Prompts and
-# Guardrails: no delivery plane (#1912), no monitoring stack. Every release these need is listed too
+# The control plane, its identity, the console, platform-postgres, LoopTrace, Prompts,
+# Guardrails and LoopRag: no delivery plane (#1912), no monitoring stack. Every release these need is listed too
 # (TestProdHostSelectsEveryReleaseItNeeds).
 traefik-crds
 cert-manager
@@ -21,4 +21,5 @@ loop-console-dashboard
 looptrace
 loopprompt
 loopguardrails
+looprag
 public-routes

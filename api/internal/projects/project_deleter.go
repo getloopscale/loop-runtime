@@ -273,7 +273,8 @@ func (d *ProjectDeleter) Delete(ctx context.Context, req ProjectDeleteInput) (*P
 }
 
 // environmentsToDelete is the one environment asked for, or, for the whole project, the
-// environments read when the delete was asked together with the targets that exist now.
+// environments read when the delete was asked together with the targets and the live delivery
+// environments that exist now.
 // A project with neither still gets its production path removed: manifests can outlive
 // their target (a database reset, or a deploy that never set one).
 func (d *ProjectDeleter) environmentsToDelete(ctx context.Context, req ProjectDeleteInput, name string) ([]string, error) {
@@ -290,6 +291,18 @@ func (d *ProjectDeleter) environmentsToDelete(ctx context.Context, req ProjectDe
 	}
 	for _, t := range targets {
 		set[t.Environment] = true
+	}
+	// An environment of a cell that delivers by operator can have no target: the preview
+	// environment a project is created with, before any deploy of it. The outbox still holds it,
+	// and the cell keeps its namespace until the deletion retires it there (#2030).
+	if d.retirement != nil {
+		delivered, err := d.retirement.Environments(ctx, req.TenantID, name)
+		if err != nil {
+			return nil, err
+		}
+		for _, env := range delivered {
+			set[env] = true
+		}
 	}
 	if len(set) == 0 {
 		set["production"] = true

@@ -539,7 +539,10 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 //     CleanupLabel, which only the operator's CREATE sets and the cleanup admission admits only
 //     for a name the drained record marks for cleanup (Verifier.releaseLeft);
 //   - EnvironmentReleaseFinalizer of a release being deleted, in a namespace whose name and UID
-//     the drained record holds as deleting (envdeletion).
+//     the drained record holds as deleting (envdeletion);
+//   - CellEnvironmentFinalizer of the namespace's CellEnvironment being deleted, in a namespace
+//     whose name and UID the Deleted record holds as released: the proof of absence found
+//     nothing else there, and the parameter is the last thing the namespace waits for (#2030).
 //
 // A stale leader may send one of them after a newer generation took over, and the API server
 // may store it later still. Neither changes the answer: the phase only moves forward, Released,
@@ -551,7 +554,7 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 func (cfg WebhookConfig) releaseOnRecord(ctx context.Context, req *admissionv1.AdmissionRequest) string {
 	removed, ok := removedFinalizer(req)
 	if !ok {
-		return "the operator removes more than one finalizer with no attempt: only the release of a hold or of a deleted release may name none"
+		return "the operator removes more than one finalizer with no attempt: only the release of a hold, of a deleted release or of a deleted parameter may name none"
 	}
 	resource := req.Resource
 	if req.RequestResource != nil {
@@ -560,13 +563,17 @@ func (cfg WebhookConfig) releaseOnRecord(ctx context.Context, req *admissionv1.A
 	hold := resource.Group == rbacv1.GroupName && resource.Resource == "rolebindings" && req.Name == HoldName && removed == HoldFinalizer
 	release := resource.Group == loopruntimev1.GroupVersion.Group && resource.Resource == "environmentreleases" &&
 		removed == loopruntimev1.EnvironmentReleaseFinalizer && beingDeleted(req)
-	if !hold && !release {
-		return fmt.Sprintf("the operator removes finalizer %q of %s %s/%s with no attempt: only the release of a hold or of a deleted release may name none",
+	parameter := isParameter(resource.Group, resource.Resource, req.Name) && removed == loopruntimev1.CellEnvironmentFinalizer && beingDeleted(req)
+	if !hold && !release && !parameter {
+		return fmt.Sprintf("the operator removes finalizer %q of %s %s/%s with no attempt: only the release of a hold, of a deleted release or of a deleted parameter may name none",
 			removed, resource.Resource, req.Namespace, req.Name)
 	}
 	ns := &corev1.Namespace{}
 	if err := cfg.Namespaces.Get(ctx, client.ObjectKey{Name: req.Namespace}, ns); err != nil {
 		return fmt.Sprintf("read namespace %s: %v", req.Namespace, err)
+	}
+	if parameter {
+		return cfg.parameterReleased(ctx, ns)
 	}
 	if env := ns.Labels[CleanupLabel]; hold && env != "" {
 		r, err := cfg.Record.Get(ctx, env)
@@ -597,6 +604,28 @@ func (cfg WebhookConfig) releaseOnRecord(ctx context.Context, req *admissionv1.A
 	}
 	if !ok || marked != ns.UID {
 		return fmt.Sprintf("the record of %s has no %s of namespace %s of UID %s (on record: %q)", env, what, ns.Name, ns.UID, marked)
+	}
+	return ""
+}
+
+// parameterReleased says why the release of the parameter of namespace ns is refused, or ""
+// when the record of its environment is Deleted and holds the namespace's name and UID as
+// released. Deleted is the last phase and the release is never taken back, so a stale leader's
+// release stays admissible.
+func (cfg WebhookConfig) parameterReleased(ctx context.Context, ns *corev1.Namespace) string {
+	env := ns.Labels[EnvironmentLabel]
+	if env == "" {
+		return fmt.Sprintf("the parameter's namespace %s belongs to no environment", ns.Name)
+	}
+	r, err := cfg.Record.Get(ctx, env)
+	if err != nil {
+		return fmt.Sprintf("read the record of %s: %v", env, err)
+	}
+	if r.Phase != PhaseDeleted {
+		return fmt.Sprintf("the record of %s is %s: the parameter of namespace %s is released only once the environment is Deleted", env, r.Phase, ns.Name)
+	}
+	if released, ok := r.ReleasedUID(ns.Name); !ok || released != ns.UID {
+		return fmt.Sprintf("the record of %s has no release of the hold of namespace %s of UID %s (on record: %q)", env, ns.Name, ns.UID, released)
 	}
 	return ""
 }

@@ -34,6 +34,12 @@ secretEnv:
 workers:
   - name: worker
     command: ["node_modules/.bin/tsx", "src/worker.ts"]
+    # It writes the file every ten seconds while it runs and reaches the database.
+    healthCommand: ["sh", "-c", "find /tmp/looprag-worker.alive -mmin -1 | grep -q ."]
+    # Reading scanned pages took up to 1,018 MB in the benchmark of the engine, one at a time.
+    resources:
+      requests: { cpu: 50m, memory: 512Mi }
+      limits: { memory: 2Gi }
 
 # The tracked migrator, as the owner, before the app serves.
 migrations:

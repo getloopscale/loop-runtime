@@ -81,6 +81,8 @@ func (s *TenantDeletionStoreSqlc) RequestDeletion(
 		Reason:      input.Reason,
 		GraceUntil:  dbconv.TimePtrToTimestamptz(input.GraceUntil),
 		Force:       input.Force,
+		// The identity of the user who asked, kept past the purge (#2030).
+		RequestedByUserID: dbconv.StringEmptyToNilPtr(input.RequestedByUserID),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("tenant deletion store: request deletion for %s: %w", input.TenantID, err)
@@ -150,7 +152,11 @@ func (s *TenantDeletionStoreSqlc) GetTombstone(ctx context.Context, tenantID str
 	if err != nil {
 		return nil, fmt.Errorf("tenant deletion store: get the tombstone of %s: %w", tenantID, err)
 	}
-	return &ports.TenantTombstone{TenantID: row.TenantID, DeletedAt: row.DeletedAt.Time, Reason: row.Reason}, nil
+	tomb := &ports.TenantTombstone{TenantID: row.TenantID, DeletedAt: row.DeletedAt.Time, Reason: row.Reason}
+	if row.RequestedByUserID != nil {
+		tomb.RequestedByUserID = *row.RequestedByUserID
+	}
+	return tomb, nil
 }
 
 // CountProjects returns how many projects the tenant still has.
@@ -247,6 +253,7 @@ func (s *TenantDeletionSchedulerSqlc) ScheduleDeletion(ctx context.Context, in p
 	if err := s.q.InsertPendingDeletion(ctx, tx, generated.InsertPendingDeletionParams{
 		TenantID: in.TenantID, RequestedBy: in.RequestedBy, Reason: in.Reason,
 		GraceUntil: dbconv.TimePtrToTimestamptz(in.GraceUntil), Force: in.Force,
+		RequestedByUserID: dbconv.StringEmptyToNilPtr(in.RequestedByUserID),
 	}); err != nil {
 		return nil, fmt.Errorf("tenant deletion scheduler: record the request of %s: %w", in.TenantID, err)
 	}

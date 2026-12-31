@@ -266,6 +266,55 @@ func (q *Queries) LiveDeliveryEnvironment(ctx context.Context, db DBTX, arg Live
 	return i, err
 }
 
+const liveDeliveryEnvironmentsOfProject = `-- name: LiveDeliveryEnvironmentsOfProject :many
+SELECT environment_uid, tenant_id, project_id, environment, cell_id, placement_epoch, last_revision, inflight_operation_id, inflight_operation_kind, created_at, deleted_at, recovery_mode, active_revision, pending_operation_id, configuration_version FROM delivery_environments
+WHERE tenant_id = $1 AND project_id = $2 AND deleted_at IS NULL
+ORDER BY environment
+`
+
+type LiveDeliveryEnvironmentsOfProjectParams struct {
+	TenantID  string `json:"tenant_id"`
+	ProjectID string `json:"project_id"`
+}
+
+// The live environments of a project, in name order, read in the tenant the session is
+// scoped to: every environment the deletion of the project has to retire, deployed or not.
+func (q *Queries) LiveDeliveryEnvironmentsOfProject(ctx context.Context, db DBTX, arg LiveDeliveryEnvironmentsOfProjectParams) ([]DeliveryEnvironment, error) {
+	rows, err := db.Query(ctx, liveDeliveryEnvironmentsOfProject, arg.TenantID, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeliveryEnvironment
+	for rows.Next() {
+		var i DeliveryEnvironment
+		if err := rows.Scan(
+			&i.EnvironmentUid,
+			&i.TenantID,
+			&i.ProjectID,
+			&i.Environment,
+			&i.CellID,
+			&i.PlacementEpoch,
+			&i.LastRevision,
+			&i.InflightOperationID,
+			&i.InflightOperationKind,
+			&i.CreatedAt,
+			&i.DeletedAt,
+			&i.RecoveryMode,
+			&i.ActiveRevision,
+			&i.PendingOperationID,
+			&i.ConfigurationVersion,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordDeliveryRevision = `-- name: RecordDeliveryRevision :one
 SELECT r.replayed::boolean AS replayed, r.environment_uid::uuid AS environment_uid,
     r.revision::bigint AS revision, r.placement_epoch::bigint AS placement_epoch, r.cell_id::text AS cell_id,

@@ -82,11 +82,13 @@ type Config struct {
 	MinRoutes int
 }
 
-// DefaultOffRouterMounts is the real list, and today it has exactly one entry.
-//
-// Measured on 2026-08-17 by scanning production `api/**/*.go`: a single file registers
-// a route outside router.go.
+// DefaultOffRouterMounts is the real list of production files that register a route outside
+// router.go, each with the reason its protection holds.
 var DefaultOffRouterMounts = map[string]string{
+	"api/internal/server/tenant_deletion_status_route.go": "GET /api/v1/tenants/{id}/deletion, called from router.go before the Auth group (#2030): " +
+		"the purge removes the team with every membership, so the Auth group, which resolves the caller's team, would refuse the user who asked for the deletion. " +
+		"The route sits behind Authenticator.IdentityOnly (a user's token, or a trusted service's secret and signature, else 401) and the handler authorizes against the team in the path " +
+		"(`TestTenantDeletionStatusRouteRefusesACallerWithNoCredentials`, `api/tests/integration/tenant_deletion_gone_test.go`).",
 	"api/internal/timeline/timelinehttp/deploy_timeline_register.go": "canonical mount point of the timeline, called from router.go:550 — from INSIDE the protected range. " +
 		"The helper exists so the wiring has a test (`deploy_timeline_register_test.go`), and the route returns its own 401 when there is no tenant. " +
 		"Measured in B-123: the gate reported 42 routes over a system with at least 43, and this was the missing one.",

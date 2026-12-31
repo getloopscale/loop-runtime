@@ -94,13 +94,14 @@ type TenantDeletionScheduler interface {
 // TenantDeletionClaim is a tenant deletion a worker holds for one attempt. LeaseToken fences
 // the attempt: every later statement names it.
 type TenantDeletionClaim struct {
-	TenantID    string
-	RequestedBy string
-	Reason      string
-	Force       bool
-	Attempts    int
-	StartedAt   time.Time
-	LeaseToken  string
+	TenantID          string
+	RequestedBy       string
+	RequestedByUserID string
+	Reason            string
+	Force             bool
+	Attempts          int
+	StartedAt         time.Time
+	LeaseToken        string
 }
 
 // TenantProjectRef names one of a tenant's projects.
@@ -114,6 +115,9 @@ type TenantTombstone struct {
 	TenantID  string
 	DeletedAt time.Time
 	Reason    string
+	// RequestedByUserID is the identity of the user who asked for the deletion, empty when an
+	// operator or the platform did (#2030).
+	RequestedByUserID string
 }
 
 // TenantPurgeCounts is how many rows of each kind the purge removed, by table.

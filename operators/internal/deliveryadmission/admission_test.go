@@ -539,7 +539,13 @@ func TestAdmissionBindsNamespaceOwnerAndEpoch(t *testing.T) {
 			t.Fatal(err)
 		}
 		pa.Spec.Epoch = 9
-		expectRBAC(t, name+" raises the authorized epoch", cl.Update(ctx, pa))
+		if name == "operator" {
+			// The operator may update a parameter, to release its finalizer once the retirement
+			// proved the namespace empty (#2030); the cell registry policy refuses anything else.
+			expectPolicy(t, name+" raises the authorized epoch", cl.Update(ctx, pa), registryWritesPolicy, parameterReleaseMessage)
+		} else {
+			expectRBAC(t, name+" raises the authorized epoch", cl.Update(ctx, pa))
+		}
 		rg := &loopruntimev1.EnvironmentRegistration{}
 		if err := c.registry.Get(ctx, client.ObjectKeyFromObject(reg), rg); err != nil {
 			t.Fatal(err)
@@ -761,7 +767,7 @@ func TestDeliveryIdentitiesHoldOnlyTheirAuthority(t *testing.T) {
 	expectPolicy(t, "operator creates a Job in the App namespace", c.operator.Create(ctx, job(ns.Name, "j1")), writesPolicy, "Jobs go to the environment's Run namespace")
 	expectAllowed(t, "operator creates a Job in the Run namespace", c.operator.Create(ctx, job(run.Name, "j1")))
 	expectPolicy(t, "operator creates a workload in the Run namespace", c.operator.Create(ctx, deployment(run.Name, "api", tenantA, digestImage, nil)), writesPolicy, "Jobs go to the environment's Run namespace")
-	expectRBAC(t, "operator writes a parameter", c.operator.Update(ctx, getParam()))
+	expectPolicy(t, "operator writes a parameter", c.operator.Update(ctx, getParam()), registryWritesPolicy, parameterReleaseMessage)
 	rg = getReg()
 	rg.Spec.Epoch = 2
 	expectRBAC(t, "operator raises the registration's epoch", c.operator.Update(ctx, rg))

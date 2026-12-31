@@ -59,6 +59,10 @@ type TenantHandler struct {
 	// scheduler records a deletion request against the Account's billing (#2002). Without it
 	// no deletion is scheduled.
 	scheduler ports.TenantDeletionScheduler
+	// members reads a user's memberships for GET /deletion, which authorizes against the team
+	// in its path: that team may be gone, so its route does not resolve the caller's team
+	// (#2030). Without it the caller's resolved team is the membership.
+	members auth.MembershipStore
 }
 
 // LastTeamHasLiveSubscriptionCode is the code of the refusal to delete the last team of an
@@ -72,6 +76,16 @@ func (h *TenantHandler) WithScheduler(s ports.TenantDeletionScheduler) *TenantHa
 	h.scheduler = s
 	return h
 }
+
+// WithMembers gives GET /deletion the memberships it authorizes the caller by (#2030).
+func (h *TenantHandler) WithMembers(m auth.MembershipStore) *TenantHandler {
+	h.members = m
+	return h
+}
+
+// TenantDeletedCode is the code of GET /deletion's answer to the user who asked for the deletion
+// of a team the purge removed (#2030). It is a stability contract with the CLI and the dashboard.
+const TenantDeletedCode = "TENANT_DELETED"
 
 // NewTenantHandler creates a new handler for tenant lifecycle operations.
 func NewTenantHandler(store TenantDeletionStore, logger *slog.Logger, isAdminKey func(string) bool, gracePeriod time.Duration) *TenantHandler {
@@ -164,9 +178,12 @@ func (h *TenantHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	record, err := h.scheduler.ScheduleDeletion(ctx, DeletionRequest{
 		TenantID:    tenantID,
 		RequestedBy: uc.Email,
-		Reason:      reason,
-		GraceUntil:  graceUntil,
-		Force:       force,
+		// The identity of the user who asked, which the tombstone keeps (#2030). An operator's
+		// admin key names no user.
+		RequestedByUserID: requesterUserID(isAdmin, uc),
+		Reason:            reason,
+		GraceUntil:        graceUntil,
+		Force:             force,
 	})
 	if errors.Is(err, ports.ErrLastTeamOfLiveSubscription) {
 		w.Header().Set("Content-Type", "application/json")
@@ -316,6 +333,11 @@ const (
 
 // Deletion handles GET /api/v1/tenants/:id/deletion: where the tenant's deletion is (#874).
 // 404 NO_DELETION when the tenant has neither a deletion request nor a tombstone.
+//
+// The caller is authorized against the team in the path, which may be gone: the purge removes
+// the team and every membership (#2030). A member reads the deletion. The user who asked for the
+// deletion of a team that is gone gets 410 TENANT_DELETED. Anyone else gets the refusal of a team
+// they do not belong to, whether the team exists, is gone or never existed.
 func (h *TenantHandler) Deletion(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
@@ -330,11 +352,19 @@ func (h *TenantHandler) Deletion(w http.ResponseWriter, r *http.Request) {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrMissingField.Wrap("tenant ID is required"))
 		return
 	}
-	if !h.isAdminKey(r.Header.Get("X-Admin-Key")) && uc.TenantID != tenantID {
-		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrForbidden)
-		return
-	}
 	ctx = actOnTenant(ctx, tenantID)
+	if !h.isAdminKey(r.Header.Get("X-Admin-Key")) {
+		member, err := h.isMember(ctx, uc, tenantID)
+		if err != nil {
+			h.logger.Error("failed to read the caller's memberships", "tenant", tenantID, "error", err)
+			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+			return
+		}
+		if !member {
+			h.answerNonMember(ctx, w, uc, tenantID)
+			return
+		}
+	}
 
 	status, err := h.deletionStatus(ctx, tenantID)
 	if err != nil {
@@ -349,6 +379,63 @@ func (h *TenantHandler) Deletion(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(status)
+}
+
+// requesterUserID is the identity a deletion request records as its requester: the user's, and
+// none for an operator's admin key.
+func requesterUserID(isAdmin bool, uc *auth.UserContext) string {
+	if isAdmin {
+		return ""
+	}
+	return uc.UserID
+}
+
+// isMember reports whether the caller belongs to the tenant.
+func (h *TenantHandler) isMember(ctx context.Context, uc *auth.UserContext, tenantID string) (bool, error) {
+	if h.members == nil {
+		return uc.TenantID == tenantID, nil
+	}
+	memberships, err := h.members.GetMemberships(ctx, uc.UserID)
+	if err != nil {
+		return false, err
+	}
+	for _, m := range memberships {
+		if m.TenantID == tenantID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// answerNonMember answers a caller who does not belong to the tenant: 410 TENANT_DELETED to the
+// user who asked for the deletion of a tenant the purge removed, and to anyone else the refusal
+// the auth middleware gives a team the caller is not a member of, which says nothing of whether
+// the team exists.
+func (h *TenantHandler) answerNonMember(ctx context.Context, w http.ResponseWriter, uc *auth.UserContext, tenantID string) {
+	tomb, err := h.deletionStore.GetTombstone(ctx, tenantID)
+	if err != nil {
+		h.logger.Error("failed to read the tenant tombstone", "tenant", tenantID, "error", err)
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+		return
+	}
+	if tomb == nil || tomb.RequestedByUserID == "" || tomb.RequestedByUserID != uc.UserID {
+		// The body of the auth middleware's refusal, field for field.
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"code": "TENANT_NOT_FOUND", "message": "You are not a member of the requested team",
+		})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusGone)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"code":         TenantDeletedCode,
+		"message":      "This team was deleted; its deletion is complete.",
+		"id":           tenantID,
+		"status":       DeletionStatusDeleted,
+		"completed_at": tomb.DeletedAt,
+	})
 }
 
 func (h *TenantHandler) deletionStatus(ctx context.Context, tenantID string) (*TenantDeletionStatus, error) {

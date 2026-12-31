@@ -28,6 +28,9 @@ type RetirementOutbox interface {
 	// LiveEnvironment is the environment registered for delivery under the name; false for an
 	// environment of a GitOps cell, or one whose deletion already completed.
 	LiveEnvironment(ctx context.Context, q db.DBTX, tenantID, projectID, environment string) (ports.DeliveryEnvironment, bool, error)
+	// LiveEnvironmentsOfProject lists the project's environments registered for delivery whose
+	// deletion has not completed, deployed or not.
+	LiveEnvironmentsOfProject(ctx context.Context, q db.DBTX, tenantID, projectID string) ([]ports.DeliveryEnvironment, error)
 	RecordDeletion(ctx context.Context, in ports.DeliveryDeletionRequest) (ports.DeliveryDeletion, error)
 	DeletionCells(ctx context.Context, tenantID, environmentUID string) ([]ports.DeliveryDeletionCell, error)
 }
@@ -127,6 +130,20 @@ func (r *EnvironmentRetirement) Retire(ctx context.Context, req ProjectDeleteInp
 	// Every cell confirmed and the outbox completes the deletion with the last one: a replay
 	// now reads it completed.
 	return nil
+}
+
+// Environments lists the project's environments registered for delivery whose deletion has
+// not completed, by name.
+func (r *EnvironmentRetirement) Environments(ctx context.Context, tenantID, project string) ([]string, error) {
+	envs, err := r.Outbox.LiveEnvironmentsOfProject(ctx, r.Reader, tenantID, project)
+	if err != nil {
+		return nil, fmt.Errorf("project delete: list the delivery environments of %s: %w", project, err)
+	}
+	names := make([]string, 0, len(envs))
+	for _, env := range envs {
+		names = append(names, env.Environment)
+	}
+	return names, nil
 }
 
 // settleRuns cancels every run of the environment that has not ended and reports whether any

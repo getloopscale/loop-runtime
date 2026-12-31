@@ -75,7 +75,9 @@ env: {}
 # Secret or key does not exist, instead of keeping the pod from starting.
 secretEnv: []
 
-# Extra processes of the same image — same environment, no port, no probe.
+# Extra processes of the same image, with the same environment. One that serves takes a port
+# and a healthPath. One that does not may take a healthCommand, and is restarted when it fails.
+# Its own `resources` take the place of the ones below.
 workers: []
 
 # A service whose migrations are a separate command declares it here; the app runs it as

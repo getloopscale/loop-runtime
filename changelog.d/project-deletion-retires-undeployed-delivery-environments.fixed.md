@@ -1,0 +1,1 @@
+Deleting a project on a cell that delivers by operator now also retires its environments that no deploy ever reached, such as the preview environment every project is created with, so the deletion of the project or of its team ends instead of waiting for that environment forever (#2030)

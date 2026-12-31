@@ -13,6 +13,21 @@ import (
 // that must fail with it (see package mutationtest).
 func TestMutationsAreCaught(t *testing.T) {
 	mutationtest.Run(t, []mutationtest.Mutant{
+		{Name: "the proof counts the parameter", Edits: []mutationtest.Edit{{File: "../barrier/absence.go",
+			From: "		if isParameter(o.GetObjectKind().GroupVersionKind().Group, o.resource, o.GetName()) {\n", To: "		if false {\n"}},
+			CaughtBy: []string{"TestRetirementReleasesTheParameterOnlyAfterTheProofOfAbsence"},
+			Cause:    "holds cellenvironments/environment"},
+		{Name: "the Deleted record never releases the parameter", Edits: []mutationtest.Edit{{File: "retirement.go",
+			From: "			if err := r.releaseParameters(ctx, rec, live); err != nil {", To: "			if err := error(nil); err != nil {"}},
+			CaughtBy: []string{"TestRetirementReleasesTheParameterOnlyAfterTheProofOfAbsence"},
+			Cause:    "want it released and gone"},
+		{Name: "a parameter nobody deletes is released", Edits: []mutationtest.Edit{{File: "retirement.go",
+			From: "		if p.DeletionTimestamp == nil || !slices.Contains(p.Finalizers, loopruntimev1.CellEnvironmentFinalizer) {", To: "		if !slices.Contains(p.Finalizers, loopruntimev1.CellEnvironmentFinalizer) {"}},
+			CaughtBy: []string{"TestRetirementKeepsTheFinalizerOfAParameterNotBeingDeleted"}},
+		{Name: "the barrier admits the parameter's release before the record is Deleted", Edits: []mutationtest.Edit{{File: "../barrier/webhook.go",
+			From: "\tif r.Phase != PhaseDeleted {\n", To: "\tif false {\n"}},
+			CaughtBy: []string{"TestRetirementReleasesTheParameterOnlyAfterTheProofOfAbsence"},
+			Cause:    "want the barrier's refusal"},
 		{Name: "the retirement acts on any tombstone", Edits: []mutationtest.Edit{{File: "retirement.go",
 			From: "\tif !covers(reg) {\n", To: "\tif reg.Spec.Tombstone == nil {\n"}},
 			CaughtBy: []string{"TestRetirementDoesNothingWithoutATombstoneCoveringTheEpoch"},

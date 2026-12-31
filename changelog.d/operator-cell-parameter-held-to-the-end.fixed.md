@@ -1,0 +1,1 @@
+Deleting a project or a team whose environment runs on a cell that delivers by operator now ends: the tenant controller holds each namespace's CellEnvironment with a finalizer, and the cell operator's retirement removes it only after it proved the namespace empty, so the delivery policies keep their parameter while the namespace's deletes run (#2030)

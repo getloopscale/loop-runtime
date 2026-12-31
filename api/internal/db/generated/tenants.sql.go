@@ -200,7 +200,7 @@ WHERE tenant_id IN (
     LIMIT $2
     FOR UPDATE SKIP LOCKED
 )
-RETURNING tenant_id, requested_by, reason, force, attempt_count, started_at, lease_token
+RETURNING tenant_id, requested_by, requested_by_user_id, reason, force, attempt_count, started_at, lease_token
 `
 
 type ClaimDueTenantDeletionsParams struct {
@@ -209,13 +209,14 @@ type ClaimDueTenantDeletionsParams struct {
 }
 
 type ClaimDueTenantDeletionsRow struct {
-	TenantID     string             `json:"tenant_id"`
-	RequestedBy  string             `json:"requested_by"`
-	Reason       string             `json:"reason"`
-	Force        bool               `json:"force"`
-	AttemptCount int32              `json:"attempt_count"`
-	StartedAt    pgtype.Timestamptz `json:"started_at"`
-	LeaseToken   pgtype.UUID        `json:"lease_token"`
+	TenantID          string             `json:"tenant_id"`
+	RequestedBy       string             `json:"requested_by"`
+	RequestedByUserID *string            `json:"requested_by_user_id"`
+	Reason            string             `json:"reason"`
+	Force             bool               `json:"force"`
+	AttemptCount      int32              `json:"attempt_count"`
+	StartedAt         pgtype.Timestamptz `json:"started_at"`
+	LeaseToken        pgtype.UUID        `json:"lease_token"`
 }
 
 // =========================================================================
@@ -238,6 +239,7 @@ func (q *Queries) ClaimDueTenantDeletions(ctx context.Context, db DBTX, arg Clai
 		if err := rows.Scan(
 			&i.TenantID,
 			&i.RequestedBy,
+			&i.RequestedByUserID,
 			&i.Reason,
 			&i.Force,
 			&i.AttemptCount,
@@ -440,37 +442,44 @@ func (q *Queries) GetTenantSlug(ctx context.Context, db DBTX, tenantID string) (
 }
 
 const getTenantTombstone = `-- name: GetTenantTombstone :one
-SELECT tenant_id, deleted_at, reason FROM tenant_tombstones WHERE tenant_id = $1
+SELECT tenant_id, deleted_at, reason, requested_by_user_id FROM tenant_tombstones WHERE tenant_id = $1
 `
 
 type GetTenantTombstoneRow struct {
-	TenantID  string             `json:"tenant_id"`
-	DeletedAt pgtype.Timestamptz `json:"deleted_at"`
-	Reason    string             `json:"reason"`
+	TenantID          string             `json:"tenant_id"`
+	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
+	Reason            string             `json:"reason"`
+	RequestedByUserID *string            `json:"requested_by_user_id"`
 }
 
 func (q *Queries) GetTenantTombstone(ctx context.Context, db DBTX, tenantID string) (GetTenantTombstoneRow, error) {
 	row := db.QueryRow(ctx, getTenantTombstone, tenantID)
 	var i GetTenantTombstoneRow
-	err := row.Scan(&i.TenantID, &i.DeletedAt, &i.Reason)
+	err := row.Scan(
+		&i.TenantID,
+		&i.DeletedAt,
+		&i.Reason,
+		&i.RequestedByUserID,
+	)
 	return i, err
 }
 
 const insertPendingDeletion = `-- name: InsertPendingDeletion :exec
 
 INSERT INTO tenants_pending_deletion
-  (tenant_id, requested_by, reason, grace_until, force)
+  (tenant_id, requested_by, reason, grace_until, force, requested_by_user_id)
 VALUES
-  ($1, $2, $3, $4, $5)
+  ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (tenant_id) DO NOTHING
 `
 
 type InsertPendingDeletionParams struct {
-	TenantID    string             `json:"tenant_id"`
-	RequestedBy string             `json:"requested_by"`
-	Reason      string             `json:"reason"`
-	GraceUntil  pgtype.Timestamptz `json:"grace_until"`
-	Force       bool               `json:"force"`
+	TenantID          string             `json:"tenant_id"`
+	RequestedBy       string             `json:"requested_by"`
+	Reason            string             `json:"reason"`
+	GraceUntil        pgtype.Timestamptz `json:"grace_until"`
+	Force             bool               `json:"force"`
+	RequestedByUserID *string            `json:"requested_by_user_id"`
 }
 
 // =========================================================================
@@ -487,24 +496,26 @@ func (q *Queries) InsertPendingDeletion(ctx context.Context, db DBTX, arg Insert
 		arg.Reason,
 		arg.GraceUntil,
 		arg.Force,
+		arg.RequestedByUserID,
 	)
 	return err
 }
 
 const insertTenantTombstone = `-- name: InsertTenantTombstone :one
 INSERT INTO tenant_tombstones
-  (tenant_id, tenant_slug, requested_by, reason, resources_cleaned, resources_failed)
+  (tenant_id, tenant_slug, requested_by, requested_by_user_id, reason, resources_cleaned, resources_failed)
 VALUES
-  ($1, $2, $3, $4, $5, NULL)
+  ($1, $2, $3, $4, $5, $6, NULL)
 RETURNING tenant_id, deleted_at
 `
 
 type InsertTenantTombstoneParams struct {
-	TenantID         string `json:"tenant_id"`
-	TenantSlug       string `json:"tenant_slug"`
-	RequestedBy      string `json:"requested_by"`
-	Reason           string `json:"reason"`
-	ResourcesCleaned []byte `json:"resources_cleaned"`
+	TenantID          string  `json:"tenant_id"`
+	TenantSlug        string  `json:"tenant_slug"`
+	RequestedBy       string  `json:"requested_by"`
+	RequestedByUserID *string `json:"requested_by_user_id"`
+	Reason            string  `json:"reason"`
+	ResourcesCleaned  []byte  `json:"resources_cleaned"`
 }
 
 type InsertTenantTombstoneRow struct {
@@ -519,6 +530,7 @@ func (q *Queries) InsertTenantTombstone(ctx context.Context, db DBTX, arg Insert
 		arg.TenantID,
 		arg.TenantSlug,
 		arg.RequestedBy,
+		arg.RequestedByUserID,
 		arg.Reason,
 		arg.ResourcesCleaned,
 	)

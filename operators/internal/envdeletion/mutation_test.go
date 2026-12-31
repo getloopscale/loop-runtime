@@ -60,7 +60,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestTerminatingNamespaceTakesTheReleases"},
 		// The barrier refuses the early removal before the release loses its finalizer: it names
 		// no attempt and its release is not being deleted (#1528).
-		Cause: "only the release of a hold or of a deleted release may name none"},
+		Cause: "only the release of a hold, of a deleted release or of a deleted parameter may name none"},
 	{Name: "the release's finalizer is kept", Edits: []mutationtest.Edit{
 		{File: "deletion.go", From: "\tfor _, ns := range ordered {\n\t\tif err := d.releaseReleases(ctx, environment, ns); err != nil {", To: "\tfor _, ns := range ordered[:0] {\n\t\tif err := d.releaseReleases(ctx, environment, ns); err != nil {"}},
 		CaughtBy: []string{"TestTerminatingNamespaceTakesTheReleases", "TestAdmittedCreateHeldDuringTheDeletionKeepsItPending"},

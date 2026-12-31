@@ -1,0 +1,1 @@
+A signed service request is no longer refused with 503 when a failover of the shared nonce store leaves the API more lost connections than its retries. Once the pooled tries end on a lost connection, the claim is sent once more over a connection of its own (#2041)

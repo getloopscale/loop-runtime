@@ -223,6 +223,15 @@ spec:
             failureThreshold: 3
           {{- end }}
           {{- end }}
+          {{- with .healthCommand }}
+          # It may take four minutes to restart, so a short outage of the database does not.
+          livenessProbe:
+            exec: { command: {{ toJson . }} }
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 6
+          {{- end }}
           {{- if eq .name "" }}
           ports:
             - name: http
@@ -242,7 +251,7 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
           resources:
-            {{- toYaml $.Values.resources | nindent 12 }}
+            {{- toYaml (.resources | default $.Values.resources) | nindent 12 }}
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
             {{- include "dps.postgresCAMount" $ | nindent 12 }}

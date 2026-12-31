@@ -67,6 +67,7 @@ platformImages:
     loopruntime-ops: "develop-5c14bdd@sha256:06d2b471d58a50e75ff71d5d0cc8d553b6f6b9e78fc7f1195ee0f21b3d8269e7"
     loopprompt: "develop-bd13c3d@sha256:1db25a633c3fde056d0c3bfb795b67772152d6031a9b816118902d44359df1b7"
     loopguardrails: "develop-dce7c7e@sha256:553c20f5b2037d6e021f352a53235a4a95cc4bb408f5132accce6753336c2aeb"
+    looprag: "develop-0705392@sha256:44c8e83cb460baec9f7edfaf6fe5e8e9702e549ba6ec7d3639fa77035355766a"
 
 # The Stripe price of each plan the console sells (#1972). Price ids are not secret: Checkout
 # hands them to the browser. Until launch they are the test mode prices of the Stripe sandbox
@@ -129,6 +130,15 @@ platformPostgres:
       owner: loopguardrails
       passwordSecret: loopguardrails-postgres-role
       extensions: [vector]
+    - name: looprag
+      owner: looprag
+      passwordSecret: looprag-postgres-role
+      extensions: [vector]
+      # Row level security binds rag_app to one workspace. rag_worker crosses them through
+      # policies that name it.
+      roles:
+        - { name: rag_app, passwordSecret: looprag-app-postgres-role }
+        - { name: rag_worker, passwordSecret: looprag-worker-postgres-role }
   # The clients outside loop-runtime-data-plane verify the server (sslmode=verify-full):
   # cert-manager issues its certificate from the authority platform-postgres-trust keeps,
   # and trust-manager copies that authority into these namespaces.
@@ -163,6 +173,7 @@ dataPlane:
     - looptrace
     - loopprompt
     - loopguardrails
+    - looprag
 
 inClusterPostgres: false
 underlyingStorageClass: ""

@@ -163,7 +163,10 @@ func TestPreprodPinsTheExternalImagesStagingRuns(t *testing.T) {
 		if image == "loopsandbox" {
 			continue
 		}
-		_, commit, _ := strings.Cut(staging[image], "-")
+		// A staging pin may name the build's digest too (develop-<sha7>@sha256:...): the
+		// commit is the part between "develop-" and "@".
+		tag, _, _ := strings.Cut(staging[image], "@")
+		_, commit, _ := strings.Cut(tag, "-")
 		if commit == "" || !strings.HasPrefix(preprod[image], commit) {
 			t.Errorf("%s: preprod pins %q and staging runs %q: pin the same commit in both", image, preprod[image], staging[image])
 		}

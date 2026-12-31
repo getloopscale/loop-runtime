@@ -20,6 +20,7 @@ var prodHostOwnerFiles = map[string]string{
 	"origin-tls.crt":        "-----BEGIN CERTIFICATE-----\nowner-certificate-value\n-----END CERTIFICATE-----\n",
 	"origin-tls.key":        "-----BEGIN PRIVATE KEY-----\nowner-key-value\n-----END PRIVATE KEY-----\n",
 	"openai-judge-key":      "sk-owner-judge-value",
+	"looprag-openai-key":    "sk-owner-looprag-value",
 	"stripe-api-key":        "rk_test_owner-stripe-value",
 	"stripe-webhook-secret": "whsec_owner-webhook-value",
 }
