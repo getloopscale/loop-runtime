@@ -53,22 +53,34 @@ func mutantsScopeTree(t *testing.T) *gateTree {
 	return g
 }
 
+// scoped_mutants.sh operators prints one go test run per line, "<skip>|<packages>": the
+// packages whose mutants read a changed file with no skip, the others without their mutants, and
+// in a shard of mutants alone nothing for the others.
 func TestTheMergeQueueRunsOnlyTheMutantsItsChangesReach(t *testing.T) {
 	g := mutantsScopeTree(t)
 	operators := filepath.Join(g.dir, "operators")
 	chart := writeChanges(t, "M\tcharts/policies/templates/guard.yaml")
-
-	out, code := scopedMutants(t, operators, "operators", g.dir, chart, "-", "./internal/guard/", "./internal/plain/")
-	if code != 0 || !strings.Contains(out, "--- PASS: TestMutationsAreCaught") || !strings.Contains(out, "--- PASS: TestPlainHolds") || strings.Contains(out, "plain's mutants ran") {
-		t.Errorf("a lot that changes what guard's mutants read exited %d, want guard's mutants and plain's other tests to run, and not plain's mutants:\n%s", code, out)
+	plan := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("bash", append([]string{filepath.Join(repoRoot(), ".github", "scripts", "scoped_mutants.sh")}, args...)...)
+		cmd.Dir = operators
+		cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=", "GOPROXY=off")
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("scoped_mutants.sh %v: %v\n%s", args, err, stderr.String())
+		}
+		return strings.TrimSpace(string(out)) + "\n--\n" + stderr.String()
 	}
-	out, code = scopedMutants(t, operators, "operators", g.dir, chart, "^TestMutationsAreCaught$", "./internal/plain/")
-	if code != 0 || strings.Contains(out, "plain's mutants ran") || !strings.Contains(out, "nightly") {
-		t.Errorf("a shard of mutants the lot does not reach exited %d, want no test run and a line naming the nightly run:\n%s", code, out)
+	if got := plan("operators", g.dir, chart, "-", "./internal/guard/", "./internal/plain/"); !strings.HasPrefix(got, "|./internal/guard/\n^TestMutationsAreCaught$|./internal/plain/\n--") {
+		t.Errorf("a lot that changes what guard's mutants read: want guard whole and plain without its mutants, got:\n%s", got)
 	}
-	out, code = scopedMutants(t, operators, "operators", g.dir, "all", "-", "./internal/guard/", "./internal/plain/")
-	if code == 0 || !strings.Contains(out, "plain's mutants ran") {
-		t.Errorf("with every change (outside the merge queue) it exited %d, want every mutant run:\n%s", code, out)
+	if got := plan("operators", g.dir, chart, "^TestMutationsAreCaught$", "./internal/plain/"); !strings.HasPrefix(got, "\n--") || !strings.Contains(got, "nightly") {
+		t.Errorf("a shard of mutants the lot does not reach: want no run and a line naming the nightly run, got:\n%s", got)
+	}
+	if got := plan("operators", g.dir, "all", "-", "./internal/guard/", "./internal/plain/"); !strings.HasPrefix(got, "|./internal/guard/ ./internal/plain/\n--") {
+		t.Errorf("with every change (outside the merge queue): want every package with no skip, got:\n%s", got)
 	}
 }
 
@@ -117,16 +129,20 @@ func TestTheOperatorAdmissionStepScopesItsMutants(t *testing.T) {
 	g := mutantsScopeTree(t)
 	g.write(".github/scripts/scoped_mutants.sh", readRepoFile(t, ".github", "scripts", "scoped_mutants.sh"))
 	g.write("infra/tools/heavy-gate/gate-mutants.sh", readRepoFile(t, "infra", "tools", "heavy-gate", "gate-mutants.sh"))
-	run := func(changes string) (string, int) {
+	run := func(changes, only string) (string, int) {
 		cmd := exec.Command("bash", "-c", step.Run)
 		cmd.Dir = filepath.Join(g.dir, "operators")
-		cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=", "GOPROXY=off", "PACKAGES=./internal/guard/ ./internal/plain/", "RUN=", "MUTATIONTEST_SHARD=", "CHANGES="+changes)
+		cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=", "GOPROXY=off", "PACKAGES=./internal/guard/ ./internal/plain/", "RUN="+only, "MUTATIONTEST_SHARD=", "CHANGES="+changes)
 		return exitOf(t, cmd)
 	}
-	if out, code := run(writeChanges(t, "M\tcharts/policies/templates/guard.yaml")); code != 0 || strings.Contains(out, "plain's mutants ran") {
-		t.Errorf("the step over a lot that does not reach plain exited %d, want plain's mutants left out:\n%s", code, out)
+	chart := writeChanges(t, "M\tcharts/policies/templates/guard.yaml")
+	if out, code := run(chart, ""); code != 0 || strings.Contains(out, "plain's mutants ran") || !strings.Contains(out, "--- PASS: TestMutationsAreCaught") || !strings.Contains(out, "--- PASS: TestPlainHolds") {
+		t.Errorf("the step over a lot that does not reach plain exited %d, want guard's mutants and plain's other tests run, and plain's mutants left out:\n%s", code, out)
 	}
-	if out, code := run("all"); code == 0 || !strings.Contains(out, "plain's mutants ran") {
+	if out, code := run(chart, "^TestMutationsAreCaught$"); code != 0 || strings.Contains(out, "plain's mutants ran") {
+		t.Errorf("the mutants-only step over that lot exited %d, want plain's mutants left out:\n%s", code, out)
+	}
+	if out, code := run("all", ""); code == 0 || !strings.Contains(out, "plain's mutants ran") {
 		t.Errorf("the step with every change exited %d, want every mutant run:\n%s", code, out)
 	}
 }
@@ -136,11 +152,11 @@ func TestTheOperatorAdmissionStepScopesItsMutants(t *testing.T) {
 // to it or removed from it). A file of the directory that only changed is no input.
 func TestTheMergeQueueChecksOnlyTheModelsItTouches(t *testing.T) {
 	inputs := map[string]any{"groups": map[string]any{"g": map[string]any{"inputs": map[string]string{
-		"p:formal/delivery/A.tla":                  "1",
-		"p:formal/delivery/a.cfg":                  "2",
-		"p:formal/delivery":                        "3",
+		"p:formal/delivery/A.tla":                   "1",
+		"p:formal/delivery/a.cfg":                   "2",
+		"p:formal/delivery":                         "3",
 		"b:.github/workflows/formal.yml#jobs.group": "4",
-		"r:java":                                   "21",
+		"r:java": "21",
 	}}}}
 	body, err := json.Marshal(inputs)
 	if err != nil {
@@ -253,5 +269,62 @@ func TestTheMergeGroupChangesComeFromTheCompareOfItsBase(t *testing.T) {
 	}
 	if out, code := answer(http.StatusInternalServerError, `{}`); code != 0 || !empty(out) {
 		t.Errorf("an API error gave %q (exit %d), want no changes", out, code)
+	}
+}
+
+// A job that ran only the mutants a merge group's changes reach proved those, not the commit, so
+// the record of what it read must say it cannot be reused: a later merge group of the same tree
+// over another base would otherwise skip mutants its own changes reach. The step is run with a
+// stand-in for ci_job_inputs.py that prints the watch status the record would read.
+func TestAScopedMergeGroupRunLeavesNoReusableRecord(t *testing.T) {
+	stub := t.TempDir()
+	if err := os.WriteFile(filepath.Join(stub, "python3"), []byte(`#!/usr/bin/env bash
+case "$2" in
+stop) exit 0 ;;
+record) while [ "$#" -gt 0 ]; do [ "$1" = --observed ] && cat "$2.status"; shift; done ;;
+esac
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	scoped := writeChanges(t, "M\tapi/x.go")
+	for _, c := range []struct {
+		job, full, narrow string
+		env               func(string) string
+	}{
+		{"tenant-isolation", "", `["M\tapi/x.go"]`, func(v string) string { return "CHANGED=" + v }},
+		{"operator-admission", "all", scoped, func(v string) string { return "CHANGES=" + v }},
+	} {
+		var step ciStep
+		for _, s := range ciJobs(t, "ci.yml")[c.job].Steps {
+			if s.Name == "Record what the job read" {
+				step = s
+			}
+		}
+		if step.Run == "" {
+			t.Fatalf("ci.yml's %s has no step \"Record what the job read\"", c.job)
+		}
+		run := func(value string) string {
+			temp := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(temp, "inputs"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(temp, "inputs", "observed.status"), []byte("complete\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", "-c", step.Run)
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(os.Environ(), "PATH="+stub+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "PACKAGES=./x/", "CHECK_NAME=c", c.env(value))
+			out, code := exitOf(t, cmd)
+			if code != 0 {
+				t.Fatalf("%s's record step exited %d:\n%s", c.job, code, out)
+			}
+			return strings.TrimSpace(out)
+		}
+		if got := run(c.full); got != "complete" {
+			t.Errorf("%s run whole: the record reads the watch as %q, want complete", c.job, got)
+		}
+		if got := run(c.narrow); got == "complete" {
+			t.Errorf("%s scoped to a merge group's changes: the record reads the watch as complete, so it would be reused", c.job)
+		}
 	}
 }

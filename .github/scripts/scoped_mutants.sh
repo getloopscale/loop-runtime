@@ -7,10 +7,12 @@
 # runs; the nightly run is where a mutant the queue left out is caught.
 #
 #   scoped_mutants.sh operators <root> <changes|all> <run|-> <package>...
-#       From <root>/operators: go test -count=1 -v of the packages, as ci.yml's operator-admission
-#       shard runs them (-run <run> unless "-"). A package whose mutants (TestMutationsAreCaught)
+#       Prints how ci.yml's operator-admission shard runs the packages, from <root>/operators
+#       with -run <run> unless "-": one line per go test run, "<skip>|<packages>", where <skip>
+#       is the -skip pattern, empty for none. A package whose mutants (TestMutationsAreCaught)
 #       read no changed file, as infra/tools/heavy-gate/gate-mutants.sh reach tells, runs without
-#       them; in a shard that runs only the mutants, it does not run at all.
+#       them; in a shard that runs only the mutants, it does not run at all. With "all" the one
+#       line is every package with no skip. What it leaves out is said on stderr.
 #   scoped_mutants.sh api-guards <changes|all>
 #       Prints "run" when the workflow run guards' mutants (api/tests/integration,
 #       TestWorkflowRunGuardsAreEachHeldByATest) can see the change: they edit the migrations and
@@ -32,10 +34,9 @@ operators)
   [ $# -ge 5 ] || { echo "usage: scoped_mutants.sh operators <root> <changes|all> <run|-> <package>..." >&2; exit 2; }
   root=$2 changes=$3 run=$4
   shift 4
-  run_args=()
-  [ "$run" = - ] || [ -z "$run" ] || run_args=(-run "$run")
   if [ "$changes" = all ]; then
-    exec go test -count=1 -v "${run_args[@]}" "$@"
+    echo "|$*"
+    exit 0
   fi
   list=$(mktemp)
   paths "$changes" > "$list"
@@ -54,18 +55,16 @@ operators)
     done <<< "$reach"
     if [ "$hit" = true ]; then reached+=("$pattern"); else left+=("$pattern"); fi
   done
-  rc=0
   if [ "${#reached[@]}" -gt 0 ]; then
-    echo "scoped_mutants.sh: the merge group reaches the mutants of ${reached[*]}"
-    go test -count=1 -v "${run_args[@]}" "${reached[@]}" || rc=1
+    echo "scoped_mutants.sh: the merge group reaches the mutants of ${reached[*]}" >&2
+    echo "|${reached[*]}"
   fi
   if [ "${#left[@]}" -gt 0 ]; then
-    echo "scoped_mutants.sh: the merge group reaches no mutant of ${left[*]}; the nightly run runs them"
+    echo "scoped_mutants.sh: the merge group reaches no mutant of ${left[*]}; the nightly run runs them" >&2
     if [ "$run" != "$mutants_only" ]; then
-      go test -count=1 -v "${run_args[@]}" -skip "$mutants_only" "${left[@]}" || rc=1
+      echo "${mutants_only}|${left[*]}"
     fi
-  fi
-  exit "$rc" ;;
+  fi ;;
 api-guards)
   [ $# = 2 ] || { echo "usage: scoped_mutants.sh api-guards <changes|all>" >&2; exit 2; }
   if [ "$2" = all ]; then echo run; exit 0; fi

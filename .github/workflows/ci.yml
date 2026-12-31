@@ -933,7 +933,7 @@ jobs:
           # In a merge group the workflow run guards' mutants run only when the lot changes a
           # migration or an integration test (scoped_mutants.sh api-guards); the nightly run
           # runs them always.
-          CHANGED: ${{ github.event_name == 'merge_group' && needs.prior-verdict.outputs.changed || '' }}
+          CHANGED: ${{ needs.prior-verdict.outputs.changed }}
         working-directory: loop-runtime/api
         run: |
           set -euo pipefail
@@ -994,9 +994,15 @@ jobs:
         working-directory: loop-runtime
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CHANGED: ${{ needs.prior-verdict.outputs.changed }}
         run: |
           set -euo pipefail
           python3 .github/scripts/ci_job_inputs.py stop "${RUNNER_TEMP}/inputs/observed"
+          # A run scoped to a merge group's changes proved the mutants those changes reach, not
+          # the commit: its record must never be reused.
+          if [ -n "$CHANGED" ]; then
+            echo "scoped to the merge group's changes" >"${RUNNER_TEMP}/inputs/observed.status"
+          fi
           python3 .github/scripts/ci_job_inputs.py record --job tenant-isolation --check-name tenant-isolation \
             --root . --observed "${RUNNER_TEMP}/inputs/observed" --out "${RUNNER_TEMP}/inputs/record.json" \
             --go 'api|on||./tests/integration/ ./internal/db/... ./internal/lock/... ./internal/gitops/' \
@@ -1539,7 +1545,7 @@ jobs:
       # lot changes (scoped_mutants.sh); everywhere else, and the nightly run, all of them.
       - name: Files the merge group changes
         env:
-          CHANGED: ${{ github.event_name == 'merge_group' && needs.prior-verdict.outputs.changed || '' }}
+          CHANGED: ${{ needs.prior-verdict.outputs.changed }}
         run: |
           set -euo pipefail
           if [ -z "$CHANGED" ]; then echo "CHANGES=all" >>"$GITHUB_ENV"; exit 0; fi
@@ -1555,7 +1561,15 @@ jobs:
         run: |
           set -euo pipefail
           read -ra packages <<<"${PACKAGES}"
-          bash ../.github/scripts/scoped_mutants.sh operators .. "${CHANGES:?the changes of the merge group, or all}" "${RUN:--}" "${packages[@]}"
+          # One go test per line of the plan: "<skip pattern>|<packages>".
+          plan=$(bash ../.github/scripts/scoped_mutants.sh operators .. "${CHANGES:?the changes of the merge group, or all}" "${RUN:--}" "${packages[@]}")
+          rc=0
+          while IFS='|' read -r skip listed; do
+            [ -n "$listed" ] || continue
+            read -ra group <<<"${listed}"
+            go test -count=1 -v ${RUN:+-run "${RUN}"} ${skip:+-skip "${skip}"} "${group[@]}" || rc=1
+          done <<<"$plan"
+          exit "$rc"
 
       - name: Record what the job read
         working-directory: loop-runtime
@@ -1566,6 +1580,11 @@ jobs:
         run: |
           set -euo pipefail
           python3 .github/scripts/ci_job_inputs.py stop "${RUNNER_TEMP}/inputs/observed"
+          # A run scoped to a merge group's changes proved the mutants those changes reach, not
+          # the commit: its record must never be reused.
+          if [ "${CHANGES:?the changes of the merge group, or all}" != all ]; then
+            echo "scoped to the merge group's changes" >"${RUNNER_TEMP}/inputs/observed.status"
+          fi
           python3 .github/scripts/ci_job_inputs.py record --job operator-admission --check-name "${CHECK_NAME}" \
             --root . --observed "${RUNNER_TEMP}/inputs/observed" --out "${RUNNER_TEMP}/inputs/record.json" \
             --go "operators|off||${PACKAGES}"
@@ -1971,6 +1990,31 @@ jobs:
       # The answers of formal.yml's jobs are the names of this run's formal-shadow-* artifacts.
       actions: read
     steps:
+      # The nightly run (ci-reuse-audit.yml dispatches this workflow on develop with
+      # reuse_audit) runs every mutant and every group of the quick TLA+ models, where the merge
+      # queue runs only those its lot reaches. A failure of their jobs opens an issue, or
+      # comments on the open one (.github/scripts/nightly_failures.sh).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'workflow_dispatch' && inputs.reuse_audit
+        # A stalled clone fails here, not at the job timeout (#1603).
+        timeout-minutes: 2
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Open or update the issue of a failed night
+        if: github.event_name == 'workflow_dispatch' && inputs.reuse_audit
+        env:
+          TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: |
+            tenant-isolation|${{ needs.tenant-isolation.result }}
+            operator-admission|${{ needs.operator-admission.result }}
+            formal-models|${{ needs.formal-models.result }}
+        run: bash .github/scripts/nightly_failures.sh
       - name: Hold each answer to the job's result
         env:
           TOKEN: ${{ github.token }}
@@ -2034,33 +2078,6 @@ jobs:
           else
             jq -n --arg t "$title" --arg b "$body" '{title: $t, body: $b}' | api -X POST "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/issues" -d @- | jq -r '"opened #\(.number)"'
           fi
-
-  # The nightly run (ci-reuse-audit.yml dispatches this workflow on develop with reuse_audit)
-  # runs every mutant and every group of the quick TLA+ models, where the merge queue runs only
-  # those its lot reaches. A failure of their jobs opens an issue, or comments on the open one
-  # (.github/scripts/nightly_failures.sh). CI gate does not wait on it: it blocks nothing.
-  nightly-failures:
-    name: nightly failures
-    needs: [tenant-isolation, operator-admission, formal-models]
-    if: github.event.pull_request.draft != true && (always() && github.event_name == 'workflow_dispatch' && inputs.reuse_audit)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      issues: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: .github
-      - name: Open or update the issue of a failed night
-        env:
-          TOKEN: ${{ github.token }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          RESULTS: |
-            tenant-isolation|${{ needs.tenant-isolation.result }}
-            operator-admission|${{ needs.operator-admission.result }}
-            formal-models|${{ needs.formal-models.result }}
-        run: bash .github/scripts/nightly_failures.sh
 
   # ---------------------------------------------------------------------------
   # ONE required check. A required check that is SKIPPED reports as passing, so this job

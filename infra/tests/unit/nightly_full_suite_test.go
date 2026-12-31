@@ -95,28 +95,40 @@ func TestTheNightlyRunOpensNothingWhenEverythingPassed(t *testing.T) {
 	}
 }
 
-// The report runs in ci.yml for the nightly dispatch alone, after the mutant and model jobs
-// whatever they did, and CI gate does not wait on it; ci-reuse-audit.yml dispatches that run on
-// a schedule.
+// The report is a step of ci.yml's reuse-audit job, which runs after the mutant and model jobs
+// whatever they did and which CI gate does not wait on; the step runs on the nightly dispatch
+// alone, which ci-reuse-audit.yml starts on a schedule.
 func TestTheNightlyReportRunsOnTheNightlyDispatchAndBlocksNothing(t *testing.T) {
 	jobs := ciJobs(t, "ci.yml")
-	job, ok := jobs["nightly-failures"]
+	job, ok := jobs["reuse-audit"]
 	if !ok {
-		t.Fatal("ci.yml has no nightly-failures job")
+		t.Fatal("ci.yml has no reuse-audit job")
 	}
-	for _, want := range []string{"always()", "workflow_dispatch", "inputs.reuse_audit"} {
-		if !strings.Contains(job.If, want) {
-			t.Errorf("nightly-failures runs if %q, want it to hold %q", job.If, want)
+	if !strings.Contains(job.If, "always()") {
+		t.Errorf("reuse-audit runs if %q, want it to run whatever the jobs it reads did", job.If)
+	}
+	var report ciStep
+	for _, s := range job.Steps {
+		if strings.Contains(s.Run, "nightly_failures.sh") {
+			report = s
+		}
+	}
+	if report.Run == "" {
+		t.Fatal("no step of reuse-audit runs .github/scripts/nightly_failures.sh")
+	}
+	for _, want := range []string{"workflow_dispatch", "inputs.reuse_audit"} {
+		if !strings.Contains(report.If, want) {
+			t.Errorf("the nightly report runs if %q, want it to hold %q", report.If, want)
 		}
 	}
 	needs, _ := job.Needs.([]any)
 	for _, want := range []string{"operator-admission", "tenant-isolation", "formal-models"} {
 		if !slices.Contains(needs, any(want)) {
-			t.Errorf("nightly-failures needs %v, want %s among them", needs, want)
+			t.Errorf("reuse-audit needs %v, want %s among them", needs, want)
 		}
 	}
-	if gateNeeds, _ := jobs["ci-gate"].Needs.([]any); slices.Contains(gateNeeds, any("nightly-failures")) {
-		t.Error("CI gate waits on nightly-failures: the nightly report must block nothing")
+	if gateNeeds, _ := jobs["ci-gate"].Needs.([]any); slices.Contains(gateNeeds, any("reuse-audit")) {
+		t.Error("CI gate waits on reuse-audit: the nightly report must block nothing")
 	}
 	if !strings.Contains(readRepoFile(t, ".github", "workflows", "ci-reuse-audit.yml"), "schedule:") {
 		t.Error("ci-reuse-audit.yml has no schedule")
