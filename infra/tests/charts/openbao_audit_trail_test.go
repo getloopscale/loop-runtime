@@ -285,7 +285,8 @@ func checkPromtailReadsTheTrail(t *testing.T, serverLog, secretValue string) {
 	}
 	config, err := yaml.Marshal(map[string]any{
 		"server":    map[string]any{"http_listen_port": 3101, "grpc_listen_port": 0},
-		"positions": map[string]any{"filename": "/tmp/positions.yaml"},
+		// The read position, which the test waits on, is published at every sync: 10 s by default.
+		"positions": map[string]any{"filename": "/tmp/positions.yaml", "sync_period": "500ms"},
 		"clients":   []any{map[string]any{"url": "http://127.0.0.1:9/loki/api/v1/push"}},
 		"scrape_configs": []any{map[string]any{
 			"job_name":        "vault-audit",
@@ -309,17 +310,29 @@ func checkPromtailReadsTheTrail(t *testing.T, serverLog, secretValue string) {
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
 	address := docker(t, "port", name, "3101/tcp")
 
-	var metrics string
-	eventually(t, "Promtail to read the last line", func() bool {
-		resp, err := http.Get("http://" + address + "/metrics")
-		if err != nil {
-			return false
-		}
-		defer resp.Body.Close()
-		body, err := io.ReadAll(resp.Body)
-		metrics = string(body)
-		return err == nil && strings.Contains(metrics, "vault_audit_device_write_failures_total")
-	})
+	metrics, err := awaitPromtailRead(promtailProbe{
+		metrics: func() (string, error) {
+			resp, err := http.Get("http://" + address + "/metrics")
+			if err != nil {
+				return "", err
+			}
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			return string(body), err
+		},
+		running: func() (bool, error) {
+			out, err := exec.Command("docker", "inspect", "-f", "{{.State.Running}}", name).CombinedOutput()
+			if err != nil {
+				return false, fmt.Errorf("%w: %s", err, out)
+			}
+			return strings.TrimSpace(string(out)) == "true", nil
+		},
+		logs: func() string { out, _ := exec.Command("docker", "logs", "--tail", "50", name).CombinedOutput(); return string(out) },
+	}, "/work/pod.log", func(m string) bool { return strings.Contains(m, "vault_audit_device_write_failures_total") },
+		60*time.Second, 5*time.Second, 300*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var audit []string
 	for _, line := range strings.Split(metrics, "\n") {
 		if strings.HasPrefix(line, "vault_audit_") {

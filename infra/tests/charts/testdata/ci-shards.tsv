@@ -232,6 +232,10 @@
 1	TestNodePoolChartRefusesUnboundedOrRefusedCapacity	0.36
 1	TestOnlyProdHostRunsTheAPIWithoutADeliveryPlane	2.41
 1	TestOpenBaoAuditTrail	0.62
+1	TestAwaitPromtailReadGivesThePipelineAMomentAfterTheLastByte	0.02
+1	TestAwaitPromtailReadStopsWhenPromtailExits	0.01
+1	TestAwaitPromtailReadTimesOutWithWhatPromtailRead	0.02
+1	TestAwaitPromtailReadWaitsForTheLastByteOfALateStart	0.01
 1	TestOperatorCharts_GrantNoClusterWideSecretOrConfigMapAccess	0.11
 1	TestOperatorMetricsServicesAreScraped	0.14
 1	TestOperatorsReachGiteaInTheNamespaceCoreInstallsItIn	0.34
