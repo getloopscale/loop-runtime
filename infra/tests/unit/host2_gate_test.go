@@ -35,6 +35,14 @@ case "$*" in
   *"get nodes -l topology.kubernetes.io/zone=us-east-1c -o name") echo "node/ip-c-${2}" ;;
 esac`,
 	"alarm": `echo "alarm $1" >>"$STUB/calls"`,
+	// The zone host's engine holds two staging node containers and one that is not staging's.
+	"docker": `echo "docker $*" >>"$STUB/calls"
+case "$*" in
+  "--host ssh://loopscale-zone@10.78.0.2 ps --filter name=eks-us-east-1-loop-runtime-staging- --format {{.Names}}")
+    printf 'eks-us-east-1-loop-runtime-staging-cell-1-i-7\neks-us-east-1-loop-runtime-staging-build-i-10\nnot-eks-us-east-1-loop-runtime-staging-x\n' ;;
+  "--host ssh://loopscale-zone@10.78.0.2 update --cpus "*) ;;
+  *) echo "unexpected docker $*" >&2; exit 99 ;;
+esac`,
 }
 
 type host2Gate struct {
@@ -142,20 +150,40 @@ func TestTheHost2GateHoldsOnTwiceTheBaselineLatency(t *testing.T) {
 }
 
 // A cordon leaves the builds already on the zone host running: once the pressure outlasts it,
-// they are deleted, once, and the drain is raised as an alarm.
-func TestTheHost2GateDrainsTheZonesBuildsWhenThePressureOutlastsTheCordon(t *testing.T) {
+// the node containers are held to fewer CPUs, and only when the pressure outlasts that too are
+// the builds deleted, once, with an alarm.
+func TestTheHost2GateHoldsTheZonesCPUsThenDrainsItsBuildsWhenThePressureStays(t *testing.T) {
 	g := newHost2Gate(t)
 	g.set("cpu", "40")
+	hold := "docker --host ssh://loopscale-zone@10.78.0.2 update --cpus 1 "
 	drain := "kubectl --context build delete pods --all-namespaces -l workflows.argoproj.io/workflow --field-selector spec.nodeName=ip-c-build --wait=false"
 	for reading := 1; reading <= 3; reading++ {
 		g.run("check")
+		if strings.Contains(g.calls(), "update --cpus") || strings.Contains(g.calls(), "delete pods") {
+			t.Fatalf("the gate went past the cordon after %d readings, before it had 3 readings to work:\n%s", reading, g.calls())
+		}
+	}
+	g.run("check")
+	for _, name := range []string{"eks-us-east-1-loop-runtime-staging-cell-1-i-7", "eks-us-east-1-loop-runtime-staging-build-i-10"} {
+		if !strings.Contains(g.calls(), hold+name+"\n") {
+			t.Errorf("the 4th reading under pressure did not hold %s to 1 CPU:\n%s", name, g.calls())
+		}
+	}
+	if strings.Contains(g.calls(), "update --cpus 1 not-") {
+		t.Errorf("the gate held a container that is not a staging node:\n%s", g.calls())
+	}
+	if strings.Contains(g.calls(), "delete pods") {
+		t.Fatalf("the builds were deleted together with the CPU hold:\n%s", g.calls())
+	}
+	for reading := 5; reading <= 6; reading++ {
+		g.run("check")
 		if strings.Contains(g.calls(), "delete pods") {
-			t.Fatalf("the builds were deleted after %d readings, before the cordon had 3 readings to work:\n%s", reading, g.calls())
+			t.Fatalf("the builds were deleted at reading %d, before the CPU hold had 3 readings to work:\n%s", reading, g.calls())
 		}
 	}
 	out, _ := g.run("check")
 	if !strings.Contains(g.calls(), drain) || !strings.Contains(g.calls(), "alarm host2-gate-drained") {
-		t.Fatalf("the 4th reading under pressure did not drain the zone's builds and raise the alarm:\n%s\n%s", out, g.calls())
+		t.Fatalf("the 7th reading under pressure did not drain the zone's builds and raise the alarm:\n%s\n%s", out, g.calls())
 	}
 	g.run("check")
 	if n := strings.Count(g.calls(), "delete pods"); n != 1 {
@@ -165,6 +193,25 @@ func TestTheHost2GateDrainsTheZonesBuildsWhenThePressureOutlastsTheCordon(t *tes
 		if strings.Contains(g.calls(), other) {
 			t.Errorf("the gate deleted pods outside the build cluster (%s):\n%s", other, g.calls())
 		}
+	}
+}
+
+// Once the pressure is gone the held containers get their CPUs back with the uncordon.
+func TestTheHost2GateGivesTheCPUsBackWhenItReopens(t *testing.T) {
+	g := newHost2Gate(t)
+	g.set("cpu", "40")
+	for range 4 {
+		g.run("check")
+	}
+	g.set("cpu", "0")
+	for range 3 {
+		g.run("check")
+	}
+	if !strings.Contains(g.calls(), "docker --host ssh://loopscale-zone@10.78.0.2 update --cpus 0 eks-us-east-1-loop-runtime-staging-cell-1-i-7") {
+		t.Errorf("the node containers did not get their CPUs back:\n%s", g.calls())
+	}
+	if out, open := g.run("check"); !open {
+		t.Errorf("the gate stayed shut:\n%s", out)
 	}
 }
 

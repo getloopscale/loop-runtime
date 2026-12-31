@@ -19,20 +19,23 @@
 #       that cannot see production must not let staging in.
 #       The first reading under pressure cordons the zone's nodes in every cluster of
 #       HOST2_GATE_CONTEXTS, so no new pod lands there. A cordon leaves the pods already there
-#       running, so after HOST2_GATE_DRAIN_AFTER readings in a row still under pressure the
-#       build pods on the zone's nodes of HOST2_GATE_DRAIN_CONTEXT are deleted, and the drain is
-#       raised as an alarm: a build step has no retry of its own, so the journey that waited on
-#       that build may fail, and the alarm says why. After HOST2_GATE_CLEAR_AFTER readings in a
-#       row without pressure the nodes are uncordoned and the gate opens again.
+#       running, so after HOST2_GATE_THROTTLE_AFTER more readings in a row under pressure the
+#       staging node containers on the zone host's engine (HOST2_GATE_DOCKER_HOST) are held to
+#       HOST2_GATE_THROTTLE_CPUS CPUs each: their builds and apps slow down and none fails. Only
+#       after HOST2_GATE_DRAIN_AFTER more readings under pressure are the build pods on the zone's
+#       nodes of HOST2_GATE_DRAIN_CONTEXT deleted, and the drain is raised as an alarm: a build
+#       step has no retry of its own, so the journey that waited on that build may fail, and the
+#       alarm says why. After HOST2_GATE_CLEAR_AFTER readings in a row without pressure the
+#       containers get their CPUs back, the nodes are uncordoned and the gate opens again.
 #   host2-gate.sh baseline
 #       HOST2_GATE_BASELINE_PROBES requests to production, the median kept as the baseline in
 #       HOST2_GATE_STATE_DIR. Run it with no validate running.
 #   host2-gate.sh release
 #       Uncordons the zone's nodes and opens the gate.
 #
-# The state (open, cordoned or drained, and the readings in a row) lives in
-# HOST2_GATE_STATE_DIR. Nothing here reaches the zone host itself: it reads the exporter and
-# production's public address, and acts through the clusters' API.
+# The state (open, cordoned, throttled or drained, and the readings in a row) lives in
+# HOST2_GATE_STATE_DIR. It reads the exporter and production's public address, and acts through
+# the clusters' API and, for the CPU hold alone, the zone host's engine as the provisioner does.
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -49,16 +52,20 @@ zone=${HOST2_GATE_ZONE:-us-east-1c}
 read -r -a contexts <<<"${HOST2_GATE_CONTEXTS:-build cell-0 cell-1}"
 drain_context=${HOST2_GATE_DRAIN_CONTEXT:-build}
 drain_selector=${HOST2_GATE_DRAIN_SELECTOR:-workflows.argoproj.io/workflow}
+throttle_after=${HOST2_GATE_THROTTLE_AFTER:-3}
+throttle_cpus=${HOST2_GATE_THROTTLE_CPUS:-1}
+docker_host=${HOST2_GATE_DOCKER_HOST:-ssh://loopscale-zone@10.78.0.2}
+node_prefix=${HOST2_GATE_NODE_PREFIX:-eks-us-east-1-loop-runtime-staging-}
 drain_after=${HOST2_GATE_DRAIN_AFTER:-3}
 clear_after=${HOST2_GATE_CLEAR_AFTER:-3}
 alarm=${HOST2_GATE_ALARM_CMD:-bash $here/alarm.sh raise}
 
 fail() { echo "host2-gate.sh: $*" >&2; exit 2; }
 number='^[0-9]+([.][0-9]+)?$'
-for pair in "HOST2_GATE_SAMPLE_SECONDS=$sample" "HOST2_GATE_MAX_CPU_PRESSURE=$max_cpu" "HOST2_GATE_MAX_MEMORY_PRESSURE=$max_memory" "HOST2_GATE_PROD_MAX_MS=$prod_max_ms"; do
+for pair in "HOST2_GATE_SAMPLE_SECONDS=$sample" "HOST2_GATE_MAX_CPU_PRESSURE=$max_cpu" "HOST2_GATE_MAX_MEMORY_PRESSURE=$max_memory" "HOST2_GATE_PROD_MAX_MS=$prod_max_ms" "HOST2_GATE_THROTTLE_CPUS=$throttle_cpus"; do
   [[ "${pair#*=}" =~ $number ]] || fail "${pair%%=*} is not a number: ${pair#*=}"
 done
-for pair in "HOST2_GATE_PROD_PROBES=$probes" "HOST2_GATE_BASELINE_PROBES=$baseline_probes" "HOST2_GATE_DRAIN_AFTER=$drain_after" "HOST2_GATE_CLEAR_AFTER=$clear_after"; do
+for pair in "HOST2_GATE_PROD_PROBES=$probes" "HOST2_GATE_BASELINE_PROBES=$baseline_probes" "HOST2_GATE_THROTTLE_AFTER=$throttle_after" "HOST2_GATE_DRAIN_AFTER=$drain_after" "HOST2_GATE_CLEAR_AFTER=$clear_after"; do
   [[ "${pair#*=}" =~ ^[1-9][0-9]*$ ]] || fail "${pair%%=*} is not a positive number: ${pair#*=}"
 done
 mkdir -p "$state_dir" || fail "cannot create $state_dir"
@@ -69,7 +76,7 @@ load() {
   if [[ -s "$state_dir/state" ]]; then
     read -r gate pressed clear <"$state_dir/state" || fail "cannot read $state_dir/state"
   fi
-  [[ "$gate" =~ ^(open|cordoned|drained)$ && "$pressed" =~ ^[0-9]+$ && "$clear" =~ ^[0-9]+$ ]] ||
+  [[ "$gate" =~ ^(open|cordoned|throttled|drained)$ && "$pressed" =~ ^[0-9]+$ && "$clear" =~ ^[0-9]+$ ]] ||
     fail "$state_dir/state holds '$gate $pressed $clear', not a gate state"
 }
 save() { echo "$gate $pressed $clear" >"$state_dir/state.new" && mv -f "$state_dir/state.new" "$state_dir/state"; }
@@ -137,6 +144,20 @@ each_zone_node() {
   return "$failed"
 }
 
+# hold_cpus <cpus>: sets the CPUs of every staging node container on the zone host's engine,
+# 0 for no limit.
+hold_cpus() {
+  local names name failed=0
+  names=$(docker --host "$docker_host" ps --filter "name=$node_prefix" --format '{{.Names}}') ||
+    { echo "host2-gate.sh: cannot list the node containers on $docker_host" >&2; return 1; }
+  for name in $names; do
+    [[ $name == "$node_prefix"* ]] || continue
+    docker --host "$docker_host" update --cpus "$1" "$name" >/dev/null ||
+      { echo "host2-gate.sh: cannot set the CPUs of $name to $1" >&2; failed=1; }
+  done
+  return "$failed"
+}
+
 drain_builds() {
   local node nodes
   nodes=$(zone_nodes "$drain_context") || { echo "host2-gate.sh: cannot list the nodes of $zone in $drain_context" >&2; return 1; }
@@ -157,9 +178,14 @@ check() {
     if [[ $gate == open ]]; then
       each_zone_node cordon && echo "host2-gate: cordoned the nodes of $zone in ${contexts[*]}"
       gate=cordoned
-    elif [[ $gate == cordoned ]] && (( pressed > drain_after )); then
+    elif [[ $gate == cordoned ]] && (( pressed > throttle_after )); then
+      if hold_cpus "$throttle_cpus"; then
+        echo "host2-gate: held the staging node containers on $docker_host to $throttle_cpus CPUs each after $throttle_after readings under pressure with the nodes cordoned"
+        gate=throttled
+      fi
+    elif [[ $gate == throttled ]] && (( pressed > throttle_after + drain_after )); then
       if drain_builds; then
-        echo "host2-gate: deleted the build pods on the nodes of $zone in $drain_context after $drain_after readings under pressure with the nodes cordoned"
+        echo "host2-gate: deleted the build pods on the nodes of $zone in $drain_context after $drain_after readings under pressure with the node containers held"
         # shellcheck disable=SC2086
         $alarm host2-gate-drained "staging builds on the zone host were deleted to protect production" "$reasons" ||
           echo "host2-gate.sh: the alarm for the drain was not raised" >&2
@@ -171,8 +197,8 @@ check() {
   fi
   clear=$((clear + 1)) pressed=0
   if [[ $gate != open ]]; then
-    if (( clear >= clear_after )) && each_zone_node uncordon; then
-      echo "host2-gate: uncordoned the nodes of $zone after $clear readings without pressure"
+    if (( clear >= clear_after )) && release_zone; then
+      echo "host2-gate: gave the node containers their CPUs back and uncordoned the nodes of $zone after $clear readings without pressure"
       gate=open
     else
       echo "host2-gate: no pressure for $clear of $clear_after readings; the nodes of $zone stay cordoned"
@@ -191,12 +217,20 @@ baseline() {
   echo "host2-gate: production's baseline is $median ms ($baseline_probes requests to $prod_url)"
 }
 
+# release_zone: the node containers' CPUs back where they were held, then the nodes uncordoned.
+release_zone() {
+  if [[ $gate == throttled || $gate == drained ]]; then
+    hold_cpus 0 || return 1
+  fi
+  each_zone_node uncordon
+}
+
 release() {
   load
-  each_zone_node uncordon || exit 1
+  release_zone || exit 1
   gate=open pressed=0 clear=0
   save
-  echo "host2-gate: uncordoned the nodes of $zone and opened the gate"
+  echo "host2-gate: released the nodes of $zone and opened the gate"
 }
 
 case "${1:-}" in

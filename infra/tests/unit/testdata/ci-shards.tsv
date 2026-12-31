@@ -1120,7 +1120,7 @@
 0	TestTheHost2GateHoldsAndCordonsOnEverySignOfPressure	1.00
 2	TestTheHost2GateHoldsWhenItCannotReadTheZoneHost	1.00
 0	TestTheHost2GateHoldsOnTwiceTheBaselineLatency	1.00
-2	TestTheHost2GateDrainsTheZonesBuildsWhenThePressureOutlastsTheCordon	1.00
+2	TestTheHost2GateHoldsTheZonesCPUsThenDrainsItsBuildsWhenThePressureStays	1.00
 0	TestTheHost2GateReopensAfterThreeQuietReadings	1.00
 2	TestTheHost2GateReleaseUncordonsAndOpens	1.00
 0	TestIsolateCapsTheStagingContainersOfTheZoneHost	1.00
@@ -1135,3 +1135,4 @@
 2	TestValidateDeployedStartsTheRerunOfTheFailedSpecsOfARedRoundOnly	1.00
 0	TestAFailedSpecIsAnnouncedWithItsEvidenceWhileTheRoundRuns	3.05
 2	TestAPassingRoundAnnouncesNoFailure	1.00
+2	TestTheHost2GateGivesTheCPUsBackWhenItReopens	1.00
