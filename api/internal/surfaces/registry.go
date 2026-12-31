@@ -155,6 +155,8 @@ const (
 	Promote = "promote"
 	// AppRemoval removes an environment's last app, which leaves it Empty (#1999).
 	AppRemoval = "app_removal"
+	// Pause pauses and resumes an environment its cell's operator delivers (slice 3).
+	Pause = "pause"
 	// Teams is team membership management.
 	Teams = "teams"
 	// TenantDeletion is soft-delete and restore of a tenant. It is recorded

@@ -23,6 +23,8 @@ var idempotencyKeyRequired = map[string]bool{
 	"POST /api/v1/builds":                      true,
 	"POST /api/v1/domains":                     true,
 	"POST /api/v1/projects/{project}/previews": true,
+	"POST /api/v1/projects/{name}/pause":       true,
+	"POST /api/v1/projects/{name}/resume":      true,
 }
 
 // idempotencyKeyNotRequired records, per mutation, the decision NOT to
