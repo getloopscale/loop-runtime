@@ -106,6 +106,35 @@ func TestCanaryFixtureDeclaresWhatTheOperatorRuns(t *testing.T) {
 	}
 }
 
+// A paused revision of an environment that runs canaries delivers each server with a floor
+// directly, because of the pause, with no canary beside it: the snapshot is read as it is.
+func TestAPausedEnvironmentDeliversItsServersDirectly(t *testing.T) {
+	s := parsedFixture(t, "cell-level-mixed")
+	servers := 0
+	for i := range s.Roots {
+		if s.Roots[i].DirectReason == celldelivery.DirectCellLevel {
+			s.Roots[i].DirectReason = celldelivery.DirectPaused
+			servers++
+		}
+	}
+	if servers == 0 {
+		t.Fatal("cell-level-mixed delivers no server because of the cell")
+	}
+	b, err := celldelivery.EncodeSnapshot(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := celldelivery.ParseSnapshot(b)
+	if err != nil {
+		t.Fatalf("a paused environment: %v", err)
+	}
+	for _, r := range parsed.Roots {
+		if r.DirectReason == celldelivery.DirectCellLevel {
+			t.Fatalf("workload %s is still delivered because of the cell", r.Name)
+		}
+	}
+}
+
 // Each rule of the units' fields refuses a snapshot that breaks it, and only that rule: every
 // case starts from a valid fixture.
 func TestSnapshotUnitFieldsAreChecked(t *testing.T) {
@@ -240,8 +269,26 @@ func TestSnapshotUnitFieldsAreChecked(t *testing.T) {
 			rootOf(t, s, "shop-api-workload").Delivery = ""
 		}, "delivery \"\" is not"},
 		"unknown direct reason": {"direct-manual", func(t *testing.T, s *celldelivery.Snapshot) {
-			rootOf(t, s, "shop-api-workload").DirectReason = "paused"
-		}, "directReason \"paused\" is not"},
+			rootOf(t, s, "shop-api-workload").DirectReason = "suspended"
+		}, "directReason \"suspended\" is not"},
+		"a worker delivered because of the pause": {"worker-autoscaled", func(t *testing.T, s *celldelivery.Snapshot) {
+			rootOf(t, s, "shop-jobs-workload").DirectReason = celldelivery.DirectPaused
+		}, "delivered directly because the revision pauses it, as a worker"},
+		"a server at zero delivered because of the pause": {"direct-scale-to-zero", func(t *testing.T, s *celldelivery.Snapshot) {
+			rootOf(t, s, "shop-api-workload").DirectReason = celldelivery.DirectPaused
+		}, "delivered directly because the revision pauses it, as a server with a floor of 0"},
+		"a paused server beside a canary": {"canary-mixed", func(t *testing.T, s *celldelivery.Snapshot) {
+			w := rootOf(t, s, "shop-jobs-workload")
+			w.Role, w.DirectReason = celldelivery.RoleServer, celldelivery.DirectPaused
+		}, "because the revision pauses it, and the snapshot holds a canary"},
+		"a paused server beside the environment": {"cell-level-mixed", func(t *testing.T, s *celldelivery.Snapshot) {
+			for i := range s.Roots {
+				if s.Roots[i].DirectReason == celldelivery.DirectCellLevel {
+					s.Roots[i].DirectReason = celldelivery.DirectPaused
+				}
+			}
+			rootOf(t, s, "shop-jobs-workload").DirectReason = celldelivery.DirectEnvironment
+		}, "because its environment runs no canary"},
 		"scale to zero with a floor": {"direct-manual", func(t *testing.T, s *celldelivery.Snapshot) {
 			rootOf(t, s, "shop-api-workload").DirectReason = celldelivery.DirectScaleToZero
 		}, "delivered directly to scale to zero"},
