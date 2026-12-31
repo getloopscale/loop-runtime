@@ -31,6 +31,15 @@
  however long the activator took. It runs under the environment's lock with the
  other two outcomes.
 
+ The revision of an intent may hold no component at all. Only the removal of an
+ environment's last app asks for one (EmptyIntents): its activation removes the
+ environment's ACTIVE pointer, and every other activation points it at the
+ operation's release. An empty revision of any other kind (EmptyDeploys, a deploy a
+ broken renderer left empty) is never activated: every component of it is vacuously
+ Ready, so only the kind tells the two apart (CheckEmptyKind). The pointer moves in
+ the step that activates (PointerWithTerminal), so no reader sees the terminal of an
+ activation with the pointer of the one before.
+
  Abstraction. The order of statuses and their acceptance by version are
  StatusVersion.tla's (checked there, with lost statuses and a flip): here a
  status the cell sends is accepted when its session is the current one, and it
@@ -57,7 +66,19 @@ CONSTANTS
     Deadline,        \* the progress deadline runs and can fail the operation
     CheckObserved,   \* the failure needs the deadline's decidable predicate
     AtomicFail,      \* the failure judges and records under one lock
-    CheckNotReady    \* the failure leaves a revision its latest status shows Ready
+    CheckNotReady,   \* the failure leaves a revision its latest status shows Ready
+    EmptyIntents,    \* intents whose revision is empty: the removal of the last app
+    EmptyDeploys,    \* intents whose revision is empty and not a removal
+    CheckEmptyKind,  \* only a removal activates an empty revision
+    PointerWithTerminal \* the activation moves the ACTIVE pointer in its own step
+
+ASSUME EmptyIntents \subseteq 1..MaxIntents /\ EmptyDeploys \subseteq 1..MaxIntents
+ASSUME EmptyIntents \cap EmptyDeploys = {}
+
+\* The components an intent's revision requires.
+Required(i) == IF i \in EmptyIntents \cup EmptyDeploys THEN {} ELSE Components
+\* Where the activation of intent i leaves the ACTIVE pointer.
+Target(i) == IF Required(i) = {} THEN "none" ELSE "release"
 
 States == {"absent", "ready", "not_ready"}
 NoStatus == [present |-> FALSE, intent |-> 0, session |-> 0, base |-> 0,
@@ -83,10 +104,11 @@ VARIABLES
     state,      \* the environment's operational state: "pending", "active", "degraded"
     exhausted,  \* the time counted for the current operation reached the budget
     failing,    \* only without AtomicFail: judged failed, terminal not yet recorded
-    failed      \* the record of the last failure: its intent and what was observed
+    failed,     \* the record of the last failure: its intent and what was observed
+    pointer     \* the environment's ACTIVE pointer: the intent that set it last and where it leads
 
 vars == <<intent, op, finishing, acked, session, up, health, ver, st, req, nreq, expiries, flips, partial,
-          terminals, act, state, exhausted, failing, failed>>
+          terminals, act, state, exhausted, failing, failed, pointer>>
 deadlineVars == <<exhausted, failing, failed>>
 
 NoAct == [intent |-> 0, req |-> NoRequest, status |-> NoStatus, session |-> 0, valid |-> FALSE]
@@ -101,6 +123,8 @@ Init ==
     /\ terminals = [i \in 1..MaxIntents |-> 0]
     /\ act = NoAct /\ state = "pending"
     /\ exhausted = FALSE /\ failing = FALSE /\ failed = NoFail
+    \* The release an earlier deploy activated.
+    /\ pointer = [by |-> 0, target |-> "release"]
 
 Ack ==
     /\ op = "inflight" /\ ~acked
@@ -108,6 +132,7 @@ Ack ==
     /\ UNCHANGED <<intent, op, finishing, session, up, health, ver, st, req, nreq, expiries, flips, partial,
                    terminals, act, state>>
     /\ UNCHANGED deadlineVars
+    /\ UNCHANGED pointer
 
 \* The activator asks for a certification when it holds no request valid for the
 \* current intent and session: a new request, and the version moves, so only a status
@@ -125,6 +150,7 @@ Request ==
     /\ nreq' = nreq + 1 /\ ver' = ver + 1
     /\ UNCHANGED <<intent, op, finishing, acked, session, up, health, st, expiries, flips, partial, terminals, act, state>>
     /\ UNCHANGED deadlineVars
+    /\ UNCHANGED pointer
 
 \* The validity runs out (30 seconds from the issue, by the database clock).
 Expire ==
@@ -133,9 +159,11 @@ Expire ==
     /\ UNCHANGED <<intent, op, finishing, acked, session, up, health, ver, st, nreq, flips, partial,
                    terminals, act, state>>
     /\ UNCHANGED deadlineVars
+    /\ UNCHANGED pointer
 
 \* The cell reports what it observes now. Every component, or (MaxPartial) all but one.
-Comps(left) == [c \in Components |-> IF c = left THEN "absent"
+\* A revision with no component has none to report.
+Comps(left) == [c \in Components |-> IF c = left \/ c \notin Required(intent) THEN "absent"
                                      ELSE IF health[c] THEN "ready" ELSE "not_ready"]
 \* As in StatusVersion (Receive), a status whose content equals the one held is
 \* unchanged and moves no version, unless the one held is older than the open request.
@@ -159,12 +187,14 @@ Report ==
                         comps |-> Comps(left)])
     /\ UNCHANGED <<intent, op, finishing, acked, session, up, health, req, nreq, expiries, flips, terminals, act>>
     /\ UNCHANGED deadlineVars
+    /\ UNCHANGED pointer
 
 Flip(c) ==
     /\ flips < MaxFlips
     /\ health' = [health EXCEPT ![c] = ~health[c]] /\ flips' = flips + 1
     /\ UNCHANGED <<intent, op, finishing, acked, session, up, ver, st, req, nreq, expiries, partial, terminals, act, state>>
     /\ UNCHANGED deadlineVars
+    /\ UNCHANGED pointer
 
 \* The observation session drops; the next one is a new session.
 LoseSession ==
@@ -173,12 +203,14 @@ LoseSession ==
     /\ UNCHANGED <<intent, op, finishing, acked, session, health, ver, st, req, nreq, expiries, flips, partial,
                    terminals, act, state>>
     /\ UNCHANGED deadlineVars
+    /\ UNCHANGED pointer
 
 Reconnect ==
     /\ ~up
     /\ up' = TRUE /\ session' = session + 1
     /\ UNCHANGED <<intent, op, finishing, acked, health, ver, st, req, nreq, expiries, flips, partial, terminals, act, state>>
     /\ UNCHANGED deadlineVars
+    /\ UNCHANGED pointer
 
 \* The guards of the one decision function, by outcome.
 RequestValid ==
@@ -190,8 +222,9 @@ StatusCertifies ==
     /\ st.present /\ st.intent = intent
     /\ CheckSession => st.session = session
     /\ CheckFresh => st.base >= req.ver
-    /\ IF CheckComponents THEN \A c \in Components : st.comps[c] = "ready"
-                          ELSE \A c \in Components : st.comps[c] # "not_ready"
+    /\ IF CheckComponents THEN \A c \in Required(intent) : st.comps[c] = "ready"
+                          ELSE \A c \in Required(intent) : st.comps[c] # "not_ready"
+    /\ CheckEmptyKind => (Required(intent) = {} => intent \in EmptyIntents)
 Decidable == CheckInFlight => op = "inflight"
 
 Record == [intent |-> intent, req |-> req, status |-> st, session |-> session,
@@ -204,6 +237,7 @@ Activate ==
     /\ Decidable /\ op # "activated" /\ ~finishing /\ acked /\ RequestValid /\ StatusCertifies
     /\ act' = Record /\ state' = "active"
     /\ req' = [req EXCEPT !.open = FALSE]
+    /\ pointer' = IF PointerWithTerminal THEN [by |-> intent, target |-> Target(intent)] ELSE pointer
     /\ IF AtomicTerminal
           THEN /\ op' = "activated" /\ terminals' = [terminals EXCEPT ![intent] = @ + 1]
                /\ UNCHANGED finishing
@@ -217,6 +251,15 @@ FinishActivation ==
     /\ terminals' = [terminals EXCEPT ![intent] = @ + 1]
     /\ UNCHANGED <<intent, acked, session, up, health, ver, st, req, nreq, expiries, flips, partial, act, state>>
     /\ UNCHANGED deadlineVars
+    /\ UNCHANGED pointer
+
+\* Only without PointerWithTerminal: the pointer follows the activation in a step of its own.
+MovePointer ==
+    /\ ~PointerWithTerminal /\ act.intent # 0 /\ pointer.by # act.intent
+    /\ pointer' = [by |-> act.intent, target |-> Target(act.intent)]
+    /\ UNCHANGED <<intent, op, finishing, acked, session, up, health, ver, st, req, nreq, expiries, flips, partial,
+                   terminals, act, state>>
+    /\ UNCHANGED deadlineVars
 
 \* cancelled: the same function, the other outcome. It leaves the request as it is.
 Cancel ==
@@ -224,6 +267,7 @@ Cancel ==
     /\ op' = "cancelled" /\ terminals' = [terminals EXCEPT ![intent] = @ + 1]
     /\ UNCHANGED <<intent, finishing, acked, session, up, health, ver, st, req, nreq, expiries, flips, partial, act, state>>
     /\ UNCHANGED deadlineVars
+    /\ UNCHANGED pointer
 
 \* After the terminal, a new operation: requests of the old intent no longer count.
 NewIntent ==
@@ -231,7 +275,7 @@ NewIntent ==
     /\ intent' = intent + 1 /\ op' = "inflight" /\ acked' = FALSE
     /\ exhausted' = FALSE
     /\ UNCHANGED <<finishing, session, up, health, ver, st, req, nreq, expiries, flips, partial, terminals, act, state,
-                   failing, failed>>
+                   failing, failed, pointer>>
 
 \* The cell observes the operation in the current session: what the deadline counts.
 ObservedForOperation == up /\ st.present /\ st.intent = intent /\ st.session = session
@@ -242,9 +286,9 @@ Count ==
     /\ Deadline /\ op = "inflight" /\ acked /\ ~exhausted /\ ObservedForOperation
     /\ exhausted' = TRUE
     /\ UNCHANGED <<intent, op, finishing, acked, session, up, health, ver, st, req, nreq, expiries, flips, partial,
-                   terminals, act, state, failing, failed>>
+                   terminals, act, state, failing, failed, pointer>>
 
-ShowsReady == st.present /\ st.intent = intent /\ \A c \in Components : st.comps[c] = "ready"
+ShowsReady == st.present /\ st.intent = intent /\ \A c \in Required(intent) : st.comps[c] = "ready"
 FailRecord == [intent |-> intent, observed |-> ObservedForOperation, exhausted |-> exhausted,
                ready |-> ShowsReady]
 FailGuard ==
@@ -262,19 +306,19 @@ Fail ==
                /\ UNCHANGED failing
           ELSE /\ failing' = TRUE /\ UNCHANGED <<op, terminals>>
     /\ UNCHANGED <<intent, finishing, acked, session, up, health, ver, st, req, nreq, expiries, flips, partial,
-                   act, state, exhausted>>
+                   act, state, exhausted, pointer>>
 
 FinishFail ==
     /\ failing
     /\ failing' = FALSE /\ op' = "failed"
     /\ terminals' = [terminals EXCEPT ![intent] = @ + 1]
     /\ UNCHANGED <<intent, finishing, acked, session, up, health, ver, st, req, nreq, expiries, flips, partial,
-                   act, state, exhausted, failed>>
+                   act, state, exhausted, failed, pointer>>
 
 Next ==
     \/ Ack \/ Request \/ Expire \/ Report \/ LoseSession \/ Reconnect
     \/ \E c \in Components : Flip(c)
-    \/ Activate \/ FinishActivation \/ Cancel \/ NewIntent
+    \/ Activate \/ FinishActivation \/ MovePointer \/ Cancel \/ NewIntent
     \/ Count \/ Fail \/ FinishFail
 
 SafetySpec == Init /\ [][Next]_vars
@@ -294,7 +338,14 @@ ActivatedOnValidRequest ==
                       /\ act.req.session = act.session /\ act.status.session = act.session
 ActivatedOnFreshStatus == act.intent # 0 => act.status.base >= act.req.ver
 ActivatedWithEveryComponentReady ==
-    act.intent # 0 => \A c \in Components : act.status.comps[c] = "ready"
+    act.intent # 0 => \A c \in Required(act.intent) : act.status.comps[c] = "ready"
+\* A revision with no component is activated only for the removal of the last app.
+EmptyActivatedOnlyForRemoval == act.intent \notin EmptyDeploys
+\* Once an operation's activation is recorded, the pointer is the one it set: the release,
+\* or none for a removal; and a pointer an intent set follows that intent's terminal.
+PointerFollowsTheTerminal ==
+    /\ (op = "activated" /\ act.intent = intent) => pointer.by = intent
+    /\ pointer.by # 0 => pointer.target = Target(pointer.by) /\ terminals[pointer.by] = 1
 \* One terminal per operation: activation and cancellation never both win.
 OneTerminal == \A i \in 1..MaxIntents : terminals[i] <= 1
 \* DEGRADED keeps the activation's record.
@@ -321,4 +372,5 @@ TypeOK ==
     /\ st.comps \in [Components -> States]
     /\ terminals \in [1..MaxIntents -> Nat]
     /\ state \in {"pending", "active", "degraded"}
+    /\ pointer \in [by : 0..MaxIntents, target : {"release", "none"}]
 =================================================================================

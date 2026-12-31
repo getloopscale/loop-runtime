@@ -324,6 +324,9 @@ check activation-decision-without-asking-again ActivationDecision property:Settl
 check activation-decision-without-observed-deadline ActivationDecision invariant:FailedOnObservedDeadline 5
 check activation-decision-without-fail-lock ActivationDecision invariant:OneTerminal 5
 check activation-decision-without-ready-guard ActivationDecision invariant:FailedOnlyWhileNotReady 5
+check activation-decision-empty-deploy ActivationDecision pass 5
+check activation-decision-empty-any-kind ActivationDecision invariant:EmptyActivatedOnlyForRemoval 5
+check activation-decision-pointer-apart ActivationDecision invariant:PointerFollowsTheTerminal 5
 
 # The deadlines of operations under the cells' observation (#1094, part (d)). What each
 # configuration checks, and why safety is checked on one cell and on two, is in the
