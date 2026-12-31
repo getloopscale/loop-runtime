@@ -463,7 +463,10 @@ mkdir -p "$work/no-dev-images-left"
 # A named journey runs as one group with no fixture binding and no screen; the impact round
 # starts from the commit staging runs as its last green and full round, so validate.sh picks the
 # groups by the paths changed since it.
+# DEV_LOOP_BIND_FIXTURE=yes binds the fixture's installation to the round's identity, as the
+# official round does, for the journeys that push to the fixture (failed-spec-rerun.sh).
 round_env=(VALIDATE_JOURNEYS="$journey" VALIDATE_BIND_CMD=true VALIDATE_SCREENS_CMD=true)
+[[ "${DEV_LOOP_BIND_FIXTURE:-}" != yes ]] || round_env=(VALIDATE_JOURNEYS="$journey" VALIDATE_SCREENS_CMD=true)
 if [[ "$journey" == impact ]]; then
   round_env=()
   mkdir -p "$work/state/validate/impact"

@@ -35,5 +35,19 @@ VALIDATE_CMD="${DEPLOY_VALIDATE_RUN_CMD:-bash $CHECKOUT/infra/staging/validate.s
 log "validating ${sha:0:7}"
 code=0
 $VALIDATE_CMD "$sha" || code=$?
+# A red round (exit 1; a round stopped from outside exits 143) has the journeys of its failed specs
+# run again alone, as a diagnosis that never changes its result (failed-spec-rerun.sh). The rerun
+# runs as a unit of its own, from a copy of the script, so it outlives this unit and its lock.
+if (( code == 1 )); then
+  if [[ -n "${DEPLOY_RERUN_CMD:-}" ]]; then
+    $DEPLOY_RERUN_CMD "$sha" || log "error: the rerun of the failed specs of ${sha:0:7} could not be started"
+  elif [[ -f "$CHECKOUT/infra/staging/failed-spec-rerun.sh" ]]; then
+    rerun=$(mktemp /var/tmp/failed-spec-rerun.XXXXXX.sh)
+    cp "$CHECKOUT/infra/staging/failed-spec-rerun.sh" "$rerun"
+    systemd-run --no-block --collect --unit "loop-runtime-staging-rerun-${sha:0:7}" \
+      --setenv=HOME=/root --setenv=PATH="$PATH" bash "$rerun" "$sha" ||
+      log "error: the rerun of the failed specs of ${sha:0:7} could not be started"
+  fi
+fi
 (( code == 0 )) || fail "${sha:0:7}: the validation exited $code; see $STATE_DIR/logs/$sha.validate.log"
 log "${sha:0:7} validated"
