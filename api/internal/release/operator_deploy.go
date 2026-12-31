@@ -270,6 +270,12 @@ func (r *DeliveryRouter) Activate(ctx context.Context, build deploycontracts.Act
 	return err
 }
 
+// Registered reports whether the environment is registered for delivery by its cell's
+// operator: the build submit refuses what that cell cannot serve before the build.
+func (r *DeliveryRouter) Registered(ctx context.Context, tenantID, projectID, environment string) (bool, error) {
+	return r.Operator.Registered(ctx, tenantID, projectID, environment)
+}
+
 // rollbackPath refuses a rollback of an environment registered for delivery and returns
 // nil for one the GitOps path rolls back.
 func (r *DeliveryRouter) rollbackPath(ctx context.Context, req deploycontracts.RollbackDeliveryRequest) error {

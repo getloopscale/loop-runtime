@@ -49,7 +49,9 @@ func newOperatorScaleFixture(t *testing.T) operatorScaleFixture {
 		t.Fatalf("the GitOps save ran for %s/%s, which is registered for delivery", in.ProjectID, in.Environment)
 		return false, nil
 	}
-	handler := scalinghttp.NewScaleHandler(&store.PostgresProjectStore{DB: f.pool}, apply, false)
+	// A cell its operator delivers to runs KEDA, so the handler does not refuse a floor of 0
+	// before the operator's path does.
+	handler := scalinghttp.NewScaleHandler(&store.PostgresProjectStore{DB: f.pool}, apply, true)
 	handler.SetOperator(&release.OperatorScale{
 		Configuration: release.NewOperatorConfiguration(release.OperatorConfigurationDeps{
 			Outbox: &store.PostgresDeliveryOutbox{DB: f.pool, RendersStartingOperations: true}, Pool: f.pool.Pool,

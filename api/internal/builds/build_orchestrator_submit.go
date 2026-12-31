@@ -145,6 +145,9 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		if err := enforceScaling(ctx, req.ProjectID, req.Apps, o.planCap, req.TenantID, o.kedaEnabled, o.progressiveDelivery); err != nil {
 			return err
 		}
+		if err := o.refuseScaleToZeroOnOperatorCell(ctx, req); err != nil {
+			return err
+		}
 		// #1428: refuse a project and app whose names together make a rendered name
 		// Kubernetes cannot hold, before anything is stored, not at render time.
 		if err := checkAppObjectNames(req.ProjectID, req.Apps, o.progressiveDelivery); err != nil {
@@ -683,4 +686,28 @@ func (o *BuildOrchestrator) prepareRegistry(ctx context.Context, tenant string, 
 		return nil, fmt.Errorf("the push credential: %w", err)
 	}
 	return config, nil
+}
+
+// refuseScaleToZeroOnOperatorCell refuses, before the build is stored, an app whose floor is 0
+// in an environment its cell's operator delivers: that cell does not serve an app at zero yet
+// (#2027), and the operator's render would refuse the deploy only after the build. The
+// registration is read only when an app asks for zero.
+func (o *BuildOrchestrator) refuseScaleToZeroOnOperatorCell(ctx context.Context, req deploycontracts.SubmitBuildRequest) error {
+	if o.registrations == nil {
+		return nil
+	}
+	for _, a := range req.Apps {
+		if a.Autoscaling == nil || a.Autoscaling.MinReplicas != 0 {
+			continue
+		}
+		registered, err := o.registrations.Registered(ctx, req.TenantID, req.ProjectID, req.Environment)
+		if err != nil {
+			return fmt.Errorf("submit build: read whether %s/%s is delivered by its cell's operator: %w", req.ProjectID, req.Environment, err)
+		}
+		if registered {
+			return manifests.ScaleToZeroUnavailableOnOperatorCell(a.Name)
+		}
+		return nil
+	}
+	return nil
 }
