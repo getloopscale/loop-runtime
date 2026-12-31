@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -50,6 +51,21 @@ func newDeliveryPlane(log *stepLog) *deliveryPlane {
 func (p *deliveryPlane) LiveEnvironment(_ context.Context, _ db.DBTX, _, _, environment string) (ports.DeliveryEnvironment, bool, error) {
 	uid, ok := p.envs[environment]
 	return ports.DeliveryEnvironment{UID: uid}, ok, nil
+}
+
+// LiveEnvironmentsOfProject lists every environment the plane holds as the project's, in
+// name order, as the outbox lists the live environments of a project.
+func (p *deliveryPlane) LiveEnvironmentsOfProject(_ context.Context, _ db.DBTX, _, _ string) ([]ports.DeliveryEnvironment, error) {
+	names := make([]string, 0, len(p.envs))
+	for name := range p.envs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]ports.DeliveryEnvironment, 0, len(names))
+	for _, name := range names {
+		out = append(out, ports.DeliveryEnvironment{UID: p.envs[name], Environment: name})
+	}
+	return out, nil
 }
 
 func (p *deliveryPlane) RecordDeletion(_ context.Context, in ports.DeliveryDeletionRequest) (ports.DeliveryDeletion, error) {
@@ -113,6 +129,36 @@ func retiringDeleter(log *stepLog, plane *deliveryPlane) *projects.ProjectDelete
 var productionDelete = projects.ProjectDeleteInput{
 	TenantID: "tn-1", ProjectID: "p-1", ProjectName: "web", Environment: "production",
 	DeletionID: "2b1d7c4e-0000-4000-8000-0000000000aa",
+}
+
+// The deletion of a whole project retires every environment the cells' operators deliver for
+// it, also one no deploy ever reached: the preview environment a project is created with has
+// no environment target, and a deletion that read its environments from the targets alone
+// retired production and left the preview registered, so its namespace was never retired and
+// the Tenant waited for it forever (#2030).
+func TestProjectDeletionRetiresEveryDeliveredEnvironmentOfTheProject(t *testing.T) {
+	log := &stepLog{}
+	plane := newDeliveryPlane(log)
+	plane.envs["preview"] = "6f7a1a52-0000-4000-8000-000000000002"
+	whole := productionDelete
+	whole.Environment = ""
+
+	_, err := retiringDeleter(log, plane).Delete(context.Background(), whole)
+
+	if !errors.Is(err, projects.ErrDeletionWaiting) {
+		t.Fatalf("delete = %v, want it waiting on the cells", err)
+	}
+	var recorded []string
+	for _, r := range plane.requests {
+		recorded = append(recorded, r.EnvironmentUID)
+	}
+	want := []string{plane.envs["preview"], plane.envs["production"]}
+	if !reflect.DeepEqual(recorded, want) {
+		t.Fatalf("deletions recorded for %v, want one for preview and one for production %v", recorded, want)
+	}
+	if _, ok := plane.marked["preview"]; !ok {
+		t.Fatalf("no deletion marker on the preview entry; marked %v", plane.marked)
+	}
 }
 
 // A run still open when the deletion is recorded is cancelled, and nothing reaches the cells

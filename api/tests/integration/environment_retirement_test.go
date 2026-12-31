@@ -49,6 +49,11 @@ func TestEnvironmentRetirementFromRegisteredToConfirmed(t *testing.T) {
 		DeletionID: "6a0f5e2c-6b52-4d0e-8f43-1c2b3a4d5e6f",
 	}
 	retire := func() error { return retirement.Retire(ctx, deletion, "proj-"+name, name) }
+	// The deletion of the whole project finds the environment in the outbox while it is live,
+	// whether a deploy reached it or not (#2030).
+	if got, err := retirement.Environments(ctx, wfrTenant, "proj-"+name); err != nil || !reflect.DeepEqual(got, []string{name}) {
+		t.Fatalf("live delivery environments of the project = %v, %v; want [%s]", got, err, name)
+	}
 
 	if err := retire(); !errors.Is(err, projects.ErrDeletionWaiting) {
 		t.Fatalf("first attempt = %v, want it waiting on the open run", err)
@@ -98,6 +103,9 @@ func TestEnvironmentRetirementFromRegisteredToConfirmed(t *testing.T) {
 	}
 	if len(markers.marked) != 1 {
 		t.Fatalf("markers %+v after the deletion completed, want the one", markers.marked)
+	}
+	if got, err := retirement.Environments(ctx, wfrTenant, "proj-"+name); err != nil || len(got) != 0 {
+		t.Fatalf("live delivery environments of the project after the deletion = %v, %v; want none", got, err)
 	}
 }
 

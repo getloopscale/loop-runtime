@@ -13,6 +13,13 @@ SELECT * FROM delivery_environments
 WHERE tenant_id = @tenant_id AND project_id = @project_id AND environment = @environment
     AND deleted_at IS NULL;
 
+-- name: LiveDeliveryEnvironmentsOfProject :many
+-- The live environments of a project, in name order, read in the tenant the session is
+-- scoped to: every environment the deletion of the project has to retire, deployed or not.
+SELECT * FROM delivery_environments
+WHERE tenant_id = @tenant_id AND project_id = @project_id AND deleted_at IS NULL
+ORDER BY environment;
+
 -- name: RecordDeliveryRevision :one
 -- Records the next revision and its command, or returns the revision the operation
 -- already recorded. Raises LD001, LD002, LD003 or LD005.

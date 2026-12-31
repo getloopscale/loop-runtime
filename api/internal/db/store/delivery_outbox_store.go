@@ -167,6 +167,29 @@ func (o *PostgresDeliveryOutbox) LiveEnvironment(ctx context.Context, q db.DBTX,
 	return deliveryEnvironmentFromRow(row), true, nil
 }
 
+// LiveEnvironmentsOfProject returns the live delivery environments of the project, in name
+// order: every environment a deletion of the whole project has to retire, deployed or not.
+// q is the pool or a transaction, scoped to the tenant, that the rows are read in.
+func (o *PostgresDeliveryOutbox) LiveEnvironmentsOfProject(ctx context.Context, q db.DBTX, tenantID, projectID string) ([]ports.DeliveryEnvironment, error) {
+	if q == nil {
+		return nil, errors.New("delivery outbox: read the live environments of a project: a connection is required")
+	}
+	if err := validateDeliveryIdentity(tenantID, projectID); err != nil {
+		return nil, fmt.Errorf("read the live environments of %s: %w", projectID, err)
+	}
+	rows, err := generated.New().LiveDeliveryEnvironmentsOfProject(ctx, db.Generated(q), generated.LiveDeliveryEnvironmentsOfProjectParams{
+		TenantID: tenantID, ProjectID: projectID,
+	})
+	if err != nil {
+		return nil, deliveryError("read the live environments of "+projectID, err)
+	}
+	out := make([]ports.DeliveryEnvironment, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, deliveryEnvironmentFromRow(r))
+	}
+	return out, nil
+}
+
 // ReleaseHasDeliveryOperation reports whether a delivery operation names the release in the
 // tenant: a release the deploy of an environment registered for delivery recorded.
 func (o *PostgresDeliveryOutbox) ReleaseHasDeliveryOperation(ctx context.Context, tenantID, releaseID string) (bool, error) {
