@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
 	"github.com/getloopscale/loop-runtime/pkg/cellapi"
@@ -309,7 +311,21 @@ func TestSnapshotUnitFieldsAreChecked(t *testing.T) {
 			pauseAll(t, s)
 			rootOf(t, s, "shop-api-workload").DirectReason = celldelivery.DirectEnvironment
 		}, "is paused: true, and the workload is delivered as paused: false"},
-		"a paused workload with no ScaledObject": {"direct-manual", func(t *testing.T, s *celldelivery.Snapshot) {
+		"a paused workload with no ScaledObject": {"direct-autoscaled", func(t *testing.T, s *celldelivery.Snapshot) {
+			// The Deployment holds the floor itself, as it would without the scale chain.
+			kept := s.Objects[:0]
+			for _, o := range s.Objects {
+				switch o.Manifest["kind"] {
+				case "ScaledObject":
+					continue
+				case "Deployment":
+					if err := unstructured.SetNestedField(o.Manifest, int64(2), "spec", "replicas"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				kept = append(kept, o)
+			}
+			s.Objects = kept
 			rootOf(t, s, "shop-api-workload").DirectReason = celldelivery.DirectPaused
 		}, "no ScaledObject holds its Deployment at zero"},
 		"scale to zero with a floor": {"direct-manual", func(t *testing.T, s *celldelivery.Snapshot) {
