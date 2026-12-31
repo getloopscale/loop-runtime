@@ -1131,3 +1131,30 @@ func TestTheGateFetchesNoChartOnABaseOlderThanTheFetch(t *testing.T) {
 		t.Errorf("the base was failed for a fetch it does not have:\n%s", fails)
 	}
 }
+
+// ci.yml runs the chart shards without the network (#2006), and so does the gate: each chart
+// shard's go test and the charts Docker tests run under without_network.sh, and a unit shard's
+// go test does not.
+func TestTheGateRunsTheChartShardsWithoutTheNetwork(t *testing.T) {
+	g := newGateTree(t, gateUnitPasses).withChartFetch()
+	g.write(".github/scripts/without_network.sh", "echo \"$*\" >> \""+filepath.Join(g.dir, "blocked-calls")+"\"\nexec \"$@\"\n")
+	g.commit()
+	for _, part := range []string{"infra-charts-0", "infra-unit-0"} {
+		if out, code := g.job(part); code != 0 {
+			t.Fatalf("gate-job.sh %s exited %d:\n%s", part, code, out)
+		}
+	}
+	if out, code := g.job("infra-docker", "FIXTURE_DAEMON=1", gateDaemon(t)); code != 0 {
+		t.Fatalf("gate-job.sh infra-docker exited %d:\n%s", code, out)
+	}
+	calls, err := os.ReadFile(filepath.Join(g.dir, "blocked-calls"))
+	if err != nil {
+		t.Fatalf("no shard ran under without_network.sh: %v", err)
+	}
+	if strings.Count(string(calls), "./charts/") != 2 {
+		t.Errorf("the chart shard and the charts Docker tests did not both run under without_network.sh:\n%s", calls)
+	}
+	if strings.Contains(string(calls), "./unit/") {
+		t.Errorf("a unit shard ran under without_network.sh:\n%s", calls)
+	}
+}

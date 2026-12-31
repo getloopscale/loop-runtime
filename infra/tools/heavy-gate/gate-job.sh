@@ -105,11 +105,18 @@ infra() {
   fi
   for pkg in $pkgs; do
     docker=$(docker_tests "$pkg") || return 2
+    # ci.yml runs the chart shards without the network (#2006); a base older than the script
+    # runs them as its own CI did.
+    blocked=()
+    if [ "$pkg" = charts ] && [ -f ../../.github/scripts/without_network.sh ]; then
+      go test -count=1 -run '^$' "./$pkg/" < /dev/null || { echo "--- FAIL: building ./$pkg/"; return 1; }
+      blocked=(bash ../../.github/scripts/without_network.sh)
+    fi
     while read -r shard; do
       [ -z "$only" ] || [ "$shard" = "$only" ] || continue
       tests=$(bash ../../.github/scripts/package_shard.sh tests "$pkg/testdata/ci-shards.tsv" "$shard") || return 2
       echo "=== shard $pkg $shard"
-      go test -count=1 -v -run "$tests" ${docker:+-skip "$docker"} "./$pkg/" < /dev/null || { r=1; echo "--- FAIL: shard $pkg $shard"; }
+      "${blocked[@]}" go test -count=1 -v -run "$tests" ${docker:+-skip "$docker"} "./$pkg/" < /dev/null || { r=1; echo "--- FAIL: shard $pkg $shard"; }
     done < <(awk -F '\t' '!/^#/ { print $1 }' "$pkg/testdata/ci-shards.tsv" | sort -u)
   done
   return $r
@@ -189,7 +196,12 @@ ops() {
 infra_helm() {
   cd infra/tests || return 2
   export LOOP_RUNTIME_CHART_CACHE=$root/.chart-cache
-  go test -tags helm_render -count=1 -p 1 ./helm/...
+  if [ -f ../../.github/scripts/without_network.sh ]; then
+    go test -tags helm_render -count=1 -run '^$' ./helm/... || return 1
+    bash ../../.github/scripts/without_network.sh go test -tags helm_render -count=1 -p 1 ./helm/...
+  else
+    go test -tags helm_render -count=1 -p 1 ./helm/...
+  fi
 }
 
 infra_other() {
@@ -227,18 +239,24 @@ infra_package() {
 }
 
 infra_docker() {
-  local pkg docker r=0
+  local pkg docker r=0 blocked
   docker info > /dev/null 2>&1 || { echo "GATE-BLIND: no Docker daemon answers in this job; it needs HEAVY_RUN_DOCKER=1"; return 2; }
   cd infra/tests || return 2
   export LOOP_RUNTIME_CHART_CACHE=$root/.chart-cache
   for pkg in unit charts; do
     docker=$(docker_tests "$pkg") || return 2
     [ -n "$docker" ] || continue
+    blocked=()
     if [ "$pkg" = charts ]; then
       fetch_charts || return 1
+      # Without the network, as in ci.yml's chart shards, built first.
+      if [ -f ../../.github/scripts/without_network.sh ]; then
+        go test -count=1 -run '^$' "./$pkg/" || { echo "--- FAIL: building ./$pkg/"; return 1; }
+        blocked=(bash ../../.github/scripts/without_network.sh)
+      fi
     fi
     echo "=== docker $pkg $docker"
-    go test -count=1 -v -run "$docker" "./$pkg/" || { r=1; echo "--- FAIL: docker $pkg"; }
+    "${blocked[@]}" go test -count=1 -v -run "$docker" "./$pkg/" || { r=1; echo "--- FAIL: docker $pkg"; }
   done
   return $r
 }

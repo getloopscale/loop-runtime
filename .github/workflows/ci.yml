@@ -661,10 +661,15 @@ jobs:
       # helm:test). No workflow ran them, and a chart change that broke one merged green
       # (#1076). -p 1: each package runs `helm dep update`, and helm processes run side by side
       # contend for helm's cache.
+      # Without the network, as the chart shards below (#2006): built first, so go downloads
+      # no module under the block.
       - name: Render the charts
         if: matrix.shard == 'infra'
         working-directory: loop-runtime/infra/tests
-        run: go test -tags helm_render -count=1 -p 1 ./helm/...
+        run: |
+          set -euo pipefail
+          go test -tags helm_render -count=1 -run '^$' ./helm/...
+          bash ../../.github/scripts/without_network.sh go test -tags helm_render -count=1 -p 1 ./helm/...
 
       # -v prints each top-level test's time, which -update-ci-shards reads to split the list
       # again (.github/scripts/package_shard.sh). One step per package, so each go test line
@@ -694,7 +699,10 @@ jobs:
           tests="$(bash ../../.github/scripts/package_shard.sh tests charts/testdata/ci-shards.tsv "${PACKAGE_SHARD}")"
           log="${RUNNER_TEMP}/package-shard.log"
           rc=0
-          go test -count=1 -v -run "${tests}" ./charts/ >"${log}" 2>&1 || rc=$?
+          # The chart tests download nothing (#2006): they run without the network, after a
+          # build that needs it for the modules.
+          go test -count=1 -run '^$' ./charts/
+          bash ../../.github/scripts/without_network.sh go test -count=1 -v -run "${tests}" ./charts/ >"${log}" 2>&1 || rc=$?
           bash ../../.github/scripts/package_shard.sh report "${log}" "charts shard ${PACKAGE_SHARD}"
           exit "${rc}"
 
