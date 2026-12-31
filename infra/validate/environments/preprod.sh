@@ -47,6 +47,7 @@ LEFT_OUT=(
   "cell-identity: preprod's cells get no delivery identity yet: its OpenBao has no cellIdentity until the JWT mounts read the clusters' OIDC discovery (#1641)"
   "cell-barrier: no preprod cell delivers by operator yet, so none serves the write barrier (#1296); the cell helmfile turns it on with cells[].delivery"
   "cell-operator-deploy: no preprod cell delivers by operator yet, so no environment there is registered for delivery (#1062)"
+  "scale-pause-resume: no preprod cell delivers by operator yet, so no environment there can be paused or scaled through the cell operator"
 )
 BILLING="${VALIDATE_BILLING:-off}"
 ONLY_JOURNEY=""

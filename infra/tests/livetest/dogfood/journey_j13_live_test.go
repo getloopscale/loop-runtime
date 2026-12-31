@@ -7,68 +7,16 @@ package dogfood
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"regexp"
 	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
-
-// StripeFileEnv names the JSON file with the Stripe test-mode account staging's console
-// runs with: api-key (sk_test_...), webhook-secret and price-pro. The journey reads it to
-// pay the way a customer's card would and to sign the event Stripe sends when a checkout
-// completes. On staging it is /etc/loop-runtime-staging/stripe.json.
-const StripeFileEnv = "LOOP_RUNTIME_DOGFOOD_STRIPE_FILE" // #nosec G101 -- the name of a variable, not a credential
-
-// stripeAccount is the test-mode account of StripeFileEnv.
-type stripeAccount struct {
-	APIKey        string `json:"api-key"`
-	WebhookSecret string `json:"webhook-secret"`
-	PricePro      string `json:"price-pro"`
-}
-
-func loadStripeAccount() (stripeAccount, error) {
-	path := os.Getenv(StripeFileEnv)
-	if path == "" {
-		return stripeAccount{}, fmt.Errorf("%s is not set: the billing journey needs the Stripe test-mode account of the console", StripeFileEnv)
-	}
-	raw, err := os.ReadFile(path) //nolint:gosec // G304: the path comes from the operator's environment
-	if err != nil {
-		return stripeAccount{}, fmt.Errorf("read the Stripe account file: %w", err)
-	}
-	var account stripeAccount
-	if err := json.Unmarshal(raw, &account); err != nil {
-		return stripeAccount{}, fmt.Errorf("decode the Stripe account file %s: %w", path, err)
-	}
-	// The journey pays and cancels subscriptions: it must never run against live mode.
-	if !strings.HasPrefix(account.APIKey, "sk_test_") {
-		return stripeAccount{}, fmt.Errorf("the Stripe key in %s is not a test-mode key (sk_test_)", path)
-	}
-	if !strings.HasPrefix(account.WebhookSecret, "whsec_") || !strings.HasPrefix(account.PricePro, "price_") {
-		return stripeAccount{}, fmt.Errorf("the Stripe account file %s lacks webhook-secret or price-pro", path)
-	}
-	return account, nil
-}
-
-// signStripeEvent is the Stripe-Signature header Stripe would send with payload: an
-// HMAC-SHA256 of "<timestamp>.<payload>" under the endpoint's signing secret.
-func signStripeEvent(payload []byte, secret string, at time.Time) string {
-	timestamp := fmt.Sprintf("%d", at.Unix())
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(timestamp + "." + string(payload)))
-	return "t=" + timestamp + ",v1=" + hex.EncodeToString(mac.Sum(nil))
-}
 
 // Billing as a new customer meets it: a fresh account starts on Hobby, asks the console for
 // a Stripe checkout to upgrade to Pro, pays, and the team is on Pro; it opens the customer
@@ -90,32 +38,17 @@ var _ = Describe("J-13 Billing: checkout, webhook, portal and invoices", Label("
 		cancel       context.CancelFunc
 		env          Env
 		stripe       stripeAccount
+		stripeTest   StripeTestMode
 		token        string
 		sessionID    string
 		customerID   string
 		subscription string
-		stripeHTTP   = &http.Client{Timeout: 30 * time.Second}
 	)
 
 	// stripeAPI calls the Stripe API in test mode and decodes the answer.
 	stripeAPI := func(method, path string, form url.Values) map[string]any {
-		var body io.Reader
-		if form != nil {
-			body = strings.NewReader(form.Encode())
-		}
-		req, err := http.NewRequestWithContext(ctx, method, "https://api.stripe.com/v1"+path, body)
+		out, err := stripeTest.Call(ctx, method, path, form)
 		Expect(err).ToNot(HaveOccurred())
-		req.SetBasicAuth(stripe.APIKey, "")
-		if form != nil {
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		}
-		resp, err := stripeHTTP.Do(req)
-		Expect(err).ToNot(HaveOccurred(), "Stripe %s %s", method, path)
-		defer resp.Body.Close()
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		out := map[string]any{}
-		_ = json.Unmarshal(raw, &out)
-		Expect(resp.StatusCode).To(Equal(http.StatusOK), "Stripe %s %s: %v", method, path, out["error"])
 		return out
 	}
 
@@ -134,15 +67,9 @@ var _ = Describe("J-13 Billing: checkout, webhook, portal and invoices", Label("
 
 	// webhook posts a Stripe event to the console's webhook endpoint.
 	webhook := func(payload []byte, signature string) (int, string) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, env.CloudBaseURL+"/v1/webhooks/stripe", strings.NewReader(string(payload)))
+		status, answer, err := PostStripeEvent(ctx, env, payload, signature)
 		Expect(err).ToNot(HaveOccurred())
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Stripe-Signature", signature)
-		resp, err := env.HTTPClient.Do(req)
-		Expect(err).ToNot(HaveOccurred())
-		defer resp.Body.Close()
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
-		return resp.StatusCode, string(raw)
+		return status, answer
 	}
 
 	BeforeAll(func() {
@@ -152,6 +79,7 @@ var _ = Describe("J-13 Billing: checkout, webhook, portal and invoices", Label("
 		var err error
 		stripe, err = loadStripeAccount()
 		Expect(err).ToNot(HaveOccurred())
+		stripeTest = NewStripeTestMode(stripe)
 
 		password, err := NewPassword()
 		Expect(err).ToNot(HaveOccurred())
@@ -174,13 +102,7 @@ var _ = Describe("J-13 Billing: checkout, webhook, portal and invoices", Label("
 		// so that a journey that ran out of time still cleans up.
 		cleanup, done := context.WithTimeout(context.Background(), 30*time.Second)
 		defer done()
-		req, err := http.NewRequestWithContext(cleanup, http.MethodDelete, "https://api.stripe.com/v1/customers/"+customerID, nil)
-		Expect(err).ToNot(HaveOccurred())
-		req.SetBasicAuth(stripe.APIKey, "")
-		resp, err := stripeHTTP.Do(req)
-		Expect(err).ToNot(HaveOccurred(), "delete the Stripe customer %s", customerID)
-		resp.Body.Close()
-		Expect(resp.StatusCode).To(Equal(http.StatusOK), "delete the Stripe customer %s", customerID)
+		Expect(stripeTest.DeleteCustomer(cleanup, customerID)).To(Succeed(), "delete the Stripe customer %s", customerID)
 	})
 
 	It("starts a new account on Hobby in the console and on starter in the engine", func() {
@@ -190,12 +112,10 @@ var _ = Describe("J-13 Billing: checkout, webhook, portal and invoices", Label("
 	})
 
 	It("opens a Stripe test-mode checkout for Pro, for a customer of the account", func() {
-		status, body, err := CurlJSON(ctx, env, http.MethodPost, env.CloudBaseURL+"/v1/billing/checkout", token, []byte(`{"plan":"pro"}`))
+		checkout, err := OpenProCheckout(ctx, env, token)
 		Expect(err).ToNot(HaveOccurred())
-		Expect(status).To(Equal(http.StatusOK), "POST /v1/billing/checkout: %v", body)
-		checkoutURL, _ := body["url"].(string)
-		Expect(checkoutURL).To(HavePrefix("https://checkout.stripe.com/"))
-		sessionID = regexp.MustCompile(`cs_test_[A-Za-z0-9]+`).FindString(checkoutURL)
+		Expect(checkout.URL).To(HavePrefix("https://checkout.stripe.com/"))
+		sessionID = checkout.SessionID
 		Expect(sessionID).ToNot(BeEmpty(), "the checkout URL names no test-mode session")
 
 		session := stripeAPI(http.MethodGet, "/checkout/sessions/"+sessionID+"?expand[]=line_items", nil)
@@ -216,41 +136,15 @@ var _ = Describe("J-13 Billing: checkout, webhook, portal and invoices", Label("
 
 	It("puts the team on Pro once the payment goes through and the checkout completes", func() {
 		Expect(customerID).ToNot(BeEmpty(), "no checkout was opened")
-		stripeAPI(http.MethodPost, "/payment_methods/pm_card_visa/attach", url.Values{"customer": {customerID}})
-		// The test card attached above has an id of its own; it becomes the default.
-		methods := stripeAPI(http.MethodGet, "/customers/"+customerID+"/payment_methods?type=card", nil)
-		cards, _ := methods["data"].([]any)
-		Expect(cards).To(HaveLen(1))
-		cardID, _ := cards[0].(map[string]any)["id"].(string)
-		stripeAPI(http.MethodPost, "/customers/"+customerID, url.Values{"invoice_settings[default_payment_method]": {cardID}})
-		created := stripeAPI(http.MethodPost, "/subscriptions", url.Values{
-			"customer":        {customerID},
-			"items[0][price]": {stripe.PricePro},
-		})
-		subscription, _ = created["id"].(string)
+		var err error
+		subscription, err = stripeTest.PayPro(ctx, customerID)
+		Expect(err).ToNot(HaveOccurred(), "the test card did not pay the first invoice")
 		Expect(subscription).To(HavePrefix("sub_"))
-		Expect(created["status"]).To(Equal("active"), "the test card did not pay the first invoice")
 
 		nonce := make([]byte, 8)
-		_, err := rand.Read(nonce)
+		_, err = rand.Read(nonce)
 		Expect(err).ToNot(HaveOccurred())
-		event, err := json.Marshal(map[string]any{
-			"id":       "evt_journey_" + hex.EncodeToString(nonce),
-			"object":   "event",
-			"type":     "checkout.session.completed",
-			"livemode": false,
-			"created":  time.Now().Unix(),
-			"data": map[string]any{"object": map[string]any{
-				"id":             sessionID,
-				"object":         "checkout.session",
-				"customer":       customerID,
-				"subscription":   subscription,
-				"mode":           "subscription",
-				"status":         "complete",
-				"payment_status": "paid",
-				"livemode":       false,
-			}},
-		})
+		event, err := CheckoutCompletedEvent("evt_journey_"+hex.EncodeToString(nonce), sessionID, customerID, subscription, time.Now())
 		Expect(err).ToNot(HaveOccurred())
 		signature := signStripeEvent(event, stripe.WebhookSecret, time.Now())
 
