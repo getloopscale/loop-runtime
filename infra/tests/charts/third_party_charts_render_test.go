@@ -4,13 +4,16 @@
 package charts
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,20 +22,29 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/getloopscale/loop-runtime/infra/tests/helm/chartrender"
 )
 
 // Every third-party chart the helmfiles install is rendered here at its pinned version with
 // the values the helmfile passes. A key the policy-controller chart's schema refuses once
 // passed every check and failed the staging deploy (#586).
 //
-// These tests need the network. A chart that cannot be downloaded is a failure, never a
-// skip: a skipped render reads like a chart that accepts our values.
+// These tests download nothing (#2006). A chart a helmfile installs is read from a package
+// `infra/staging/chart-mirror.sh fetch` wrote to the directory chartCacheEnv names, checked
+// against the sha256 thirdPartyChartLock records; a chart of ours that wraps one (velero,
+// opencost) carries it vendored under charts/, checked against infra/helm/third-party-charts.sha256.
+// helmfile runs with a proxy that refuses every connection. A chart that is missing is a
+// failure, never a skip: a skipped render reads like a chart that accepts our values.
 
-// chartCacheEnv names a directory that keeps the downloaded charts between runs. CI sets it.
+// chartCacheEnv names the directory chart-mirror.sh fetch filled. CI sets it.
 const chartCacheEnv = "LOOP_RUNTIME_CHART_CACHE"
+
+// thirdPartyChartLock records the sha256 of every third-party package the staging and preprod
+// helmfiles install. Staging's mirror is checked against it as well.
+const thirdPartyChartLock = "infra/helmfile/environments/preprod.charts.lock"
 
 // remoteChart is a chart at one version in the repository it is published to.
 type remoteChart struct {
@@ -79,15 +91,90 @@ func TestThirdPartyChartsAcceptOurValues(t *testing.T) {
 	}
 }
 
-func TestAChartThatCannotBeDownloadedIsAnError(t *testing.T) {
-	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	defer down.Close()
-	dir, err := downloadChart(remoteChart{url: down.URL, name: "some-chart", version: "1.0.0"}, t.TempDir(), 0)
-	if err == nil {
-		t.Fatalf("a repository that answers 503 gave the chart %s", dir)
+func TestALockedPackageIsUnpacked(t *testing.T) {
+	root, sums := fetchedPackage(t, "some-chart", "1.0.0", "some-chart")
+	dir, err := unpackLockedChart(sums, root, t.TempDir(), "some-chart", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
 	}
+	if _, err := os.Stat(filepath.Join(dir, "Chart.yaml")); err != nil {
+		t.Errorf("the package was not unpacked: %v", err)
+	}
+}
+
+func TestAChartThatWasNotFetchedIsAnErrorThatNamesTheFetch(t *testing.T) {
+	root, sums := fetchedPackage(t, "some-chart", "1.0.0", "some-chart")
+	if err := os.Remove(filepath.Join(root, "some-chart-1.0.0.tgz")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := unpackLockedChart(sums, root, t.TempDir(), "some-chart", "1.0.0")
+	if err == nil || !strings.Contains(err.Error(), "chart-mirror.sh fetch") {
+		t.Fatalf("a package that is not there must fail and say how to fetch it, got %v", err)
+	}
+}
+
+func TestAChartTheLockDoesNotRecordIsRefused(t *testing.T) {
+	root, sums := fetchedPackage(t, "some-chart", "1.0.0", "some-chart")
+	if _, err := unpackLockedChart(sums, root, t.TempDir(), "some-chart", "1.0.1"); err == nil || !strings.Contains(err.Error(), thirdPartyChartLock) {
+		t.Fatalf("a version the lock does not record must fail and name the lock, got %v", err)
+	}
+}
+
+func TestAPackageThatDiffersFromTheLockIsRefused(t *testing.T) {
+	root, sums := fetchedPackage(t, "some-chart", "1.0.0", "some-chart")
+	sums["some-chart 1.0.0"] = strings.Repeat("0", 64)
+	if dir, err := unpackLockedChart(sums, root, t.TempDir(), "some-chart", "1.0.0"); err == nil {
+		t.Fatalf("a package with another sha256 was unpacked to %s", dir)
+	}
+}
+
+func TestAPackageThatWritesOutsideItsDirectoryIsRefused(t *testing.T) {
+	root, sums := fetchedPackage(t, "some-chart", "1.0.0", "../escaped")
+	dest := t.TempDir()
+	if _, err := unpackLockedChart(sums, root, dest, "some-chart", "1.0.0"); err == nil {
+		t.Fatal("a package with a path outside its directory was unpacked")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dest), "escaped")); err == nil {
+		t.Error("the package wrote outside its directory")
+	}
+}
+
+// The render runs helmfile with offlineEnv: a chart that is downloaded fails the test.
+func TestTheThirdPartyRenderCannotReachTheNetwork(t *testing.T) {
+	cmd := exec.Command("helm", "show", "chart", "metrics-server", "--repo", "https://kubernetes-sigs.github.io/metrics-server")
+	cmd.Env = append(os.Environ(), offlineEnv(t)...)
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "proxyconnect") {
+		t.Fatalf("helm reached a chart repository under offlineEnv (err %v):\n%s", err, out)
+	}
+}
+
+// fetchedPackage writes a package of one chart, as chart-mirror.sh fetch names it, whose
+// Chart.yaml sits under top, and the lock sums that record it.
+func fetchedPackage(t *testing.T, name, version, top string) (root string, sums map[string]string) {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	body := []byte("apiVersion: v2\nname: " + name + "\nversion: " + version + "\n")
+	if err := tw.WriteHeader(&tar.Header{Name: top + "/Chart.yaml", Mode: 0o644, Size: int64(len(body))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	root = t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, name+"-"+version+".tgz"), buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	return root, map[string]string{name + " " + version: hex.EncodeToString(sum[:])}
 }
 
 // listReleases reads the releases from the helmfile itself, so a chart added there is
@@ -172,7 +259,7 @@ func remoteDependencies(t *testing.T, chartDir string) []remoteChart {
 
 // renderThirdPartyRelease renders one release through helmfile, which passes the chart the
 // same values files and `set` entries as a sync does. Only the place the chart is read from
-// changes: the copy downloaded here.
+// changes: the fetched package, or our wrapper with its vendored dependency.
 func renderThirdPartyRelease(t *testing.T, helmfile, env, release string, extraEnv ...string) string {
 	t.Helper()
 	releases := listReleases(t, helmfile, env, extraEnv)
@@ -184,11 +271,15 @@ func renderThirdPartyRelease(t *testing.T, helmfile, env, release string, extraE
 
 	var chartDir string
 	if isLocalChart(r.Chart) {
-		chartDir = wrapperWithDependencies(t, localChartDir(t, r.Chart))
+		chartDir = localChartDir(t, r.Chart)
+		// The wrapper's dependency must be vendored with its recorded sha256.
+		if _, err := chartrender.NewOptions(chartDir, ""); err != nil {
+			t.Fatalf("%s: %v", r.Chart, err)
+		}
 	} else {
-		chartDir = fetchChart(t, pinnedChart(t, helmfile, env, r, extraEnv))
+		chartDir = fetchedChart(t, helmfile, r)
 	}
-	out, stderr, err := helmfileRunResult(t, extraEnv,
+	out, stderr, err := helmfileRunResult(t, slices.Concat(extraEnv, offlineEnv(t)),
 		"-f", "infra/helmfile/"+helmfile, "-e", env, "--selector", "name="+release, "--chart", chartDir, "template")
 	if err != nil {
 		// Helm's own message comes last, after the command line helmfile repeats.
@@ -197,112 +288,163 @@ func renderThirdPartyRelease(t *testing.T, helmfile, env, release string, extraE
 	return out
 }
 
-// pinnedChart resolves a release's chart to its upstream repository.
-func pinnedChart(t *testing.T, helmfile, env string, r listedRelease, extraEnv []string) remoteChart {
+// offlineEnv points every HTTP client helm and helmfile make at a proxy that refuses the
+// connection, and gives helm empty homes, so no repository index or chart is read from a
+// cache it did not fill here either.
+func offlineEnv(t *testing.T) []string {
 	t.Helper()
-	if r.Version == "" {
-		t.Fatalf("%s pins no version for %s", helmfile, r.Chart)
+	home := t.TempDir()
+	const deadProxy = "http://127.0.0.1:1"
+	return []string{
+		"HTTPS_PROXY=" + deadProxy, "https_proxy=" + deadProxy,
+		"HTTP_PROXY=" + deadProxy, "http_proxy=" + deadProxy,
+		"NO_PROXY=", "no_proxy=",
+		"HELM_CACHE_HOME=" + filepath.Join(home, "cache"),
+		"HELM_CONFIG_HOME=" + filepath.Join(home, "config"),
+		"HELM_DATA_HOME=" + filepath.Join(home, "data"),
 	}
-	name, chart, _ := strings.Cut(r.Chart, "/")
-	repo, ok := upstreamRepositories(t, helmfile, env, extraEnv)[name]
-	if !ok {
-		t.Fatalf("%s has no repository %s", helmfile, name)
-	}
-	return remoteChart{url: repo.URL, name: chart, version: chartVersion(r.Version), oci: repo.OCI}
 }
 
 // chartVersion drops the digest a preprod release appends to its version. The digest names
-// the package in preprod's mirror; the upstream repository knows the chart by version only.
+// the package in preprod's mirror; the lock knows the chart by version.
 func chartVersion(version string) string {
 	v, _, _ := strings.Cut(version, "@")
 	return v
 }
 
-// wrapperWithDependencies copies a chart of ours and adds the charts it depends on, so the
-// working tree stays as it is.
-func wrapperWithDependencies(t *testing.T, chartDir string) string {
-	t.Helper()
-	dir := filepath.Join(t.TempDir(), filepath.Base(chartDir))
-	if err := os.CopyFS(dir, os.DirFS(chartDir)); err != nil {
-		t.Fatal(err)
-	}
-	for _, d := range remoteDependencies(t, chartDir) {
-		target := filepath.Join(dir, "charts", d.name)
-		if err := os.RemoveAll(target); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.CopyFS(target, os.DirFS(fetchChart(t, d))); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return dir
-}
-
-type chartDownload struct {
+type unpackedChart struct {
 	once sync.Once
 	dir  string
 	err  error
 }
 
 var (
-	chartDownloads sync.Map // remoteChart to *chartDownload
-	chartCacheRoot = sync.OnceValues(func() (string, error) {
-		if dir := os.Getenv(chartCacheEnv); dir != "" {
-			return dir, os.MkdirAll(dir, 0o755)
+	unpackedCharts sync.Map // "<chart> <version>" to *unpackedChart
+	unpackRoot     = sync.OnceValues(func() (string, error) { return os.MkdirTemp("", "third-party-charts-") })
+	lockedSums     = sync.OnceValues(func() (map[string]string, error) {
+		root, err := chartrender.RepoRoot()
+		if err != nil {
+			return nil, err
 		}
-		return os.MkdirTemp("", "third-party-charts-")
+		return readChartLock(filepath.Join(root, thirdPartyChartLock))
 	})
 )
 
-// fetchChart returns the directory of an unpacked chart, downloaded once per run.
-func fetchChart(t *testing.T, c remoteChart) string {
+// fetchedChart returns the directory of a release's chart, unpacked once per run from the
+// package chart-mirror.sh fetch wrote.
+func fetchedChart(t *testing.T, helmfile string, r listedRelease) string {
 	t.Helper()
-	root, err := chartCacheRoot()
+	if r.Version == "" {
+		t.Fatalf("%s pins no version for %s", helmfile, r.Chart)
+	}
+	_, name, _ := strings.Cut(r.Chart, "/")
+	version := chartVersion(r.Version)
+	cache := os.Getenv(chartCacheEnv)
+	if cache == "" {
+		t.Fatalf("%s is unset: it names the directory `infra/staging/chart-mirror.sh fetch <dir>` fills, and these tests download nothing", chartCacheEnv)
+	}
+	sums, err := lockedSums()
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry, _ := chartDownloads.LoadOrStore(c, &chartDownload{})
-	d := entry.(*chartDownload)
-	d.once.Do(func() { d.dir, d.err = downloadChart(c, root, 5*time.Second) })
-	if d.err != nil {
-		t.Fatal(d.err)
+	dest, err := unpackRoot()
+	if err != nil {
+		t.Fatal(err)
 	}
-	return d.dir
+	entry, _ := unpackedCharts.LoadOrStore(name+" "+version, &unpackedChart{})
+	u := entry.(*unpackedChart)
+	u.once.Do(func() { u.dir, u.err = unpackLockedChart(sums, cache, dest, name, version) })
+	if u.err != nil {
+		t.Fatal(u.err)
+	}
+	return u.dir
+}
+
+// readChartLock reads "<chart> <version> <sha256> [<source digest>]" lines into sha256 by
+// "<chart> <version>".
+func readChartLock(path string) (map[string]string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	sums := map[string]string{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 || strings.HasPrefix(f[0], "#") {
+			continue
+		}
+		if len(f) < 3 {
+			return nil, fmt.Errorf("%s: %q is not \"<chart> <version> <sha256>\"", path, line)
+		}
+		sums[f[0]+" "+f[1]] = f[2]
+	}
+	return sums, nil
+}
+
+// unpackLockedChart unpacks root/<name>-<version>.tgz under dest and returns the chart's
+// directory, once its sha256 matches the one sums records.
+func unpackLockedChart(sums map[string]string, root, dest, name, version string) (string, error) {
+	want, ok := sums[name+" "+version]
+	if !ok {
+		return "", fmt.Errorf("%s %s is not in %s: run CHART_MIRROR_ENV=preprod infra/staging/chart-mirror.sh lock and review the change", name, version, thirdPartyChartLock)
+	}
+	pkg := filepath.Join(root, name+"-"+version+".tgz")
+	raw, err := os.ReadFile(pkg)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("%s %s was not fetched to %s: run infra/staging/chart-mirror.sh fetch %s", name, version, root, root)
+	}
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	if got := hex.EncodeToString(sum[:]); got != want {
+		return "", fmt.Errorf("%s has sha256 %s, and %s records %s for it", pkg, got, thirdPartyChartLock, want)
+	}
+	dir := filepath.Join(dest, notInAFileName.ReplaceAllString(name+"_"+version, "_"))
+	if err := untar(raw, dir); err != nil {
+		return "", fmt.Errorf("unpack %s: %w", pkg, err)
+	}
+	return filepath.Join(dir, name), nil
 }
 
 var notInAFileName = regexp.MustCompile(`[^A-Za-z0-9.-]+`)
 
-// downloadChart pulls a chart into root, trying three times with a pause between them, and
-// returns its directory. One already there is used as it is.
-func downloadChart(c remoteChart, root string, pause time.Duration) (string, error) {
-	home := filepath.Join(root, notInAFileName.ReplaceAllString(c.url+"_"+c.name+"_"+c.version, "_"))
-	dir := filepath.Join(home, c.name)
-	if _, err := os.Stat(filepath.Join(dir, "Chart.yaml")); err == nil {
-		return dir, nil
+// untar writes the regular files of a gzipped tar under dir, and refuses a path that would
+// land outside it.
+func untar(raw []byte, dir string) error {
+	gz, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return err
 	}
-	args := []string{"pull", c.name, "--repo", c.url}
-	if c.oci {
-		args = []string{"pull", "oci://" + c.url + "/" + c.name}
-	}
-	var failure error
-	for attempt := range 3 {
-		if attempt > 0 {
-			time.Sleep(pause)
+	tr := tar.NewReader(gz)
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
 		}
-		// A pull that stops halfway must not leave a directory the next run would trust.
-		partial, err := os.MkdirTemp(root, "partial-")
 		if err != nil {
-			return "", err
+			return err
 		}
-		cmd := exec.Command("helm", append(slices.Clone(args), "--version", c.version, "--untar", "--untardir", partial)...)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		if err := cmd.Run(); err != nil {
-			failure = fmt.Errorf("download %s %s from %s: %w: %s", c.name, c.version, c.url, err, strings.TrimSpace(stderr.String()))
-			_ = os.RemoveAll(partial)
+		if h.Typeflag != tar.TypeReg {
 			continue
 		}
-		return dir, os.Rename(partial, home)
+		target := filepath.Join(dir, h.Name)
+		if !strings.HasPrefix(target, dir+string(os.PathSeparator)) {
+			return fmt.Errorf("%s lands outside %s", h.Name, dir)
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(f, tr)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return err
+		}
 	}
-	return "", failure
 }

@@ -167,7 +167,6 @@
 0	TestTheMCPServerGetsTheSandboxURLOnlyWhenSet	0.06
 0	TestTheProbeAsksForTheCanaryOfEveryStagingCell	0.15
 0	TestWatchdogAlwaysFiresAndReachesTheDeadMansSwitchEveryMinute	0.39
-1	TestAChartThatCannotBeDownloadedIsAnError	0.08
 1	TestASyncWithAFailedLeafReleaseFailsAndNamesIt	0.05
 1	TestAdmissionPoliciesChart_DeliveryAgentNeedsCellGatewayAndImage	0.27
 1	TestAdmissionPoliciesChart_RegistryTokenNeedsImageRoleAndPrefix	0.19
@@ -645,3 +644,9 @@
 2	TestEdgeRoutesLensDiscoveryToWhereLoopTraceServesIt	0.40
 0	TestEveryTestThatRunsDockerDeclaresIt	1.00
 0	TestProdHostPullsTheConsoleImagesFromItsECR	1.10
+1	TestALockedPackageIsUnpacked	0.01
+1	TestAChartThatWasNotFetchedIsAnErrorThatNamesTheFetch	0.01
+1	TestAChartTheLockDoesNotRecordIsRefused	0.01
+1	TestAPackageThatDiffersFromTheLockIsRefused	0.01
+1	TestAPackageThatWritesOutsideItsDirectoryIsRefused	0.01
+1	TestTheThirdPartyRenderCannotReachTheNetwork	0.01

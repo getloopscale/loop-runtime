@@ -599,17 +599,22 @@ jobs:
           fi
           python3 -c 'import yaml'
 
-      # The chart tests render every third-party chart the helmfiles pin, downloaded from its
-      # upstream repository (third_party_charts_render_test.go). A version that is already
-      # here is not downloaded again.
+      # The chart tests render every third-party chart the helmfiles pin and download none
+      # (third_party_charts_render_test.go, #2006). chart-mirror.sh fetch writes each package
+      # first, read from our public GHCR mirrors and checked against the sha256
+      # preprod.charts.lock records. A package already here that matches the lock is kept.
       - id: charts
         name: Cache the third-party charts
         if: startsWith(matrix.shard, 'infra')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/third-party-charts
-          key: third-party-charts-${{ hashFiles('loop-runtime/infra/helmfile/*.helmfile.yaml.gotmpl', 'loop-runtime/infra/helm/*/Chart.lock') }}
+          key: third-party-charts-${{ hashFiles('loop-runtime/infra/helmfile/environments/preprod.charts.lock') }}
           restore-keys: third-party-charts-
+      - name: Fetch the locked third-party charts
+        if: startsWith(matrix.shard, 'infra')
+        working-directory: loop-runtime
+        run: bash infra/staging/chart-mirror.sh fetch "${HOME}/.cache/third-party-charts"
 
       # Without the `live` tag only the offline tests of the journeys run: they check the
       # probe app and the client the staging journeys use, so a broken fixture fails here

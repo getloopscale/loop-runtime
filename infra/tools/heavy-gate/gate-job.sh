@@ -91,6 +91,13 @@ infra() {
   local pkg shard tests docker r=0 pkgs=${1:-unit charts} only=${2:-}
   cd infra/tests || return 2
   export LOOP_RUNTIME_CHART_CACHE=$root/.chart-cache
+  # ci.yml's "Fetch the locked third-party charts": the chart tests download no chart (#2006).
+  # Both sides run this script, and a base older than the fetch command downloads its charts
+  # in the tests themselves, as its own CI did.
+  if [[ " $pkgs " == *" charts "* ]] && grep -q '^  fetch) ' "$root/infra/staging/chart-mirror.sh" 2> /dev/null; then
+    (cd "$root" && bash infra/staging/chart-mirror.sh fetch "$LOOP_RUNTIME_CHART_CACHE") < /dev/null ||
+      { echo "--- FAIL: chart-mirror.sh fetch"; return 1; }
+  fi
   for pkg in $pkgs; do
     docker=$(docker_tests "$pkg") || return 2
     while read -r shard; do

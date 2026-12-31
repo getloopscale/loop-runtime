@@ -39,6 +39,10 @@
 #                           tags helm push wrote under other digests. Our own charts
 #                           (ghcr.io/getloopscale) are private and are not copied. Runs in CI
 #                           (chart-mirror.yml) with CHART_MIRROR_USERNAME and CHART_MIRROR_TOKEN.
+#   chart-mirror.sh fetch <dir>
+#                           writes every third-party package the staging and preprod helmfiles
+#                           install to <dir>, read from our public mirrors and checked against
+#                           preprod.charts.lock, for the chart tests, which never download.
 #   chart-mirror.sh list    prints the upstream charts.
 #
 # The credential goes to helm on stdin, never on a command line. Run from the repository
@@ -395,6 +399,58 @@ digests() {
   log "wrote $DIGESTS"
 }
 
+# fetch <dir> fills <dir> with every third-party chart package the staging and preprod helmfiles
+# install, as <chart>-<version>.tgz, for the chart tests, which download nothing
+# (third_party_charts_render_test.go). A chart from a Helm repository is read from staging's
+# GHCR mirror, one from an OCI registry from CHART_COPIES (the copies share writes) by the
+# source digest the lock records. Each package must match the sha256 of FETCH_LOCK
+# (preprod.charts.lock, the lock staging's mirror is checked against too), so the mirror's tag
+# only names a package and cannot swap it. One already in <dir> with that sha256 is kept, and
+# nothing is read for it. No login: both mirrors are public.
+fetch() {
+  local dest=${1:?usage: chart-mirror.sh fetch <dir>} lock source copies charts tmp
+  local url oci chart version want src got pkg fetched=0 kept=0
+  lock="${FETCH_LOCK:-infra/helmfile/environments/preprod.charts.lock}"
+  copies="${CHART_COPIES:-ghcr.io/getloopscale/charts-by-digest}"
+  [ -f "$lock" ] || fail "$lock is missing: every package fetch writes is checked against it"
+  source=$(ENV_VALUES=infra/helmfile/environments/staging.yaml mirror) || exit 1
+  # Read before the loop: a failure inside a process substitution would not stop the fetch.
+  charts=$(ENV=staging upstream_charts) || exit 1
+  charts+=$'\n'$(ENV=preprod upstream_charts) || exit 1
+  charts=$(sort -u <<<"$charts")
+  mkdir -p "$dest"
+  tmp=$(mktemp -d)
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tmp'" EXIT
+  while read -r url oci chart version; do
+    [ -n "$chart" ] || continue
+    # Our own charts are not third-party, and the chart tests do not render them.
+    case "$url" in ghcr.io/getloopscale/*) continue ;; esac
+    want=$(awk -v c="$chart" -v v="$version" '$1 == c && $2 == v { print $3 }' "$lock")
+    [ -n "$want" ] || fail "$chart $version is not in $lock: run CHART_MIRROR_ENV=preprod chart-mirror.sh lock and review the change"
+    pkg="$dest/$chart-$version.tgz"
+    if [ -f "$pkg" ] && [ "$(sha256sum "$pkg" | awk '{ print $1 }')" = "$want" ]; then
+      kept=$((kept + 1))
+      continue
+    fi
+    rm -rf "${tmp:?}/chart" && mkdir "$tmp/chart"
+    if [ "$oci" = true ]; then
+      src=$(awk -v c="$chart" -v v="$version" '$1 == c && $2 == v { print $4 }' "$lock")
+      [ -n "$src" ] || fail "$chart $version comes from $url, and $lock records no source digest for it: run CHART_MIRROR_ENV=preprod chart-mirror.sh lock and review the change"
+      helm pull "oci://$copies/$chart:$version@$src" --destination "$tmp/chart" >/dev/null ||
+        fail "$chart $version cannot be pulled from $copies@$src"
+    else
+      helm pull "oci://$source/$chart" --version "$version" --destination "$tmp/chart" >/dev/null ||
+        fail "$chart $version cannot be pulled from $source"
+    fi
+    got=$(sha256sum "$tmp"/chart/*.tgz | awk '{ print $1 }') || fail "no package of $chart $version was pulled"
+    [ "$got" = "$want" ] || fail "$chart $version has sha256 $got, but $lock records $want; it was not written"
+    mv "$tmp"/chart/*.tgz "$pkg"
+    fetched=$((fetched + 1))
+  done <<<"$charts"
+  log "$fetched fetched, $kept already in $dest"
+}
+
 # oras_login_ecr <mirror>: logs oras in to an ECR mirror with the caller's own AWS identity.
 oras_login_ecr() {
   local host="${1%%/*}"
@@ -425,6 +481,7 @@ case "${1:-}" in
   lock) lock ;;
   digests) digests ;;
   share) share ;;
+  fetch) fetch "${2:-}" ;;
   list) upstream_charts ;;
-  *) fail "usage: chart-mirror.sh push|share|lock|digests|login|list" ;;
+  *) fail "usage: chart-mirror.sh push|share|lock|digests|login|list|fetch <dir>" ;;
 esac

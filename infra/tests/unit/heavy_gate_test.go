@@ -81,6 +81,14 @@ func newGateTree(t *testing.T, unitTest string) *gateTree {
 	return g
 }
 
+// withChartFetch gives the tree a chart-mirror.sh with the fetch command, which records its
+// arguments and fails when FIXTURE_FETCH_FAILS is set.
+func (g *gateTree) withChartFetch() *gateTree {
+	g.t.Helper()
+	g.write("infra/staging/chart-mirror.sh", "case \"$1\" in\n  fetch) echo \"$*\" >> \""+filepath.Join(g.dir, "fetch-calls")+"\"; [ -z \"${FIXTURE_FETCH_FAILS:-}\" ] ;;\nesac\n")
+	return g
+}
+
 func (g *gateTree) write(path, content string) {
 	g.t.Helper()
 	full := filepath.Join(g.dir, path)
@@ -328,7 +336,7 @@ func TestTheGateComparesTheShardsOfASideAsOneSuite(t *testing.T) {
 // A side whose jobs have not all ended has no verdict yet, and a part that did not run to the
 // end leaves the side without gate.done, which the verdict reads as RED.
 func TestTheGateWaitsForEveryPartOfASide(t *testing.T) {
-	g := newGateTree(t, gateUnitPasses).commit()
+	g := newGateTree(t, gateUnitPasses).withChartFetch().commit()
 	if out, code := g.job("infra-unit-0"); code != 0 {
 		t.Fatalf("gate-job.sh exited %d:\n%s", code, out)
 	}
@@ -1058,5 +1066,49 @@ func TestTheGateRefusesAFloorThatIsNotANumberOfCPUs(t *testing.T) {
 		if code == 0 || got != "" || !strings.Contains(out, "HEAVY_RUN_MIN_CPUS") {
 			t.Errorf("heavy-gate.sh start with HEAVY_RUN_MIN_CPUS=%q exited %d and dispatched %q:\n%s", floor, code, got, out)
 		}
+	}
+}
+
+// The chart tests download no chart (#2006): the charts part fetches the locked packages first,
+// as ci.yml does, into the cache the tests read, and a fetch that fails fails the part.
+func TestTheGateFetchesTheLockedChartsBeforeTheChartTests(t *testing.T) {
+	g := newGateTree(t, gateUnitPasses).withChartFetch().commit()
+	if out, code := g.job("infra-charts-0"); code != 0 {
+		t.Fatalf("gate-job.sh infra-charts-0 exited %d:\n%s", code, out)
+	}
+	calls, err := os.ReadFile(filepath.Join(g.dir, "fetch-calls"))
+	if want := "fetch " + filepath.Join(g.dir, ".chart-cache") + "\n"; err != nil || string(calls) != want {
+		t.Errorf("chart-mirror.sh was called with %q (%v), want %q", calls, err, want)
+	}
+
+	failing := newGateTree(t, gateUnitPasses).withChartFetch().commit()
+	failing.job("infra-charts-0", "FIXTURE_FETCH_FAILS=1")
+	fails, err := os.ReadFile(filepath.Join(failing.dir, "infra-charts-0.fails"))
+	if err != nil || !strings.Contains(string(fails), "chart-mirror.sh fetch") {
+		t.Errorf("a failed fetch is not among the part's failures (%v):\n%s", err, fails)
+	}
+}
+
+// The unit shards read no chart, and fetch none.
+func TestTheGateFetchesNoChartForTheUnitTests(t *testing.T) {
+	g := newGateTree(t, gateUnitPasses).commit()
+	if out, code := g.job("infra-unit-0"); code != 0 {
+		t.Fatalf("gate-job.sh infra-unit-0 exited %d:\n%s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(g.dir, "fetch-calls")); err == nil {
+		t.Error("the unit shard fetched the charts")
+	}
+}
+
+// The base side runs this gate-job.sh too: a base whose chart-mirror.sh has no fetch command
+// renders its charts as its own CI did, and its chart shards are not failed for the fetch.
+func TestTheGateFetchesNoChartOnABaseOlderThanTheFetch(t *testing.T) {
+	g := newGateTree(t, gateUnitPasses)
+	g.write("infra/staging/chart-mirror.sh", "case \"$1\" in\n  push) echo \"$*\" >> \""+filepath.Join(g.dir, "fetch-calls")+"\" ;;\n  *) exit 1 ;;\nesac\n")
+	if out, code := g.commit().job("infra-charts-0"); code != 0 {
+		t.Fatalf("gate-job.sh infra-charts-0 exited %d:\n%s", code, out)
+	}
+	if fails, _ := os.ReadFile(filepath.Join(g.dir, "infra-charts-0.fails")); strings.Contains(string(fails), "chart-mirror.sh") {
+		t.Errorf("the base was failed for a fetch it does not have:\n%s", fails)
 	}
 }

@@ -75,6 +75,34 @@ operators/internal/deliveryadmission/testdata/crds/keda-http-add-on
   License:   Apache License, Version 2.0
   Use:       test data, one CRD under a two-line header; no image carries it
 
+infra/helm/argo-rollouts/charts/argo-rollouts-2.38.1.tgz
+  Project:   Argo Helm charts, https://github.com/argoproj/argo-helm
+  Version:   argo-rollouts chart 2.38.1, from https://argoproj.github.io/argo-helm, sha256 29404055123b587a6c75369c04c95f04f12fa287a822659a7a1121d456bdab5b
+  Copyright: Copyright The Argo Authors
+  License:   Apache License, Version 2.0
+  Use:       the chart package the argo-rollouts wrapper depends on, unmodified; no image carries it
+
+infra/helm/chaos-mesh/charts/chaos-mesh-2.7.0.tgz
+  Project:   Chaos Mesh, https://github.com/chaos-mesh/chaos-mesh
+  Version:   chaos-mesh chart 2.7.0, from https://charts.chaos-mesh.org, sha256 9b5ba59beff2d06ae5efb247d741d052b7b55a73d2252c54db4239d6f260b273
+  Copyright: Copyright The Chaos Mesh Authors
+  License:   Apache License, Version 2.0
+  Use:       the chart package the chaos-mesh wrapper depends on, unmodified; no image carries it
+
+infra/helm/opencost/charts/opencost-2.5.20.tgz
+  Project:   OpenCost Helm chart, https://github.com/opencost/opencost-helm-chart
+  Version:   opencost chart 2.5.20, from https://opencost.github.io/opencost-helm-chart, sha256 ac3c2c7335af510d1fa489787fb1fbdb7d17b35fa277cd4d2e5f41515cc1b9f1
+  Copyright: Copyright The OpenCost Authors
+  License:   Apache License, Version 2.0
+  Use:       the chart package the opencost wrapper depends on, unmodified; no image carries it
+
+infra/helm/velero/charts/velero-7.2.1.tgz
+  Project:   VMware Tanzu Helm charts, https://github.com/vmware-tanzu/helm-charts
+  Version:   velero chart 7.2.1, from https://vmware-tanzu.github.io/helm-charts, sha256 45a7557f484e6dfc5420a0d167d3c3974d1ef12665cab1e5f8378cae211e2590
+  Copyright: Copyright the Velero contributors
+  License:   Apache License, Version 2.0
+  Use:       the chart package the velero wrapper depends on, unmodified; no image carries it
+
 --------------------------------------------------------------------------------
 
 Apache License, Version 2.0 (applies to every entry above)
