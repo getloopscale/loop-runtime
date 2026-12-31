@@ -545,7 +545,6 @@ func TestAConfirmationHoldsTheRouterObjectTheRevisionDrops(t *testing.T) {
 	}
 }
 
-
 // Revision 2 drops the Middleware revision 1 had, and its confirmation holds it. Giving up
 // revision 3, which never had it either, leaves it there: the restore deletes only the
 // router objects the candidate put on the shared roots, and a route of revision 1 the
@@ -575,4 +574,106 @@ func TestARestoreLeavesTheRouterObjectsOfAnOlderRevision(t *testing.T) {
 	if mw := f.dependent(t, middlewares, "web-revision"); mw == nil || mw.GetDeletionTimestamp() != nil {
 		t.Fatalf("after the restore of revision 2 the Middleware is %v, want it there: a route of revision 1 may lead through it", mw)
 	}
+}
+
+// An older leader condemned the PodDisruptionBudget revision 2 declares, and a finalizer keeps
+// it terminating once its DELETE goes. The new leader's pass waits for the deletion to end,
+// with no error, rather than meet the condemned UID in its apply; once it is gone, the pass
+// writes revision 2's again under a new UID.
+func TestAPassWaitsForACondemnedObjectItsRevisionDeclares(t *testing.T) {
+	pdbs := schema.GroupVersionResource{Group: "policy", Version: "v1", Resource: "poddisruptionbudgets"}
+	f := sharedFixture(t, 2, faults{})
+	ctx := context.Background()
+	f.confirmFirst(t)
+	f.deliver(t, 2, sharedSnapshot(t, f.release.Namespace, 3, extraPDB))
+	f.pass(t, "the pass of revision 2")
+	pdb := f.dependent(t, pdbs, "web")
+	if pdb == nil {
+		t.Fatal("revision 2 runs no PodDisruptionBudget")
+	}
+	pdb.SetFinalizers([]string{"releaseapply-test.runtime.getloopscale.com/keep"})
+	if err := admin.Update(ctx, pdb); err != nil {
+		t.Fatal(err)
+	}
+	pdb = f.dependent(t, pdbs, "web")
+	root, ok := controllerOf(pdb)
+	if !ok {
+		t.Fatal("the PodDisruptionBudget has no controller root")
+	}
+	env := releaseapply.Environment(f.release)
+	rec, err := f.writes.Get(ctx, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.writes.Condemn(ctx, env, rec.Generation, barrier.Condemned{Group: "policy", Version: "v1", Resource: "poddisruptionbudgets",
+		Namespace: pdb.GetNamespace(), Name: pdb.GetName(), UID: pdb.GetUID(), Owner: root}); err != nil {
+		t.Fatal(err)
+	}
+	f.applier = f.leader(f.applier.Generation + 1)
+	res, err := f.applier.Apply(ctx, intended(t, f.key()))
+	if err != nil || res.RequeueAfter == 0 {
+		t.Fatalf("the new leader's pass while the condemned PodDisruptionBudget terminates = %+v, %v; want a requeue and no error", res, err)
+	}
+	kept := f.dependent(t, pdbs, "web")
+	if kept == nil || kept.GetDeletionTimestamp() == nil {
+		t.Fatalf("after the pass the PodDisruptionBudget is %v, want terminating", kept)
+	}
+	kept.SetFinalizers(nil)
+	if err := admin.Update(ctx, kept); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if res, err = f.applier.Apply(ctx, intended(t, f.key())); err != nil {
+			t.Fatalf("a pass once the PodDisruptionBudget is gone: %v", err)
+		}
+		if res.RequeueAfter == 0 {
+			break
+		}
+	}
+	if got := f.dependent(t, pdbs, "web"); got == nil || got.GetUID() == pdb.GetUID() {
+		t.Fatalf("revision 2 runs PodDisruptionBudget %v, want a new one", got)
+	}
+}
+
+// Another owner takes the PodDisruptionBudget over between the prune's listing and its
+// DELETE. The DELETE, conditional on the listing's resourceVersion, removes nothing; the
+// finish on a fresh read releases the condemnation; and the pass stalls on an object it no
+// longer owns rather than certify around it.
+func TestAPruneLeavesAnObjectTakenOverBeforeItsDelete(t *testing.T) {
+	pdbs := schema.GroupVersionResource{Group: "policy", Version: "v1", Resource: "poddisruptionbudgets"}
+	var f *effectsFixture
+	var armed, moved atomic.Bool
+	f = effectsFor(t, faults{snapshot: func(ns string) []byte { return sharedSnapshot(t, ns, 2, extraPDB) }, refuse: func(req *http.Request) error {
+		if !armed.Load() || req.Method != http.MethodDelete || !strings.Contains(req.URL.Path, "/poddisruptionbudgets/") || moved.Swap(true) {
+			return nil
+		}
+		// The takeover lands first: the DELETE goes out on the listing's read.
+		obj := f.dependent(t, pdbs, "web")
+		obj.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "other", UID: types.UID("other-owner"), Controller: ptrTo(true)}})
+		if err := admin.Update(context.Background(), obj); err != nil {
+			t.Errorf("take the PodDisruptionBudget over: %v", err)
+		}
+		return nil
+	}})
+	f.confirmFirst(t)
+	before := f.dependent(t, pdbs, "web")
+	if before == nil {
+		t.Fatal("revision 1 runs no PodDisruptionBudget")
+	}
+	f.deliver(t, 2, sharedSnapshot(t, f.release.Namespace, 3))
+	armed.Store(true)
+	if _, err := f.applier.Apply(context.Background(), intended(t, f.key())); err != nil {
+		t.Fatalf("the pass whose prune meets the takeover: %v", err)
+	}
+	armed.Store(false)
+	if !moved.Load() {
+		t.Fatal("the prune sent no DELETE of the PodDisruptionBudget")
+	}
+	if got := f.dependent(t, pdbs, "web"); got == nil || got.GetUID() != before.GetUID() {
+		t.Fatalf("after the prune the PodDisruptionBudget is %v, want the one another owner took, untouched", got)
+	}
+	if c := f.condemned(t); len(c) != 0 {
+		t.Fatalf("the record still condemns %v, want the taken object released", c)
+	}
+	stalledWith(t, f, releaseapply.ReasonObjectNotOwned)
 }
