@@ -1090,6 +1090,9 @@
 0	TestTheGateCannotPlanAPackageGoListCannotLoad	0.30
 0	TestTheGateGivesOpsTheWholeHistoryOfTheBase	0.20
 0	TestTheGateGivesTheOperatorsAndDatabasePartsAFloorOfFiveCPUs	0.50
+0	TestTheGateRaisesEveryPartToTheFloorItIsAskedFor	0.10
+0	TestTheGatePassesTheFloorOfItsEnvironmentToEverySide	0.35
+0	TestTheGateRefusesAFloorThatIsNotANumberOfCPUs	0.25
 0	TestTheGateStopsWhenASuiteCannotStart	0.20
 0	TestTheGateCollectsEverySuiteOfAPart	0.20
 0	TestTheGateScansSecretsAsAPullRequestOnItsBase	1.60

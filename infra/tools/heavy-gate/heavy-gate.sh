@@ -28,6 +28,7 @@
 # slot. result runs gate-collect.sh on each side, then gate-verdict.sh, once every job has ended,
 # and is RED when the changelog check did not pass.
 # HEAVY_GATE_HOST names the host (loopscale-ops), HEAVY_GATE_IMAGE the job image (go).
+# HEAVY_RUN_MIN_CPUS, when set, is the fewest CPUs any job of the gate runs on, on every side.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 host=${HEAVY_GATE_HOST:-loopscale-ops}
@@ -121,6 +122,15 @@ start)
   [ $# -ge 5 ] || usage
   repo=$3 suites=${6:-infra pkg api operators ops}
   head=$(git -C "$repo" rev-parse --verify "$4^{commit}") base=$(git -C "$repo" rev-parse --verify "$5^{commit}")
+  # HEAVY_RUN_MIN_CPUS: the fewest CPUs any job of the gate may run on, for every side (#1996). On
+  # a loaded ops host a part that draws a 2 or 3 CPU local slot can run out of time where a runner
+  # slot passes; 5 sends every job to a runner. A part's own floor is never lowered by it.
+  floor=-
+  if [ -n "${HEAVY_RUN_MIN_CPUS:-}" ]; then
+    [[ $HEAVY_RUN_MIN_CPUS =~ ^[1-9][0-9]*$ ]] ||
+      { echo "heavy-gate.sh: HEAVY_RUN_MIN_CPUS=$HEAVY_RUN_MIN_CPUS is not a whole number of CPUs" >&2; exit 2; }
+    floor=HEAVY_RUN_MIN_CPUS=$HEAVY_RUN_MIN_CPUS
+  fi
   # The cache key: the develop tip heavy-run puts each tree on, the image the jobs run and the
   # gate-job.sh they run, beside the tree's SHA.
   develop=$(git -C "$repo" ls-remote origin refs/heads/develop | cut -f 1)
@@ -140,12 +150,14 @@ start)
   ssh "$host" "echo $base_ci > $root/$name.base-ci"
   mapfile -t head_parts < <(parts "$repo" "$head" "$suites")
   mapfile -t base_parts < <(parts "$repo" "$base" "$suites")
-  side head "$head" "$repo" "$(cache "$head")" 0 - "${head_parts[@]}"
-  side base "$base" "$repo" "$(cache "$base")" 1 - "${base_parts[@]}"
+  side head "$head" "$repo" "$(cache "$head")" 0 "$floor" "${head_parts[@]}"
+  side base "$base" "$repo" "$(cache "$base")" 1 "$floor" "${base_parts[@]}"
   docker_parts=()
   case " $suites " in *" infra "*) docker_parts+=(infra-docker) ;; esac
   case " $suites " in *" api "*) docker_parts+=(api-db-0 api-db-1 api-db-2 api-db-3 api-db-4) ;; esac
-  [ ${#docker_parts[@]} = 0 ] || side docker "$head" "$repo" - 0 HEAVY_RUN_DOCKER=1 "${docker_parts[@]}"
+  docker_env=HEAVY_RUN_DOCKER=1
+  [ "$floor" = - ] || docker_env="$docker_env $floor"
+  [ ${#docker_parts[@]} = 0 ] || side docker "$head" "$repo" - 0 "$docker_env" "${docker_parts[@]}"
   echo "heavy-gate.sh: started $name: head $head, ${#head_parts[@]} parts; base $base, ${#base_parts[@]} parts; Docker job: ${docker_parts[*]:-none}" ;;
 result)
   dirs=()

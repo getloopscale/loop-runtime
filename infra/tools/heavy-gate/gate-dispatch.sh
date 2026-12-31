@@ -26,6 +26,13 @@ root=${HEAVY_GATE_ROOT:-/srv/test-runner}
 src=$root/$name-$side-src
 manifest=$root/$name-$side.gate
 [ "$extra" != - ] || extra=""
+# The floor in <env> is taken out of it and applied per part below, after the part's own.
+asked='' rest=''
+for word in $extra; do
+  case $word in HEAVY_RUN_MIN_CPUS=*) asked=${word#HEAVY_RUN_MIN_CPUS=} ;; *) rest="$rest $word" ;; esac
+done
+extra=${rest# }
+[ -z "$asked" ] || [[ $asked =~ ^[1-9][0-9]*$ ]] || { echo "gate-dispatch.sh: HEAVY_RUN_MIN_CPUS=$asked is not a whole number of CPUs" >&2; exit 2; }
 [ -d "$src" ] || { echo "gate-dispatch.sh: $src is missing; heavy-gate.sh start syncs it first" >&2; exit 2; }
 
 # The private modules the tree's go.sum files name (github.com/getloopscale, but loop-runtime's
@@ -58,8 +65,12 @@ for part in "$@"; do
   # The operators part and the database shards take no slot of fewer than 5 CPUs: on a 2 CPU slot
   # of the ops host their go tests passed timeouts a runner slot passes (2026-12-30), and the
   # verdict depended on the slot drawn. A heavy-run older than HEAVY_RUN_MIN_CPUS ignores it.
-  floor=HEAVY_RUN_MIN_CPUS=
-  case $part in operators | api-db-* | mutants-*) floor=HEAVY_RUN_MIN_CPUS=5 ;; esac
+  # The floor heavy-gate.sh start was asked for (HEAVY_RUN_MIN_CPUS in <env>, #1996) raises every
+  # part to it, and never lowers a part's own: the larger of the two wins.
+  cpus=
+  case $part in operators | api-db-* | mutants-*) cpus=5 ;; esac
+  if [ -n "$asked" ] && { [ -z "$cpus" ] || [ "$asked" -gt "$cpus" ]; }; then cpus=$asked; fi
+  floor=HEAVY_RUN_MIN_CPUS=$cpus
   case $part in
     operators) suites="build operators mutants" ;;
     ops) suites="ops secrets" git_env="HEAVY_RUN_GIT=1 HEAVY_RUN_GIT_DEPTH=0 HEAVY_RUN_GIT_BASE=$base" ;;
