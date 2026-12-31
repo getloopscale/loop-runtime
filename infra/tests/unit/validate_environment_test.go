@@ -271,7 +271,9 @@ func TestStagingLeavesNoJourneyOut(t *testing.T) {
 	// ENVIRONMENT_DELETED status, the environment.deleted event and the end of a team's deletion
 	// after its grace period. The change that adds them puts the journey in JOURNEYS with its
 	// measured duration.
-	nowhere := []string{"cell-operator-rollback", "dp-lens", "dp-memory", "dp-rag", "environment-deletion", "j26"}
+	// prechain-transition spans a platform roll: it seeds on the platform before the scale
+	// chain and waits for whoever rolls the platform, so it runs by hand, never in a round.
+	nowhere := []string{"cell-operator-rollback", "dp-lens", "dp-memory", "dp-rag", "environment-deletion", "j26", "prechain-transition"}
 	var want []string
 	specs, err := filepath.Glob(filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/*_live_test.go"))
 	if err != nil {
