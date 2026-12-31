@@ -212,6 +212,8 @@ func newEnvironmentHandler(w serverWiring) *environmentshttp.EnvironmentHandler 
 		h = h.WithReadiness(&environmentsadapter.EnvReadinessLookup{DB: w.dbAdapter})
 		// An environment whose last app was removed answers status "empty" (#1999).
 		h = h.WithEmptiness(&store.PostgresDeliveryOutbox{DB: w.dbAdapter})
+		// The pause and the components of each environment registered for delivery.
+		h = h.WithDeliveryHealth(&store.PostgresDeliveryOutbox{DB: w.dbAdapter})
 	}
 	if w.stores != nil {
 		h = h.WithPreviewSlotLookup(&environmentsadapter.PreviewSlotLookup{Store: w.stores.PreviewSlotStore})
@@ -316,6 +318,7 @@ func wireOrchestrator(sc *server.Config, w serverWiring) {
 	sc.RollbackHandler = o.RollbackHandler
 	sc.PromoteHandler = o.PromoteHandler
 	sc.AppRemovalHandler = o.AppRemovalHandler
+	sc.PauseHandler = o.PauseHandler
 	sc.StatusHandler = o.StatusHandler
 	sc.MetricsProxyHandler = o.MetricsProxyHandler
 	sc.ScaleHandler = o.ScaleHandler
