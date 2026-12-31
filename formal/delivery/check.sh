@@ -270,10 +270,10 @@ check dependent-delete-without-generation DependentDelete invariant:NoLiveChildD
 check dependent-delete-without-precondition DependentDelete invariant:NoForeignMutation 10
 check dependent-delete-without-owner-check DependentDelete invariant:NoForeignMutation 10
 check dependent-delete-apply-keeps-condemned DependentDelete invariant:NoLiveChildDeleted 10
-check dependent-delete-without-finish-first DependentDelete invariant:CertifiedHasCapacity 10
+check dependent-delete-apply-refuses-alone DependentDelete pass 10
 check dependent-delete-without-foreground DependentDelete invariant:CertifiedHasCapacity 10
 check dependent-delete-certify-on-prune DependentDelete invariant:CertifiedHasCapacity 10
-check dependent-delete-without-routers-first DependentDelete invariant:HostServed 10
+check dependent-delete-without-hold-router-objects DependentDelete invariant:HostServed 10
 check dependent-delete-abandon-before-prune DependentDelete invariant:RestoreLeavesNoCandidateObject 10
 check dependent-delete-witness-restore DependentDelete invariant:RestoreNeverEnds 10
 check dependent-delete-witness-certified DependentDelete invariant:NeverCertified 10
