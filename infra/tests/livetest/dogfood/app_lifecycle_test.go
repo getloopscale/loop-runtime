@@ -902,3 +902,23 @@ func TestNextBurstWorkersDoublesUntilTheRateIsReached(t *testing.T) {
 		t.Errorf("RateLimitProbeMaxWorkers = %d: step 1c sends at most 256 requests at once", RateLimitProbeMaxWorkers)
 	}
 }
+
+// The stream pages forward from its start, 500 lines a poll, so a window that opens before a
+// flood of the app's own lines spends the whole stream on them. On 2026-12-31 step 1c had logged
+// 5075 lines in the four minutes before step 4's marker, and three 20 s streams of 5m each ended
+// before reaching it (validate of b6f0221). The window starts just before the marked request.
+func TestLogStreamLookback_StartsJustBeforeTheMarkedRequest(t *testing.T) {
+	sent := time.Date(2026, 12, 31, 6, 57, 54, 0, time.UTC)
+	for _, c := range []struct {
+		now  time.Time
+		want string
+	}{
+		{sent, "30s"},
+		{sent.Add(1500 * time.Millisecond), "32s"},
+		{sent.Add(80 * time.Second), "110s"},
+	} {
+		if got := LogStreamLookback(sent, c.now); got != c.want {
+			t.Errorf("LogStreamLookback(sent, sent+%s) = %q, want %q", c.now.Sub(sent), got, c.want)
+		}
+	}
+}

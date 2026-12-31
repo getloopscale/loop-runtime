@@ -47,6 +47,7 @@ var _ = Describe("J-19 Runtime Logs Streaming", Label("live", "dogfood", "j19"),
 			Expect(err).ToNot(HaveOccurred())
 			Expect(status.URL).ToNot(BeEmpty())
 			marker := fmt.Sprintf("j19-%d", time.Now().UnixNano())
+			sent := time.Now()
 			code, err := CallApp(ctx, s.env.HTTPClient, status.URL, "/health?marker="+marker)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(code).To(Equal(http.StatusOK))
@@ -55,7 +56,7 @@ var _ = Describe("J-19 Runtime Logs Streaming", Label("live", "dogfood", "j19"),
 			Expect(WaitFor(ctx, "the line with "+marker+" on the log stream", 2*time.Minute, 2*time.Second, func(ctx context.Context) (bool, string) {
 				streamCtx, cancelStream := context.WithTimeout(ctx, 20*time.Second)
 				defer cancelStream()
-				found, err := s.engine.LogStreamHas(streamCtx, SampleProject, ProbeEnvironment, "5m", marker)
+				found, err := s.engine.LogStreamHas(streamCtx, SampleProject, ProbeEnvironment, LogStreamLookback(sent, time.Now()), marker)
 				if err != nil {
 					last = err.Error()
 				} else if !found {

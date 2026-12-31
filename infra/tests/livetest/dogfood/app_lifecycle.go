@@ -702,6 +702,20 @@ func (e *Engine) LogStreamHas(ctx context.Context, project, environment, since, 
 	return StreamHasLine(ctx, resp.Body, needle)
 }
 
+// LogStreamLookback is the since= of a log stream that looks for a line logged at sent: the time
+// since then, rounded up to the second, and 30 s more for the clocks of the host, the node and the
+// API. The stream pages forward from the start of its window, 500 lines a poll, so a window
+// of minutes spends a short stream on the lines the app logged before (on staging, 2026-12-31, a
+// 20 s stream delivered 4500 lines); one that starts just before the request reaches the line at once.
+func LogStreamLookback(sent, now time.Time) string {
+	elapsed := now.Sub(sent)
+	seconds := int64(elapsed / time.Second)
+	if elapsed%time.Second > 0 {
+		seconds++
+	}
+	return fmt.Sprintf("%ds", seconds+30)
+}
+
 // StreamHasLine reads a server-sent event stream until a line carries needle.
 // It reports false when the stream ends, or ctx does, without one.
 func StreamHasLine(ctx context.Context, stream io.Reader, needle string) (bool, error) {
