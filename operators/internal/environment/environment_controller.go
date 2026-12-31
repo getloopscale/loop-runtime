@@ -535,12 +535,38 @@ func (r *EnvironmentReconciler) deleteNamespace(ctx context.Context, env *loopru
 		// Not ours: never delete a namespace another tenant (or nobody) owns.
 		return true, nil
 	}
+	retiredByTheCell, err := r.retiredByTheCellOperator(ctx, cellID, ns)
+	if err != nil {
+		return false, fmt.Errorf("environment %s: %w", env.Name, err)
+	}
+	if retiredByTheCell {
+		// The cell operator's retirement removes it under the barrier once it proved the
+		// namespace empty; deleting it from here let the namespace controller remove the
+		// CellEnvironment first, and the delivery policies, whose parameter it is, then
+		// refused every delete left (#2030). Wait for the retirement.
+		return false, nil
+	}
 	if ns.DeletionTimestamp.IsZero() {
 		if err := runtimeClient.Delete(ctx, ns); err != nil && !errors.IsNotFound(err) {
 			return false, err
 		}
 	}
 	return false, nil
+}
+
+// retiredByTheCellOperator reports whether the namespace is the cell operator's to remove: the
+// cell delivers by operator, or the namespace carries the delivery label, which only the cell's
+// registry writer creates a namespace with. Either is enough, so a credential that changed
+// after the namespace was created never hands it back to core.
+func (r *EnvironmentReconciler) retiredByTheCellOperator(ctx context.Context, cellID string, ns *corev1.Namespace) (bool, error) {
+	if ns.Labels[LabelDeliveryNamespace] == "true" {
+		return true, nil
+	}
+	mode, err := r.cellDelivery(ctx, cellID)
+	if err != nil {
+		return false, err
+	}
+	return mode == loopruntimev1.CellDeliveryOperator, nil
 }
 
 // SetupEnvironmentControllerWithFactory registers the EnvironmentController.

@@ -35,14 +35,18 @@
 //	        ACTIVE; the public URL answers with the new marker, the first revision's root is
 //	        retired, and no IngressRoute on the preview entry point leads to a Service of the
 //	        retired instance (#1967)
+//	step 9  the team's deletion, asked for the customer's way (DELETE /api/v1/tenants/{id}),
+//	        ends within cellOperatorTeamDeletionTimeout, and the cell keeps no namespace of
+//	        the team: the cell operator's retirement proved the environment's namespace empty
+//	        and removed it. A deletion that hangs, as one did when core deleted the namespace
+//	        under the retirement (#2030), fails the round instead of piling up on the cell
 //
 // The outbox, the operations and the events are read as the platform's background role, in
 // read-only transactions (OpenDeliveryReader): no API route serves them to a tenant.
 //
-// What it leaves: nothing past the team's grace period. Its clean up asks for the deletion of
-// the team (DELETE /api/v1/tenants/{id}), the customer's path, and deletes its identity; it
-// does not wait for the grace period to run out, because the environment-deletion journey
-// follows a team's deletion to its end. It counts the live delivery environments of the cell
+// What it leaves: nothing. Step 9 deletes the team and follows the deletion to its end; the
+// clean up asks for it only when the round stopped before step 9, and deletes the identity.
+// It counts the live delivery environments of the cell
 // before it creates one and fails above liveDeliveryEnvironmentsCeiling, so deletions that do
 // not end are seen as an accumulation instead of filling the cell; it never deletes anything
 // outside the protocol.
@@ -71,7 +75,15 @@ const (
 	// package and deploys twice, rolls back and deletes, took 815 s at most (its entry in
 	// infra/validate/environments/staging-journey-durations.json); this is the group's entry
 	// there until a round measures it.
+	// Step 9 fits in it: the group took 421 s in the round of c2d2737a6 without it, and step 9
+	// waits at most cellOperatorTeamDeletionTimeout.
 	cellOperatorDeployBudget = 15 * time.Minute
+	// cellOperatorTeamDeletionTimeout bounds step 9: staging's grace period of two minutes
+	// (tenantDeletionGracePeriod in infra/helmfile/values/staging/loop-runtime-api.yaml.gotmpl),
+	// then the deletion of the project and the retirement of its environment on the cell. Not
+	// measured yet: until #2030 no such deletion ended. Step 9 logs how long it took; replace
+	// this with the longest of the first rounds and a margin.
+	cellOperatorTeamDeletionTimeout = 7 * time.Minute
 
 	// liveDeliveryEnvironmentsCeiling is how many live delivery environments the operator's
 	// cell may hold when the journey starts. Each round asks for its team's deletion, so a
@@ -107,6 +119,8 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 		identityID string
 		tenantID   string
 		marker     string
+		// Whether step 9 asked for the team's deletion.
+		teamDeletionAsked bool
 		// What steps 8 and 9 deploy and roll back.
 		secondMarker    string
 		secondReleaseID string
@@ -214,9 +228,9 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 				failures = append(failures, fmt.Errorf("close the outbox read: %w", err))
 			}
 		}
-		// The team goes the customer's way, before its owner: the deletion runs out its grace
-		// period after the journey, and the environment-deletion journey proves where it ends.
-		if engine != nil && tenantID != "" {
+		// The team goes the customer's way, before its owner. Step 9 asked for it and followed
+		// it to its end; a round that stopped before step 9 asks for it here.
+		if engine != nil && tenantID != "" && !teamDeletionAsked {
 			if _, err := engine.RequestTenantDeletion(cleanup, tenantID); err != nil {
 				failures = append(failures, fmt.Errorf("ask for the deletion of team %s: %w", tenantID, err))
 			}
@@ -503,6 +517,30 @@ var _ = Describe("Cell operator deploy", Ordered, Label("live", "dogfood", "cell
 		must("step 8: the IngressRoutes of "+namespace, err)
 		Expect(stale).To(BeEmpty(), "step 8: twins on the preview entry point lead to the retired instance's Services %v", retiring)
 		By("step 8: release " + secondReleaseID)
+	})
+
+	It("step 9: the team's deletion ends and the cell keeps no namespace of the team", func() {
+		Expect(namespace).ToNot(BeEmpty(), "step 9 needs the namespace of step 1")
+		request, err := engine.RequestTenantDeletion(ctx, tenantID)
+		must("step 9: ask for the deletion of team "+tenantID, err)
+		teamDeletionAsked = true
+		asked := time.Now()
+		By("step 9: the team's grace period ends at " + request.GraceUntil)
+		must("", WaitFor(ctx, "step 9: the deletion of team "+tenantID+" ends", cellOperatorTeamDeletionTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			status, err := engine.TenantDeletionStatus(ctx, tenantID)
+			if err != nil {
+				return false, err.Error()
+			}
+			if status != "deleted" {
+				return false, "status " + status
+			}
+			left, err := EnvironmentNamespaces(ctx, HostKubectl, cell, TenantLabelKey+"="+tenantID)
+			if err != nil {
+				return false, err.Error()
+			}
+			return len(left) == 0, fmt.Sprintf("deleted, and namespaces %v of the team are still on %s", left, cell)
+		}))
+		By(fmt.Sprintf("step 9: team %s deleted and its namespaces gone from %s %s after the request", tenantID, cell, time.Since(asked).Round(time.Second)))
 	})
 
 })

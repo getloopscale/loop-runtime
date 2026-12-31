@@ -1,0 +1,1 @@
+Deleting a project or a team whose environment runs on a cell that delivers by operator now ends: core leaves the environment's namespace to the cell operator's retirement. Before, core deleted the namespace itself, the delivery policies then refused every delete left in it, and the namespace stayed Terminating until the next rebuild (#2030)
