@@ -149,16 +149,21 @@ func (d *Deleter) Step(ctx context.Context, environment string, namespaces []loo
 		live[i] = n
 	}
 	for _, n := range live {
-		if n == nil || n.DeletionTimestamp != nil {
+		if n == nil {
 			continue
 		}
 		uid, rv := n.UID, n.ResourceVersion
-		// The cleanup admission admits the DELETE only for this name and UID on record.
+		// The cleanup admission admits the DELETE only for this name and UID on record, and the
+		// barrier the removal of the finalizer of a release in it (#1528). A namespace someone
+		// else is already deleting goes on record too, or its releases would keep it for ever.
 		if err := d.Writes.MarkDeleting(ctx, environment, n.Name, uid); err != nil {
 			if errors.Is(err, barrier.ErrNamespaceReplaced) {
 				return pending(ReasonNamespaceNotExclusive, "%v", err), nil
 			}
 			return Outcome{}, fmt.Errorf("put the deletion of namespace %s of %s on record: %w", n.Name, environment, err)
+		}
+		if n.DeletionTimestamp != nil {
+			continue
 		}
 		if err := d.Client.Delete(ctx, n, client.Preconditions{UID: &uid, ResourceVersion: &rv}); err != nil && !apierrors.IsNotFound(err) {
 			if apierrors.IsConflict(err) {

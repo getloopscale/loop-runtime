@@ -845,9 +845,10 @@ spec:
 ---
 # A namespace marked for cleanup never takes the delivery label, by anyone: it would open the
 # cell operator's writes in it again (loop-runtime-cell-operator-namespaces). And the cleanup
-# label is never added, removed or changed by an update: a namespace carries it only from the
-# operator's CREATE (#1249). The object selector matches an update
-# whose old or new namespace carries the label.
+# label is never added, removed or changed by an update, and no one but the cell operator
+# creates a namespace with it: a namespace carries it only from the operator's CREATE (#1249),
+# and the barrier lets a stale leader release the hold of such a namespace (#1528). The
+# object selector matches an update whose old or new namespace carries the label.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -862,13 +863,14 @@ spec:
     resourceRules:
       - apiGroups: [""]
         apiVersions: ["v1"]
-        operations: ["UPDATE"]
+        operations: ["CREATE", "UPDATE"]
         resources: ["namespaces", "namespaces/status", "namespaces/finalize"]
   validations:
     - expression: "!has(object.metadata.labels) || !('{{ .Values.cellDelivery.namespaceLabel }}' in object.metadata.labels)"
       message: "A namespace created again for cleanup never takes the delivery label."
       reason: Forbidden
     - expression: >-
+        request.operation == 'CREATE' ? request.userInfo.username == '{{ $operator }}' :
         has(oldObject.metadata.labels) && has(object.metadata.labels) &&
         'barrier.runtime.getloopscale.com/cleanup' in oldObject.metadata.labels &&
         'barrier.runtime.getloopscale.com/cleanup' in object.metadata.labels &&

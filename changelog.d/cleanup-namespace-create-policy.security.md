@@ -1,0 +1,1 @@
+Only the cell operator may create a namespace that already carries the label `barrier.runtime.getloopscale.com/cleanup`: the admission policy `loop-runtime-cleanup-namespaces-stay-closed` now covers CREATE as well as UPDATE. (#1998)

@@ -17,10 +17,14 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 )
 
 // WebhookName is the name the barrier webhook must have in its ValidatingWebhookConfiguration:
@@ -81,6 +85,8 @@ func parseFieldManager(manager string) (int64, string, error) {
 // Admitter puts an attempt on the record of its environment, or refuses it.
 type Admitter interface {
 	Admit(ctx context.Context, environment string, a Attempt) error
+	// Get reads the record of an environment from the API server, never from a cache.
+	Get(ctx context.Context, environment string) (Record, error)
 }
 
 // Resolver reads the record of an environment and ends its pending attempts on evidence.
@@ -108,6 +114,10 @@ type WebhookConfig struct {
 	// the proof of absence. SystemWebhook sends the barrier only those CREATEs.
 	System []string
 	Record Admitter
+	// Namespaces reads namespaces from the API server, never from a cache: a removal of a
+	// finalizer that names no attempt is admitted on the name and UID of its namespace as
+	// they are now (releaseOnRecord).
+	Namespaces client.Reader
 	// Evidence, when set, ends a pending CREATE when its object is deleted: the DELETE's
 	// admission carries the stored object, and its UID is the one only that CREATE gave it.
 	// cert-manager deletes the next private key Secret it created once the certificate is
@@ -307,8 +317,8 @@ const maxReview = 2*6*(3<<20) + 1<<20
 // failurePolicy Fail, sideEffects NoneOnDryRun, for CREATE and UPDATE of every kind the
 // operator writes: a write the webhook did not see is not on record.
 func Handler(cfg WebhookConfig) (http.Handler, error) {
-	if cfg.Writer == "" || cfg.Record == nil || cfg.Environment == nil {
-		return nil, errors.New("barrier: the webhook needs the writer's username, a record and an environment mapping")
+	if cfg.Writer == "" || cfg.Record == nil || cfg.Environment == nil || cfg.Namespaces == nil {
+		return nil, errors.New("barrier: the webhook needs the writer's username, a record, an environment mapping and a namespace reader")
 	}
 	// A controller's CREATE that adds no dependent passes on no record, so a system creator
 	// also listed as a controller would escape the fence.
@@ -448,16 +458,19 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 	if req.Operation != admissionv1.Create && req.Operation != admissionv1.Update {
 		return resp
 	}
-	if !controller && releasesOnly(req) && !namesAttempt(req) {
-		// Removing a finalizer ends something the operator decided on; stored late, it still
-		// only lets go what it decided to let go. The hold of a namespace is released this way
-		// once its environment is closed. A write that names an attempt (Writer.Apply of a
-		// revision that drops a finalizer) is that attempt's, and goes through the record.
-		return resp
-	}
 	// A dry run stores nothing, and the record is a side effect: the webhook is registered
 	// with sideEffects NoneOnDryRun and leaves the record alone.
 	if req.DryRun != nil && *req.DryRun {
+		return resp
+	}
+	if !controller && releasesOnly(req) && !namesAttempt(req) {
+		// A removal of a finalizer that names no attempt has no generation the record could
+		// fence: it is admitted only where its decision is already on record, in a state no
+		// later write takes back (#1528). A write that names an attempt (Writer.Apply of a
+		// revision that drops a finalizer) is that attempt's, and goes through the record.
+		if why := cfg.releaseOnRecord(ctx, req); why != "" {
+			return deny(req, why)
+		}
 		return resp
 	}
 	env, ok, err := cfg.Environment(ctx, req.Namespace)
@@ -516,6 +529,110 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 	}
 	resp.AuditAnnotations = map[string]string{key: a.ID}
 	return resp
+}
+
+// releaseOnRecord says why the operator's removal of a finalizer that names no attempt is
+// refused, or "" when it is one of three, each decided on record before it is sent:
+//   - HoldFinalizer of the hold in a namespace of the environment whose name and UID the
+//     drained record holds as released (Verifier's proof, MarkReleased);
+//   - HoldFinalizer of the hold in a namespace created again for cleanup: it carries
+//     CleanupLabel, which only the operator's CREATE sets and the cleanup admission admits only
+//     for a name the drained record marks for cleanup (Verifier.releaseLeft);
+//   - EnvironmentReleaseFinalizer of a release being deleted, in a namespace whose name and UID
+//     the drained record holds as deleting (envdeletion).
+//
+// A stale leader may send one of them after a newer generation took over, and the API server
+// may store it later still. Neither changes the answer: the phase only moves forward, Released,
+// Deleting and Cleanup only grow, a deletionTimestamp is never taken back, and a namespace
+// created again under the name has another UID, so what was admitted stays admissible. Any other
+// removal (the finalizer of an ownership root, a release that is not being deleted) must name
+// an attempt, which the record admits only for the current generation and keeps pending until
+// its write ends.
+func (cfg WebhookConfig) releaseOnRecord(ctx context.Context, req *admissionv1.AdmissionRequest) string {
+	removed, ok := removedFinalizer(req)
+	if !ok {
+		return "the operator removes more than one finalizer with no attempt: only the release of a hold or of a deleted release may name none"
+	}
+	resource := req.Resource
+	if req.RequestResource != nil {
+		resource = *req.RequestResource
+	}
+	hold := resource.Group == rbacv1.GroupName && resource.Resource == "rolebindings" && req.Name == HoldName && removed == HoldFinalizer
+	release := resource.Group == loopruntimev1.GroupVersion.Group && resource.Resource == "environmentreleases" &&
+		removed == loopruntimev1.EnvironmentReleaseFinalizer && beingDeleted(req)
+	if !hold && !release {
+		return fmt.Sprintf("the operator removes finalizer %q of %s %s/%s with no attempt: only the release of a hold or of a deleted release may name none",
+			removed, resource.Resource, req.Namespace, req.Name)
+	}
+	ns := &corev1.Namespace{}
+	if err := cfg.Namespaces.Get(ctx, client.ObjectKey{Name: req.Namespace}, ns); err != nil {
+		return fmt.Sprintf("read namespace %s: %v", req.Namespace, err)
+	}
+	if env := ns.Labels[CleanupLabel]; hold && env != "" {
+		r, err := cfg.Record.Get(ctx, env)
+		if err != nil {
+			return fmt.Sprintf("read the record of %s: %v", env, err)
+		}
+		if !slices.Contains(r.Cleanup, ns.Name) {
+			return fmt.Sprintf("namespace %s carries the cleanup label of %s and is not marked for cleanup on its record", ns.Name, env)
+		}
+		return ""
+	}
+	env := ns.Labels[EnvironmentLabel]
+	if env == "" {
+		return fmt.Sprintf("namespace %s belongs to no environment", ns.Name)
+	}
+	r, err := cfg.Record.Get(ctx, env)
+	if err != nil {
+		return fmt.Sprintf("read the record of %s: %v", env, err)
+	}
+	if !r.Drained() {
+		return fmt.Sprintf("the record of %s is %s with %d pending: a finalizer is removed with no attempt only once it is closed and drained", env, r.Phase, len(r.Pending))
+	}
+	marked, ok := r.ReleasedUID(ns.Name)
+	what := "release of the hold"
+	if release {
+		marked, ok = r.DeletingUID(ns.Name)
+		what = "deletion"
+	}
+	if !ok || marked != ns.UID {
+		return fmt.Sprintf("the record of %s has no %s of namespace %s of UID %s (on record: %q)", env, what, ns.Name, ns.UID, marked)
+	}
+	return ""
+}
+
+// removedFinalizer returns the one finalizer an update removes, if every entry it removes is
+// that one finalizer: a duplicated finalizer goes in one update, as its owner removes every
+// copy of it (releasesOnly has checked that the update adds none).
+func removedFinalizer(req *admissionv1.AdmissionRequest) (string, bool) {
+	var before, after struct {
+		Metadata struct {
+			Finalizers []string `json:"finalizers"`
+		} `json:"metadata"`
+	}
+	if json.Unmarshal(req.OldObject.Raw, &before) != nil || json.Unmarshal(req.Object.Raw, &after) != nil {
+		return "", false
+	}
+	left := slices.Clone(before.Metadata.Finalizers)
+	for _, f := range after.Metadata.Finalizers {
+		i := slices.Index(left, f)
+		if i < 0 {
+			return "", false
+		}
+		left = slices.Delete(left, i, i+1)
+	}
+	if len(left) == 0 || slices.ContainsFunc(left, func(f string) bool { return f != left[0] }) {
+		return "", false
+	}
+	return left[0], true
+}
+
+// beingDeleted reports whether the old object of an update carries a deletionTimestamp.
+func beingDeleted(req *admissionv1.AdmissionRequest) bool {
+	var old struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+	}
+	return json.Unmarshal(req.OldObject.Raw, &old) == nil && old.Metadata.DeletionTimestamp != nil
 }
 
 // namesAttempt reports whether a request's field manager names an attempt of the barrier.

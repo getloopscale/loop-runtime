@@ -119,6 +119,7 @@ func Handler(cfg Config, live client.Client) (http.Handler, error) {
 		System:      cfg.SystemCreators,
 		Record:      &barrier.Store{Client: live, Namespace: cfg.Namespace, Exempt: exempt, Admissible: roots.Admissible},
 		Evidence:    &barrier.Store{Client: live, Namespace: cfg.Namespace, Exempt: exempt},
+		Namespaces:  live,
 		Environment: EnvironmentOf(live),
 		References:  routes.References,
 	})

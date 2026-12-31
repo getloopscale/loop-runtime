@@ -148,9 +148,10 @@ func serveBarrier(t *testing.T) error {
 	operatorBase = rest.CopyConfig(u.Config())
 	exempt := barrier.ExemptNamespaces(effectsPlatform)
 	handler, err := barrier.Handler(barrier.WebhookConfig{
-		Writer:   effectsOperator,
-		Record:   &barrier.Store{Client: admin, Namespace: effectsPlatform, Exempt: exempt, Admissible: roots.Admissible},
-		Evidence: &barrier.Store{Client: admin, Namespace: effectsPlatform, Exempt: exempt},
+		Writer:     effectsOperator,
+		Record:     &barrier.Store{Client: admin, Namespace: effectsPlatform, Exempt: exempt, Admissible: roots.Admissible},
+		Namespaces: admin,
+		Evidence:   &barrier.Store{Client: admin, Namespace: effectsPlatform, Exempt: exempt},
 		Environment: func(ctx context.Context, ns string) (string, bool, error) {
 			n := &corev1.Namespace{}
 			if err := admin.Get(ctx, client.ObjectKey{Name: ns}, n); err != nil {

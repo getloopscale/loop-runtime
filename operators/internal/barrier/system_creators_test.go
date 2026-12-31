@@ -141,6 +141,7 @@ func TestHandlerRefusesAUserThatIsBothControllerAndSystem(t *testing.T) {
 		Controllers: []string{controllerName, systemCreatorName},
 		System:      []string{systemCreatorName},
 		Record:      &barrier.Store{Client: nil, Namespace: platformNamespace, Exempt: harnessExempt()},
+		Namespaces:  struct{ client.Reader }{},
 		Environment: func(context.Context, string) (string, bool, error) { return "", false, nil },
 	})
 	if err == nil || !strings.Contains(err.Error(), systemCreatorName) {

@@ -517,6 +517,19 @@ func TestApplyThatOnlyDropsAFinalizerGoesThroughTheRecord(t *testing.T) {
 			t.Errorf("drop the test's finalizer: %v", err)
 		}
 	})
+	// On the record's generation the drop is stored: it names its attempt, so it goes through
+	// the record and not the check of a removal that names none (#1528).
+	dropped := desired(env, "cm-dropped", map[string]any{"a": "1"})
+	dropped.SetFinalizers([]string{"example.io/dropped"})
+	if _, err := w.Apply(ctx, dropped, stableManager); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Apply(ctx, desired(env, "cm-dropped", map[string]any{"a": "1"}), stableManager); err != nil {
+		t.Fatalf("the apply that drops a finalizer on the record's generation: %v", err)
+	}
+	if f := liveConfigMap(t, env, "cm-dropped").GetFinalizers(); len(f) != 0 {
+		t.Fatalf("finalizers %v after the apply that drops them on the record's generation", f)
+	}
 	advanced := false
 	w.Client = afterUpdate{Client: w.Client, after: func() {
 		if advanced {
