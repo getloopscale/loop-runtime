@@ -95,7 +95,9 @@ func TestTheExporterServesPressureOnTheTunnelToTheStagingHostOnly(t *testing.T) 
 		t.Fatalf("exporter: %v\n%s", err, out)
 	}
 	args := readFile(t, filepath.Join(root, "etc/default/prometheus-node-exporter"))
-	for _, want := range []string{"--web.listen-address=10.78.0.2:9100", "--collector.disable-defaults", "--collector.pressure"} {
+	for _, want := range []string{"--web.listen-address=10.78.0.2:9100", "--collector.disable-defaults", "--collector.pressure",
+		// host2-gate.sh measures the pressure over the exporter's own clock, node_time_seconds.
+		"--collector.time"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("the exporter's arguments lack %s: %s", want, args)
 		}

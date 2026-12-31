@@ -472,7 +472,7 @@ exporter() {
   DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y -qq "prometheus-node-exporter=$NODE_EXPORTER_VERSION" >/dev/null ||
     fail "cannot install prometheus-node-exporter $NODE_EXPORTER_VERSION"
   install -d -m 755 "$ROOT/etc/default" "$ROOT/etc/systemd/system/prometheus-node-exporter.service.d"
-  printf 'ARGS="--web.listen-address=%s:%s --collector.disable-defaults --collector.pressure --collector.loadavg --collector.meminfo --collector.cpu --collector.diskstats"\n' \
+  printf 'ARGS="--web.listen-address=%s:%s --collector.disable-defaults --collector.pressure --collector.time --collector.loadavg --collector.meminfo --collector.cpu --collector.diskstats"\n' \
     "$ZONE_ADDRESS" "$NODE_EXPORTER_PORT" >"$ROOT/etc/default/prometheus-node-exporter"
   # The listen address exists only once the tunnel is up.
   cat >"$ROOT/etc/systemd/system/prometheus-node-exporter.service.d/50-zone-tunnel.conf" <<EOF
