@@ -584,6 +584,7 @@
 2	TestStagingReadsEveryChartRepositoryFromTheMirror	0.40
 2	TestStagingRunsTheCustomDomainFleetAgainstTheEmulator	0.18
 2	TestStagingRunsTheDeliveryAgentOnTheCellsWithAnIdentity	2.26
+2	TestStagingRunsThePausedResponderOnTheOperatorCellOnly	1.40
 2	TestStagingRunsTheReleaseOperatorOnTheCellsThatDeliverByOperator	0.32
 2	TestStagingSecretsClusterShipsItsLogsAndMetrics	0.24
 2	TestStagingServesTheBarrierOnTheCellsThatDeliverByOperator	0.35
