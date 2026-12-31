@@ -35,6 +35,12 @@
 #       loopscale-prod-k3s.service (CPUWeight and MemoryMin over the Docker engine's
 #       default), its configuration, and /etc/loopscale-prod/secrets (mode 700) for the
 #       files the owner writes.
+#   prod-host.sh reserve
+#       Production's pods keep PODS_MEMORY_LOW of memory under contention: kubepods.slice, where
+#       the kubelet runs them outside the unit's cgroup, gets MemoryLow by a drop-in, for the
+#       slice the kubelet makes at its next start, and at once on the running slice. The staging
+#       containers on the same machine are capped apart (infra/staging/zone-host/zone-host.sh
+#       isolate). install runs it.
 #   prod-host.sh firewall
 #       HTTPS (443/tcp) from Cloudflare's ranges (cloudflare-ips.txt) alone, each rule
 #       commented `loopscale-prod`. Nothing else opens: Traefik completes no handshake without
@@ -118,6 +124,10 @@ STORAGE_SIZE=32G
 STATE_DIRS=("$ROOT$DATA" "$ROOT$DATA.pre-disks" "$ROOT$POD_LOGS.pre-disks" "$ROOT/etc/rancher/k3s" "$ROOT/etc/rancher/node" "$ROOT/run/k3s" "$ROOT$DISKS")
 SECRETS="$ROOT/etc/loopscale-prod/secrets"
 UNITS="$ROOT/etc/systemd/system"
+# The pods' memory production keeps when the machine runs short: with the staging slice's
+# 14 GiB at most (zone-host.sh isolate), 8 GiB here leaves 9 of the 31 GiB to everything else.
+PODS_SLICE=kubepods.slice
+PODS_MEMORY_LOW=8G
 CGROUP="$ROOT/sys/fs/cgroup/system.slice/$UNIT/cgroup.procs"
 RULE_COMMENT=loopscale-prod
 # The rule earlier versions opened to the probe on the ops host, which now goes through
@@ -385,6 +395,17 @@ drop_pre_disks() {
   echo "prod-host.sh: removed $DATA.pre-disks and $POD_LOGS.pre-disks"
 }
 
+reserve() {
+  install -d -m 755 "$UNITS/$PODS_SLICE.d"
+  printf '# Written by infra/prod-host/prod-host.sh reserve.\n[Slice]\nMemoryLow=%s\n' "$PODS_MEMORY_LOW" \
+    >"$UNITS/$PODS_SLICE.d/50-loopscale-prod-reserve.conf"
+  systemctl daemon-reload
+  if systemctl is-active --quiet "$PODS_SLICE"; then
+    systemctl set-property --runtime "$PODS_SLICE" "MemoryLow=$PODS_MEMORY_LOW"
+  fi
+  echo "prod-host.sh: production's pods keep $PODS_MEMORY_LOW of memory ($PODS_SLICE)"
+}
+
 install_host() {
   check_cidrs
   install_binary
@@ -396,6 +417,7 @@ install_host() {
   systemctl daemon-reload
   systemctl enable --quiet "$UNIT"
   systemctl start "$UNIT"
+  reserve
   echo "prod-host.sh: k3s $K3S_VERSION runs as $UNIT"
 }
 
@@ -474,7 +496,8 @@ remove_rules() {
 uninstall() {
   stop_k3s
   systemctl disable --quiet "$UNIT" 2>/dev/null || true
-  rm -f "$UNITS/$UNIT"
+  rm -f "$UNITS/$UNIT" "$UNITS/$PODS_SLICE.d/50-loopscale-prod-reserve.conf"
+  rmdir "$UNITS/$PODS_SLICE.d" 2>/dev/null || true
   local unit
   for unit in "$(mount_unit "$POD_LOGS")" "$(mount_unit "$STORAGE")" "$(mount_unit "$DATA")"; do
     systemctl disable --now --quiet "$unit" 2>/dev/null || true
@@ -502,11 +525,12 @@ case "${1:-}" in
   stop) stop ;;
   drop-pre-disks) drop_pre_disks ;;
   install) install_host ;;
+  reserve) reserve ;;
   firewall) firewall ;;
   secrets) apply_secrets ;;
   data-plane-keys) data_plane_keys ;;
   diff) diff_release "${2:-}" ;;
   sync) core_helmfile "${2:-}" sync ;;
   uninstall) uninstall ;;
-  *) fail "usage: prod-host.sh check-cidrs|disks|stop|drop-pre-disks|install|firewall|secrets|data-plane-keys|diff <release>|sync <release>|uninstall" ;;
+  *) fail "usage: prod-host.sh check-cidrs|disks|stop|drop-pre-disks|install|reserve|firewall|secrets|data-plane-keys|diff <release>|sync <release>|uninstall" ;;
 esac
