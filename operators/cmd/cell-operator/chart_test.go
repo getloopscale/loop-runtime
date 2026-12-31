@@ -49,13 +49,11 @@ func barrierRegistrations(t *testing.T, args []string) []byte {
 	if err != nil {
 		t.Fatalf("the chart's arguments: %v", err)
 	}
-	port := int32(443)
 	regs, err := barrierserver.Registrations(barrierserver.Config{
 		Operator: cfg.operator, Controllers: cfg.controllers, SystemCreators: cfg.systemCreators,
 		ExclusionSystem: cfg.exclusionSystem, Namespace: cfg.platformNamespace, StartupNamespaces: cfg.startupNS,
 	}, func(path string) admissionregistrationv1.WebhookClientConfig {
-		return admissionregistrationv1.WebhookClientConfig{Service: &admissionregistrationv1.ServiceReference{
-			Namespace: cfg.platformNamespace, Name: "loop-runtime-barrier", Path: &path, Port: &port}}
+		return barrierserver.ServiceClient(cfg.platformNamespace, path)
 	})
 	if err != nil {
 		t.Fatal(err)

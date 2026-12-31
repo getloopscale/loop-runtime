@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/tools/events"
@@ -136,6 +137,10 @@ type Applier struct {
 	// nil is time.Now.
 	RouteDeadline time.Duration
 	Now           func() time.Time
+	// Scale certifies the scale chain of each workload the canonical ScaledObject scales: its
+	// pause, in a revision that pauses it, and its floor otherwise. Nil certifies nothing, so
+	// such a workload is never Ready nor Paused.
+	Scale ScaleCertifier
 }
 
 // Environment is the name of a release's environment in the barrier's record.
@@ -238,6 +243,12 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	// write the proof has to account for, and a record a pass before this one opened without
 	// it gets it here first (backfill).
 	if err := w.HoldAll(ctx, namespaces, a.Operator); err != nil {
+		return reconcile.Result{}, err
+	}
+	// The platform Services a route may lead to are there before any route of the revision.
+	if err := a.platformServices(ctx, w, release); errors.Is(err, ErrPlatformServiceTaken) {
+		return a.stall(ctx, release, ReasonObjectNotOwned, err)
+	} else if err != nil {
 		return reconcile.Result{}, err
 	}
 	components := rootComponentsOf(snap)
@@ -408,12 +419,46 @@ func (a *Applier) applyObjects(ctx context.Context, w *barrier.Writer, release *
 		if err != nil {
 			return passEnd{stall: ReasonObjectInvalid, cause: err}, nil, nil
 		}
+		// A root the canonical ScaledObject scales is created by the scale chain, paused from
+		// its CREATE when the revision pauses it (scalebounds.Chain.CreateRoot).
+		switch created, err := a.createRoot(ctx, w, release, obj, o, objects, scaled, owners); {
+		case errors.Is(err, errObjectInvalid), apierrors.IsInvalid(err):
+			return passEnd{stall: ReasonObjectInvalid, cause: err}, nil, nil
+		case errors.Is(err, barrier.ErrAttemptPending):
+			return passEnd{requeue: pendingRetry}, nil, nil
+		case apierrors.IsAlreadyExists(err), apierrors.IsConflict(err):
+			// Another write took the name since the read: read and decide again, at once.
+			return passEnd{requeue: nextStep}, nil, nil
+		case err != nil:
+			return passEnd{}, nil, err
+		case created:
+			applied[o.Root] = append(applied[o.Root], obj)
+			continue
+		}
+		_, declared, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "replicas")
 		if err := a.leaveReplicas(ctx, obj, o.Root, scaled); err != nil {
 			return passEnd{}, nil, err
 		}
 		applied[o.Root] = append(applied[o.Root], obj.DeepCopy())
 		root := owners[o.Root]
-		owned := barrier.Expect(func(live *unstructured.Unstructured) error { return ownedByRoot(live, root) })
+		// Replicas the apply keeps from its own read hold only on the read the apply is
+		// conditional on: a scale written in between is the autoscaler's, and the apply must
+		// read and decide again rather than take it back.
+		kept, keeps, _ := unstructured.NestedInt64(obj.Object, "spec", "replicas")
+		keeps = keeps && !declared && obj.GetKind() == "Deployment"
+		owned := barrier.Expect(func(live *unstructured.Unstructured) error {
+			if err := ownedByRoot(live, root); err != nil || !keeps {
+				return err
+			}
+			dep := &appsv1.Deployment{}
+			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(live.Object, dep); err != nil {
+				return err
+			}
+			if err := celldelivery.KeepsReplicas(dep, kept); err != nil {
+				return fmt.Errorf("%w: %w", barrier.ErrApplyConflict, err)
+			}
+			return nil
+		})
 		_, err = w.Apply(ctx, obj, FieldManagerObjects, owned)
 		if err := a.resolve(ctx, env, err); err != nil {
 			return passEnd{}, nil, err
