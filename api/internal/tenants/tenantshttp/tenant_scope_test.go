@@ -57,7 +57,7 @@ func adminDeletionRequest(method, path string) *http.Request {
 
 func TestAnAdminDeletesAnotherTenantInThatTenantsScope(t *testing.T) {
 	store := &scopeRecordingDeletionStore{}
-	h := NewTenantHandler(store, slog.Default(), func(k string) bool { return k == "k" }, 24*time.Hour)
+	h := NewTenantHandler(store, slog.Default(), func(k string) bool { return k == "k" }, 24*time.Hour).WithScheduler(schedulerFor(store))
 	w := httptest.NewRecorder()
 
 	h.Delete(w, adminDeletionRequest(http.MethodDelete, "/api/v1/tenants/tn-target"))
@@ -72,7 +72,7 @@ func TestAnAdminDeletesAnotherTenantInThatTenantsScope(t *testing.T) {
 
 func TestAnAdminRestoresAnotherTenantInThatTenantsScope(t *testing.T) {
 	store := &scopeRecordingDeletionStore{}
-	h := NewTenantHandler(store, slog.Default(), func(k string) bool { return k == "k" }, 24*time.Hour)
+	h := NewTenantHandler(store, slog.Default(), func(k string) bool { return k == "k" }, 24*time.Hour).WithScheduler(schedulerFor(store))
 	w := httptest.NewRecorder()
 
 	h.Restore(w, adminDeletionRequest(http.MethodPost, "/api/v1/tenants/tn-target/restore"))

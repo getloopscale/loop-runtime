@@ -129,7 +129,8 @@ WHERE tenant_id = $1 AND state = 'pending' AND NOT force AND grace_until > now()
 -- Returns the pending deletion record for a tenant, or pgx.ErrNoRows
 -- when none exists (wrapper maps ErrNoRows → (nil, nil) per legacy
 -- contract).
-SELECT tenant_id, requested_at, requested_by, reason, grace_until, force, attempt_count, state, started_at
+SELECT tenant_id, requested_at, requested_by, reason, grace_until, force, attempt_count, state, started_at,
+       last_error, last_error_code, last_error_kind, last_error_at
 FROM tenants_pending_deletion
 WHERE tenant_id = $1;
 
@@ -168,7 +169,8 @@ WHERE tenant_id = @tenant_id AND state = 'deleting' AND lease_token = @lease_tok
 -- Ends an attempt that has more to do: records why and when to look again, and releases the
 -- lease. A worker whose lease was taken over changes nothing.
 UPDATE tenants_pending_deletion
-SET last_error = @last_error, last_error_at = now(), next_attempt_at = @next_attempt_at,
+SET last_error = @last_error, last_error_code = @last_error_code, last_error_kind = @last_error_kind,
+    last_error_at = now(), next_attempt_at = @next_attempt_at,
     lease_until = NULL, lease_token = NULL
 WHERE tenant_id = @tenant_id AND state = 'deleting' AND lease_token = @lease_token;
 
@@ -203,11 +205,30 @@ WHERE s.tenant_id = @tenant_id AND s.account_id = o.account_id;
 
 -- name: CountLiveStripeSubscriptionsOfTenant :one
 -- After MoveAccountSubscriptionOffTenant: a subscription still under the team is the one of
--- an Account with no other team. One that Stripe still bills must be cancelled first, or the
--- purge would remove the platform's record of a subscription that keeps charging.
-SELECT count(*)::bigint FROM subscriptions
+-- an Account with no other team. One that Stripe still bills must end first, or the purge
+-- would remove the platform's record of a subscription that keeps charging: ending counts
+-- those the customer cancelled at the end of their period (#2002), which end on their own.
+SELECT count(*)::bigint AS live,
+       count(*) FILTER (WHERE cancel_at_period_end)::bigint AS ending
+FROM subscriptions
 WHERE tenant_id = @tenant_id AND stripe_subscription_id IS NOT NULL AND stripe_subscription_id <> ''
   AND status NOT IN ('canceled', 'incomplete_expired');
+
+-- name: CountBillableUnreportedUsage :one
+-- Usage of the team not yet reported to Stripe that its Account's subscription can still
+-- bill: a live subscription with a Stripe item. The console's reporter finds a record's
+-- subscription through its team, so the purge waits for these (#2002).
+SELECT count(*)::bigint FROM usage_records ur
+JOIN tenants t ON t.id = ur.tenant_id
+JOIN subscriptions s ON s.account_id = t.account_id
+WHERE ur.tenant_id = @tenant_id AND NOT ur.reported_to_stripe AND ur.quantity > 0
+  AND s.stripe_subscription_item_id IS NOT NULL AND s.stripe_subscription_item_id <> ''
+  AND s.status NOT IN ('canceled', 'incomplete_expired');
+
+-- name: CountUnreportedUsage :one
+-- The team's usage never reported to Stripe, which the purge removes once nothing can bill it.
+SELECT count(*)::bigint FROM usage_records
+WHERE tenant_id = @tenant_id AND NOT reported_to_stripe AND quantity > 0;
 
 -- name: PurgeTenantUsageRecords :execrows
 -- The tenant's usage records, whose foreign key to tenants restricts the tenant's delete.
@@ -233,3 +254,34 @@ SELECT count(*)::bigint FROM projects WHERE tenant_id = @tenant_id;
 
 -- name: ListTenantProjectsForDeletion :many
 SELECT id, name FROM projects WHERE tenant_id = @tenant_id ORDER BY name;
+
+-- tenantpredicate:exempt
+-- name: IsLastTeamOfLiveSubscription :one
+-- Whether deleting the team would leave its Account's Stripe subscription billing with no team:
+-- the subscription still bills and will go on (a Stripe subscription neither cancelled nor set
+-- to end with its period) and every other team of
+-- the Account is being deleted too. Runs on the worker's pool: the request's tenant scope sees
+-- neither the Account's other teams nor a subscription opened under one of them (#2002).
+SELECT EXISTS (
+    SELECT 1 FROM tenants t
+    JOIN subscriptions s ON s.account_id = t.account_id
+    WHERE t.id = @tenant_id
+      AND s.stripe_subscription_id IS NOT NULL AND s.stripe_subscription_id <> ''
+      AND s.status NOT IN ('canceled', 'incomplete_expired')
+      AND NOT s.cancel_at_period_end
+      AND NOT EXISTS (
+          SELECT 1 FROM tenants o
+          WHERE o.account_id = t.account_id AND o.id <> t.id
+            AND NOT EXISTS (SELECT 1 FROM tenants_pending_deletion p WHERE p.tenant_id = o.id)
+      )
+)::boolean;
+
+-- tenantpredicate:exempt
+-- name: GetTenantAccountID :one
+SELECT account_id FROM tenants WHERE id = @tenant_id;
+
+-- name: LockAccountForTenantDeletion :exec
+-- Serializes the deletion requests of one Account's teams (#2002): each reads whether its team
+-- is the Account's last and records its request under this transaction lock, so two teams of
+-- one Account deleted at once cannot both find the other still there.
+SELECT pg_advisory_xact_lock(hashtext('tenant-deletion-account:' || @account_id::text));

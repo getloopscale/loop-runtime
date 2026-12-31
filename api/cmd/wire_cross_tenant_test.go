@@ -12,6 +12,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
+	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/server"
 )
 
@@ -74,6 +75,20 @@ func TestTheAdminSurfaceIsWiredOnTheCrossTenantPool(t *testing.T) {
 
 	if sc.Admin.Evictor == nil || sc.Admin.Pinner == nil || sc.Admin.ReleaseInspector == nil {
 		t.Fatalf("admin surface = %+v; want evict, pin and inspect wired from the cross-tenant pool alone", sc.Admin)
+	}
+	// Without the scheduler DELETE /api/v1/tenants/{id} schedules nothing (#2002).
+	if sc.TenantDeletionScheduler == nil {
+		t.Fatal("no tenant deletion scheduler: every team deletion would be refused")
+	}
+}
+
+// A team's deletion reads the Account's other teams and its subscription, which the request's
+// tenant scope hides (#2002).
+func TestTheTenantDeletionSchedulerRunsOnTheCrossTenantPool(t *testing.T) {
+	_, err := newTenantDeletionScheduler(crossTenantMarker{}).ScheduleDeletion(context.Background(), ports.DeletionRequest{TenantID: "tn-a"})
+
+	if err == nil || !strings.Contains(err.Error(), "crossTenantMarker") {
+		t.Fatalf("deletion scheduler went to %v; want the cross-tenant pool", err)
 	}
 }
 

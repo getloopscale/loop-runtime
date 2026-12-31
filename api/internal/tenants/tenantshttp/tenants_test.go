@@ -65,7 +65,7 @@ func (f *fakeTenantDeletionStore) CountProjects(_ context.Context, _ string) (in
 
 func TestTenants_Delete_HappyPath(t *testing.T) {
 	store := &fakeTenantDeletionStore{}
-	h := NewTenantHandler(store, slog.Default(), noAdminKey, 24*time.Hour)
+	h := NewTenantHandler(store, slog.Default(), noAdminKey, 24*time.Hour).WithScheduler(schedulerFor(store))
 
 	req := httptest.NewRequest(http.MethodDelete, "/api/v1/tenants/tn-test-123", nil)
 	req = routestest.WithAuth(req, routestest.DefaultUserContext())
@@ -128,7 +128,7 @@ func TestTenants_Delete_AuthorizationMatrix(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			h := NewTenantHandler(&fakeTenantDeletionStore{}, slog.Default(), noAdminKey, 24*time.Hour)
+			h := NewTenantHandler(&fakeTenantDeletionStore{}, slog.Default(), noAdminKey, 24*time.Hour).WithScheduler(schedulerFor(&fakeTenantDeletionStore{}))
 			req := httptest.NewRequest(http.MethodDelete, "/api/v1/tenants/"+c.tenantID, nil)
 			if c.setupAuth != nil {
 				req = c.setupAuth(req)
@@ -144,7 +144,7 @@ func TestTenants_Delete_AuthorizationMatrix(t *testing.T) {
 }
 
 func TestTenants_Delete_ForceRequiresAdmin(t *testing.T) {
-	h := NewTenantHandler(&fakeTenantDeletionStore{}, slog.Default(), noAdminKey, 24*time.Hour)
+	h := NewTenantHandler(&fakeTenantDeletionStore{}, slog.Default(), noAdminKey, 24*time.Hour).WithScheduler(schedulerFor(&fakeTenantDeletionStore{}))
 
 	req := httptest.NewRequest(http.MethodDelete, "/api/v1/tenants/tn-test-123?force=true", nil)
 	req = routestest.WithAuth(req, routestest.DefaultUserContext())
@@ -166,7 +166,7 @@ func TestTenants_Restore_HappyPath(t *testing.T) {
 			GraceUntil: &grace,
 		},
 	}
-	h := NewTenantHandler(store, slog.Default(), noAdminKey, 24*time.Hour)
+	h := NewTenantHandler(store, slog.Default(), noAdminKey, 24*time.Hour).WithScheduler(schedulerFor(store))
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tn-test-123/restore", nil)
 	req = routestest.WithAuth(req, routestest.DefaultUserContext())
@@ -182,7 +182,7 @@ func TestTenants_Restore_HappyPath(t *testing.T) {
 
 func TestTenants_Restore_NoPendingDeletion(t *testing.T) {
 	store := &fakeTenantDeletionStore{record: nil}
-	h := NewTenantHandler(store, slog.Default(), noAdminKey, 24*time.Hour)
+	h := NewTenantHandler(store, slog.Default(), noAdminKey, 24*time.Hour).WithScheduler(schedulerFor(store))
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tn-test-123/restore", nil)
 	req = routestest.WithAuth(req, routestest.DefaultUserContext())
@@ -204,7 +204,7 @@ func TestTenants_Restore_GraceExpired(t *testing.T) {
 			GraceUntil: &expired,
 		},
 	}
-	h := NewTenantHandler(store, slog.Default(), noAdminKey, 24*time.Hour)
+	h := NewTenantHandler(store, slog.Default(), noAdminKey, 24*time.Hour).WithScheduler(schedulerFor(store))
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tn-test-123/restore", nil)
 	req = routestest.WithAuth(req, routestest.DefaultUserContext())
@@ -219,7 +219,7 @@ func TestTenants_Restore_GraceExpired(t *testing.T) {
 }
 
 func TestTenants_Restore_Unauthenticated(t *testing.T) {
-	h := NewTenantHandler(&fakeTenantDeletionStore{}, slog.Default(), noAdminKey, 24*time.Hour)
+	h := NewTenantHandler(&fakeTenantDeletionStore{}, slog.Default(), noAdminKey, 24*time.Hour).WithScheduler(schedulerFor(&fakeTenantDeletionStore{}))
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tn-test-123/restore", nil)
 	req = routestest.WithChiParam(req, "id", "tn-test-123")
@@ -233,7 +233,7 @@ func TestTenants_Restore_Unauthenticated(t *testing.T) {
 }
 
 func TestTenants_Restore_CrossTenantDenied(t *testing.T) {
-	h := NewTenantHandler(&fakeTenantDeletionStore{}, slog.Default(), noAdminKey, 24*time.Hour)
+	h := NewTenantHandler(&fakeTenantDeletionStore{}, slog.Default(), noAdminKey, 24*time.Hour).WithScheduler(schedulerFor(&fakeTenantDeletionStore{}))
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tn-other-tenant/restore", nil)
 	req = routestest.WithAuth(req, routestest.DefaultUserContext())
@@ -254,7 +254,7 @@ func TestTenants_Restore_CrossTenantDenied(t *testing.T) {
 // compares the key value against the configured key in constant time.
 func TestTenants_Delete_RejectsUnvalidatedAdminKey(t *testing.T) {
 	store := &fakeTenantDeletionStore{}
-	h := NewTenantHandler(store, slog.Default(), noAdminKey, 24*time.Hour)
+	h := NewTenantHandler(store, slog.Default(), noAdminKey, 24*time.Hour).WithScheduler(schedulerFor(store))
 
 	// No admin key is configured, so the admin-key check MUST refuse any
 	// input, including the attacker's garbage value.
@@ -276,7 +276,7 @@ func TestTenants_Restore_RejectsUnvalidatedAdminKey(t *testing.T) {
 	store := &fakeTenantDeletionStore{
 		record: &DeletionRecord{TenantID: "tn-victim-tenant", RequestedAt: time.Now()},
 	}
-	h := NewTenantHandler(store, slog.Default(), noAdminKey, 24*time.Hour)
+	h := NewTenantHandler(store, slog.Default(), noAdminKey, 24*time.Hour).WithScheduler(schedulerFor(store))
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tn-victim-tenant/restore", nil)
 	req = routestest.WithAuth(req, routestest.DefaultUserContext())
@@ -298,7 +298,7 @@ var noAdminKey = auth.NewAuthenticator(auth.Config{}).ValidateAdminAPIKey
 // check refuses garbage, not the operator.
 func TestTenants_Delete_AcceptsTheConfiguredAdminKeyAcrossTenants(t *testing.T) {
 	adminKey := auth.NewAuthenticator(auth.Config{AdminAPIKey: "the-admin-key"}).ValidateAdminAPIKey
-	h := NewTenantHandler(&fakeTenantDeletionStore{}, slog.Default(), adminKey, 24*time.Hour)
+	h := NewTenantHandler(&fakeTenantDeletionStore{}, slog.Default(), adminKey, 24*time.Hour).WithScheduler(schedulerFor(&fakeTenantDeletionStore{}))
 
 	req := httptest.NewRequest(http.MethodDelete, "/api/v1/tenants/tn-other-tenant", nil)
 	req = routestest.WithAuth(req, routestest.DefaultUserContext())
@@ -311,4 +311,14 @@ func TestTenants_Delete_AcceptsTheConfiguredAdminKeyAcrossTenants(t *testing.T) 
 	if w.Code == http.StatusForbidden {
 		t.Fatalf("the configured admin key was refused for a cross-tenant delete: %s", w.Body.String())
 	}
+}
+
+// storeScheduler records every request in its store, as the scheduler does for a team that is
+// not the last of a live subscription.
+type storeScheduler struct{ store TenantDeletionStore }
+
+func schedulerFor(store TenantDeletionStore) storeScheduler { return storeScheduler{store} }
+
+func (s storeScheduler) ScheduleDeletion(ctx context.Context, req DeletionRequest) (*DeletionRecord, error) {
+	return s.store.RequestDeletion(ctx, req)
 }

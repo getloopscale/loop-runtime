@@ -1192,6 +1192,14 @@ paths:
       responses:
         '200':
           description: soft-delete a tenant
+        '409':
+          description: >-
+            the team is the last of its account and the account's Stripe subscription is still
+            active and not cancelled (LAST_TEAM_HAS_LIVE_SUBSCRIPTION); cancel it under
+            Settings > Billing first. A subscription cancelled at the end of its period is
+            accepted, and the team is removed once it ends
+        '503':
+          description: the account's billing could not be read, and nothing was scheduled (PLATFORM_DEGRADED)
   /api/v1/tenants/{id}/restore:
     parameters:
     - name: id
@@ -1228,7 +1236,11 @@ paths:
         one, since the team's members no longer exist).
       responses:
         '200':
-          description: "the deletion: id, status, requested_at, grace_until, started_at, projects_remaining, completed_at"
+          description: >-
+            the deletion: id, status, requested_at, grace_until, started_at, projects_remaining,
+            completed_at, and what the last attempt stopped at, as last_error (a failure retried
+            with backoff) or waiting_for (something that ends on its own), each with kind, code,
+            message and at
         '404':
           description: the team has no deletion (NO_DELETION)
   /api/v1/webhooks/github:

@@ -74,7 +74,7 @@ func (s *fakeTenantDeletionStore) CountProjects(_ context.Context, tenantID stri
 }
 
 func setupTenantRouter(store tenantshttp.TenantDeletionStore) *chi.Mux {
-	handler := tenantshttp.NewTenantHandler(store, slog.Default(), func(string) bool { return false }, 24*time.Hour)
+	handler := tenantshttp.NewTenantHandler(store, slog.Default(), func(string) bool { return false }, 24*time.Hour).WithScheduler(&fakeScheduler{store: store})
 	r := chi.NewRouter()
 	r.Delete("/api/v1/tenants/{id}", handler.Delete)
 	r.Post("/api/v1/tenants/{id}/restore", handler.Restore)

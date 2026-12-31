@@ -254,20 +254,47 @@ func (q *Queries) ClaimDueTenantDeletions(ctx context.Context, db DBTX, arg Clai
 	return items, nil
 }
 
+const countBillableUnreportedUsage = `-- name: CountBillableUnreportedUsage :one
+SELECT count(*)::bigint FROM usage_records ur
+JOIN tenants t ON t.id = ur.tenant_id
+JOIN subscriptions s ON s.account_id = t.account_id
+WHERE ur.tenant_id = $1 AND NOT ur.reported_to_stripe AND ur.quantity > 0
+  AND s.stripe_subscription_item_id IS NOT NULL AND s.stripe_subscription_item_id <> ''
+  AND s.status NOT IN ('canceled', 'incomplete_expired')
+`
+
+// Usage of the team not yet reported to Stripe that its Account's subscription can still
+// bill: a live subscription with a Stripe item. The console's reporter finds a record's
+// subscription through its team, so the purge waits for these (#2002).
+func (q *Queries) CountBillableUnreportedUsage(ctx context.Context, db DBTX, tenantID string) (int64, error) {
+	row := db.QueryRow(ctx, countBillableUnreportedUsage, tenantID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countLiveStripeSubscriptionsOfTenant = `-- name: CountLiveStripeSubscriptionsOfTenant :one
-SELECT count(*)::bigint FROM subscriptions
+SELECT count(*)::bigint AS live,
+       count(*) FILTER (WHERE cancel_at_period_end)::bigint AS ending
+FROM subscriptions
 WHERE tenant_id = $1 AND stripe_subscription_id IS NOT NULL AND stripe_subscription_id <> ''
   AND status NOT IN ('canceled', 'incomplete_expired')
 `
 
+type CountLiveStripeSubscriptionsOfTenantRow struct {
+	Live   int64 `json:"live"`
+	Ending int64 `json:"ending"`
+}
+
 // After MoveAccountSubscriptionOffTenant: a subscription still under the team is the one of
-// an Account with no other team. One that Stripe still bills must be cancelled first, or the
-// purge would remove the platform's record of a subscription that keeps charging.
-func (q *Queries) CountLiveStripeSubscriptionsOfTenant(ctx context.Context, db DBTX, tenantID string) (int64, error) {
+// an Account with no other team. One that Stripe still bills must end first, or the purge
+// would remove the platform's record of a subscription that keeps charging: ending counts
+// those the customer cancelled at the end of their period (#2002), which end on their own.
+func (q *Queries) CountLiveStripeSubscriptionsOfTenant(ctx context.Context, db DBTX, tenantID string) (CountLiveStripeSubscriptionsOfTenantRow, error) {
 	row := db.QueryRow(ctx, countLiveStripeSubscriptionsOfTenant, tenantID)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
+	var i CountLiveStripeSubscriptionsOfTenantRow
+	err := row.Scan(&i.Live, &i.Ending)
+	return i, err
 }
 
 const countTenantCustomDomains = `-- name: CountTenantCustomDomains :one
@@ -295,15 +322,31 @@ func (q *Queries) CountTenantProjects(ctx context.Context, db DBTX, tenantID str
 	return column_1, err
 }
 
+const countUnreportedUsage = `-- name: CountUnreportedUsage :one
+SELECT count(*)::bigint FROM usage_records
+WHERE tenant_id = $1 AND NOT reported_to_stripe AND quantity > 0
+`
+
+// The team's usage never reported to Stripe, which the purge removes once nothing can bill it.
+func (q *Queries) CountUnreportedUsage(ctx context.Context, db DBTX, tenantID string) (int64, error) {
+	row := db.QueryRow(ctx, countUnreportedUsage, tenantID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const deferTenantDeletion = `-- name: DeferTenantDeletion :execrows
 UPDATE tenants_pending_deletion
-SET last_error = $1, last_error_at = now(), next_attempt_at = $2,
+SET last_error = $1, last_error_code = $2, last_error_kind = $3,
+    last_error_at = now(), next_attempt_at = $4,
     lease_until = NULL, lease_token = NULL
-WHERE tenant_id = $3 AND state = 'deleting' AND lease_token = $4
+WHERE tenant_id = $5 AND state = 'deleting' AND lease_token = $6
 `
 
 type DeferTenantDeletionParams struct {
 	LastError     *string            `json:"last_error"`
+	LastErrorCode *string            `json:"last_error_code"`
+	LastErrorKind *string            `json:"last_error_kind"`
 	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
 	TenantID      string             `json:"tenant_id"`
 	LeaseToken    pgtype.UUID        `json:"lease_token"`
@@ -314,6 +357,8 @@ type DeferTenantDeletionParams struct {
 func (q *Queries) DeferTenantDeletion(ctx context.Context, db DBTX, arg DeferTenantDeletionParams) (int64, error) {
 	result, err := db.Exec(ctx, deferTenantDeletion,
 		arg.LastError,
+		arg.LastErrorCode,
+		arg.LastErrorKind,
 		arg.NextAttemptAt,
 		arg.TenantID,
 		arg.LeaseToken,
@@ -325,21 +370,26 @@ func (q *Queries) DeferTenantDeletion(ctx context.Context, db DBTX, arg DeferTen
 }
 
 const getPendingDeletion = `-- name: GetPendingDeletion :one
-SELECT tenant_id, requested_at, requested_by, reason, grace_until, force, attempt_count, state, started_at
+SELECT tenant_id, requested_at, requested_by, reason, grace_until, force, attempt_count, state, started_at,
+       last_error, last_error_code, last_error_kind, last_error_at
 FROM tenants_pending_deletion
 WHERE tenant_id = $1
 `
 
 type GetPendingDeletionRow struct {
-	TenantID     string             `json:"tenant_id"`
-	RequestedAt  pgtype.Timestamptz `json:"requested_at"`
-	RequestedBy  string             `json:"requested_by"`
-	Reason       string             `json:"reason"`
-	GraceUntil   pgtype.Timestamptz `json:"grace_until"`
-	Force        bool               `json:"force"`
-	AttemptCount int32              `json:"attempt_count"`
-	State        string             `json:"state"`
-	StartedAt    pgtype.Timestamptz `json:"started_at"`
+	TenantID      string             `json:"tenant_id"`
+	RequestedAt   pgtype.Timestamptz `json:"requested_at"`
+	RequestedBy   string             `json:"requested_by"`
+	Reason        string             `json:"reason"`
+	GraceUntil    pgtype.Timestamptz `json:"grace_until"`
+	Force         bool               `json:"force"`
+	AttemptCount  int32              `json:"attempt_count"`
+	State         string             `json:"state"`
+	StartedAt     pgtype.Timestamptz `json:"started_at"`
+	LastError     *string            `json:"last_error"`
+	LastErrorCode *string            `json:"last_error_code"`
+	LastErrorKind *string            `json:"last_error_kind"`
+	LastErrorAt   pgtype.Timestamptz `json:"last_error_at"`
 }
 
 // Returns the pending deletion record for a tenant, or pgx.ErrNoRows
@@ -358,8 +408,24 @@ func (q *Queries) GetPendingDeletion(ctx context.Context, db DBTX, tenantID stri
 		&i.AttemptCount,
 		&i.State,
 		&i.StartedAt,
+		&i.LastError,
+		&i.LastErrorCode,
+		&i.LastErrorKind,
+		&i.LastErrorAt,
 	)
 	return i, err
+}
+
+const getTenantAccountID = `-- name: GetTenantAccountID :one
+SELECT account_id FROM tenants WHERE id = $1
+`
+
+// tenantpredicate:exempt
+func (q *Queries) GetTenantAccountID(ctx context.Context, db DBTX, tenantID string) (string, error) {
+	row := db.QueryRow(ctx, getTenantAccountID, tenantID)
+	var account_id string
+	err := row.Scan(&account_id)
+	return account_id, err
 }
 
 const getTenantSlug = `-- name: GetTenantSlug :one
@@ -461,6 +527,35 @@ func (q *Queries) InsertTenantTombstone(ctx context.Context, db DBTX, arg Insert
 	return i, err
 }
 
+const isLastTeamOfLiveSubscription = `-- name: IsLastTeamOfLiveSubscription :one
+SELECT EXISTS (
+    SELECT 1 FROM tenants t
+    JOIN subscriptions s ON s.account_id = t.account_id
+    WHERE t.id = $1
+      AND s.stripe_subscription_id IS NOT NULL AND s.stripe_subscription_id <> ''
+      AND s.status NOT IN ('canceled', 'incomplete_expired')
+      AND NOT s.cancel_at_period_end
+      AND NOT EXISTS (
+          SELECT 1 FROM tenants o
+          WHERE o.account_id = t.account_id AND o.id <> t.id
+            AND NOT EXISTS (SELECT 1 FROM tenants_pending_deletion p WHERE p.tenant_id = o.id)
+      )
+)::boolean
+`
+
+// tenantpredicate:exempt
+// Whether deleting the team would leave its Account's Stripe subscription billing with no team:
+// the subscription still bills and will go on (a Stripe subscription neither cancelled nor set
+// to end with its period) and every other team of
+// the Account is being deleted too. Runs on the worker's pool: the request's tenant scope sees
+// neither the Account's other teams nor a subscription opened under one of them (#2002).
+func (q *Queries) IsLastTeamOfLiveSubscription(ctx context.Context, db DBTX, tenantID string) (bool, error) {
+	row := db.QueryRow(ctx, isLastTeamOfLiveSubscription, tenantID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const listTenantIDsByPattern = `-- name: ListTenantIDsByPattern :many
 
 
@@ -551,6 +646,18 @@ func (q *Queries) ListTenantProjectsForDeletion(ctx context.Context, db DBTX, te
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockAccountForTenantDeletion = `-- name: LockAccountForTenantDeletion :exec
+SELECT pg_advisory_xact_lock(hashtext('tenant-deletion-account:' || $1::text))
+`
+
+// Serializes the deletion requests of one Account's teams (#2002): each reads whether its team
+// is the Account's last and records its request under this transaction lock, so two teams of
+// one Account deleted at once cannot both find the other still there.
+func (q *Queries) LockAccountForTenantDeletion(ctx context.Context, db DBTX, accountID string) error {
+	_, err := db.Exec(ctx, lockAccountForTenantDeletion, accountID)
+	return err
 }
 
 const lockClaimedTenantDeletion = `-- name: LockClaimedTenantDeletion :one

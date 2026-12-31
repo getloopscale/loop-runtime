@@ -858,6 +858,7 @@ type Subscription struct {
 	AmountMinor              *int64             `json:"amount_minor"`
 	Currency                 *string            `json:"currency"`
 	DelinquentSince          pgtype.Timestamptz `json:"delinquent_since"`
+	CancelAtPeriodEnd        bool               `json:"cancel_at_period_end"`
 }
 
 type TeamInvite struct {
@@ -918,6 +919,8 @@ type TenantsPendingDeletion struct {
 	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
 	LeaseUntil    pgtype.Timestamptz `json:"lease_until"`
 	LeaseToken    pgtype.UUID        `json:"lease_token"`
+	LastErrorCode *string            `json:"last_error_code"`
+	LastErrorKind *string            `json:"last_error_kind"`
 }
 
 type UsageRecord struct {

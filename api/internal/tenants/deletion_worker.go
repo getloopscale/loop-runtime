@@ -21,7 +21,7 @@ import (
 type DeletionQueue interface {
 	ClaimDue(ctx context.Context, batch int32, lease time.Duration) ([]ports.TenantDeletionClaim, error)
 	SetStep(ctx context.Context, c ports.TenantDeletionClaim, step string) error
-	Defer(ctx context.Context, c ports.TenantDeletionClaim, next time.Time, reason string) error
+	Defer(ctx context.Context, c ports.TenantDeletionClaim, next time.Time, b ports.TenantDeletionBlocker) error
 	ListProjects(ctx context.Context, tenantID string) ([]ports.TenantProjectRef, error)
 	Purge(ctx context.Context, c ports.TenantDeletionClaim) (ports.TenantPurgeCounts, error)
 }
@@ -119,9 +119,32 @@ func (w *DeletionWorker) RunOnce(ctx context.Context) error {
 }
 
 // waiting says the attempt stopped because something it started is not finished yet.
-type waiting struct{ reason string }
+// waiting ends an attempt that waits for something that ends on its own: the deletion is looked
+// at again after deletionWait, without backoff. code and message are what the owner reads.
+type waiting struct{ code, message string }
 
-func (e waiting) Error() string { return e.reason }
+func (e waiting) Error() string { return e.message }
+
+// failure is what an attempt that failed records for the team's owner (#2002): the failures
+// the owner or an operator can act on by name, any other as an internal error retried with
+// backoff. The full error goes to the worker's log, never to the owner.
+func failure(err error) ports.TenantDeletionBlocker {
+	b := ports.TenantDeletionBlocker{Kind: ports.TenantDeletionFailed}
+	switch {
+	case errors.Is(err, ports.ErrTenantHoldsLiveSubscription):
+		b.Code = ports.DeletionBlockedLiveSubscription
+		b.Message = "This team is the last of its account, and the account's subscription is still active. " +
+			"Cancel the subscription under Settings > Billing > Manage billing; the deletion finishes on its own afterwards."
+	case errors.Is(err, ports.ErrTenantStillHasDomains):
+		b.Code = ports.DeletionBlockedCustomDomains
+		b.Message = "Custom domains are still attached to this team after its projects were deleted. " +
+			"The deletion is retried automatically; contact support if this stays."
+	default:
+		b.Code = ports.DeletionBlockedInternal
+		b.Message = "An internal error stopped this attempt. The deletion is retried automatically."
+	}
+	return b
+}
 
 func (w *DeletionWorker) attempt(ctx context.Context, c ports.TenantDeletionClaim) {
 	log := w.Logger.With("tenant_id", c.TenantID, "attempt", c.Attempts)
@@ -135,7 +158,8 @@ func (w *DeletionWorker) attempt(ctx context.Context, c ports.TenantDeletionClai
 	}
 	var wait waiting
 	if errors.As(err, &wait) {
-		if derr := w.Queue.Defer(ctx, c, w.now().Add(deletionWait), wait.reason); derr != nil {
+		blocker := ports.TenantDeletionBlocker{Kind: ports.TenantDeletionWaiting, Code: wait.code, Message: wait.message}
+		if derr := w.Queue.Defer(ctx, c, w.now().Add(deletionWait), blocker); derr != nil {
 			log.Warn("tenant deletion: defer", "error", derr)
 		}
 		return
@@ -144,7 +168,7 @@ func (w *DeletionWorker) attempt(ctx context.Context, c ports.TenantDeletionClai
 		next := w.now().Add(deletionBackoff(c.Attempts))
 		metrics.TenantDeletionAttemptFailures.WithLabelValues(step).Inc()
 		log.Warn("tenant deletion: attempt failed, trying again", "step", step, "error", err, "next_attempt_at", next)
-		if derr := w.Queue.Defer(ctx, c, next, err.Error()); derr != nil {
+		if derr := w.Queue.Defer(ctx, c, next, failure(err)); derr != nil {
 			log.Error("tenant deletion: defer", "error", derr)
 		}
 		return
@@ -169,14 +193,22 @@ func (w *DeletionWorker) run(ctx context.Context, c ports.TenantDeletionClaim) (
 		return StepTenantObject, nil, fmt.Errorf("delete the Tenant object: %w", err)
 	}
 	if !gone {
-		return StepTenantObject, nil, waiting{"waiting for the Tenant object to go"}
+		return StepTenantObject, nil, waiting{ports.DeletionBlockedTenantObject, "Waiting for the team's cluster resources to be removed."}
 	}
 	if err := w.Queue.SetStep(ctx, c, StepPurge); err != nil {
 		return StepPurge, nil, err
 	}
 	counts, err := w.Queue.Purge(ctx, c)
 	if errors.Is(err, ports.ErrTenantStillHasProjects) {
-		return StepPurge, nil, waiting{"a project was created during the deletion; deleting it first"}
+		return StepPurge, nil, waiting{ports.DeletionBlockedProjectCreated, "A project was created during the deletion; it is deleted first."}
+	}
+	if errors.Is(err, ports.ErrTenantSubscriptionEnding) {
+		return StepPurge, nil, waiting{ports.DeletionBlockedSubscriptionEnding,
+			"Waiting for the account's cancelled subscription to end with its billing period; the final period is billed, then the team is removed."}
+	}
+	if errors.Is(err, ports.ErrTenantHasUnreportedUsage) {
+		return StepPurge, nil, waiting{ports.DeletionBlockedUnreportedUsage,
+			"Waiting for the team's last usage to be reported to Stripe, so the account is billed for it."}
 	}
 	if err != nil {
 		return StepPurge, nil, err
@@ -204,7 +236,7 @@ func (w *DeletionWorker) deleteProjects(ctx context.Context, c ports.TenantDelet
 		return fmt.Errorf("list the running project deletions: %w", err)
 	}
 	if len(projects) > 0 || len(active) > 0 {
-		return waiting{fmt.Sprintf("waiting for %d projects and %d project deletions", len(projects), len(active))}
+		return waiting{ports.DeletionBlockedProjects, fmt.Sprintf("Waiting for %d projects to be deleted.", max(len(projects), len(active)))}
 	}
 	return nil
 }
