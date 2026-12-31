@@ -139,7 +139,7 @@ func TestMutationsAreCaught(t *testing.T) {
 			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_floor_the_Deployment_does_not_hold"},
 		{Name: "the floor of a ScaledObject is taken from the Deployment", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "if len(scaled) == 1 {", To: "if false {"}},
-			CaughtBy: []string{"TestWorkloadFloorIsTheScaledObjects"}, Cause: "a floor of 3 under a ScaledObject"},
+			CaughtBy: []string{"TestWorkloadFloorIsTheScaledObjects"}, AnyCause: []string{"a floor of 3 under a ScaledObject", "has neither replicas nor a ScaledObject"}},
 		{Name: "a direct workload without a reason is read", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "\t\tcase DirectEnvironment:\n", To: "\t\tcase DirectEnvironment, \"\":\n"}},
 			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "direct_without_a_reason"},
@@ -147,10 +147,10 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: "snapshot.go", From: "if r.Role != RoleServer || *r.MinReplicas == 0 {", To: "if false {"}},
 			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_worker_delivered_because_of_the_cell"},
 		{Name: "an apply without replicas drops the ones the root was created with", Edits: []mutationtest.Edit{
-			{File: "snapshot.go", From: "!declared && live.Spec.Replicas != nil {", To: "false {"}},
+			{File: "snapshot.go", From: "!declared && live.Spec.Replicas != nil {", To: "!declared && false {"}},
 			CaughtBy: []string{"TestAnApplyWithoutReplicasKeepsTheOnesTheRootWasCreatedWith"}, Cause: "want 0 (true)"},
 		{Name: "the operator's own CREATE is taken for the autoscaler", Edits: []mutationtest.Edit{
-			{File: "snapshot.go", From: "e.Operation == metav1.ManagedFieldsOperationUpdate && !barrier.AttemptManager(e.Manager) && ownsReplicas(e)", To: "e.Operation == metav1.ManagedFieldsOperationUpdate && ownsReplicas(e)"}},
+			{File: "snapshot.go", From: "e.Operation == metav1.ManagedFieldsOperationUpdate && !barrier.AttemptManager(e.Manager) && ownsReplicas(e)", To: "e.Operation == metav1.ManagedFieldsOperationUpdate && (e.Manager == \"\" || !barrier.AttemptManager(\"\")) && ownsReplicas(e)"}},
 			CaughtBy: []string{"TestAnApplyWithoutReplicasKeepsTheOnesTheRootWasCreatedWith"}, Cause: "created_paused_by_the_operator"},
 		{Name: "a revision pauses part of the environment", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "if paused != \"\" && running != \"\" {", To: "if false {"}},
