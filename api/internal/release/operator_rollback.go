@@ -29,7 +29,8 @@ import (
 // The rollback of an environment registered for delivery (§3 of the operator plan). It is a
 // new revision of the environment, asked for through the outbox as a deploy is: the snapshot
 // is the target release's render with the environment's configuration of now (#625), and
-// the cell's agent takes it as it takes any revision. No revision is ever written again.
+// the cell's agent takes it as it takes any revision, paused when the environment is (its last
+// pause or resume that succeeded was a pause). No revision is ever written again.
 //
 // The target is a release that was ACTIVE and is SUPERSEDED. Asked for by ID, any other
 // state is refused before anything is written: a SYNC_FAILED or CANCELLED release never ran
@@ -163,9 +164,13 @@ func (r *OperatorRollback) Rollback(ctx context.Context, req RollbackRequest) (O
 		if err != nil {
 			return OperatorRollbackAnswer{}, fmt.Errorf("rollback: render release %s: %w", target.ID, err)
 		}
-		snapshot, err := manifests.RenderSnapshot(input)
+		unpaused, err := manifests.RenderSnapshot(input)
 		if err != nil {
 			return OperatorRollbackAnswer{}, fmt.Errorf("rollback: render the snapshot of release %s: %w", target.ID, err)
+		}
+		snapshot, err := snapshotForPause(ctx, r.deps.Outbox, tx, req.TenantID, env, operationID, unpaused, renderedPaused(input))
+		if err != nil {
+			return OperatorRollbackAnswer{}, fmt.Errorf("rollback: %w", err)
 		}
 		digest, err := rollbackRequestDigest(target.ID, store.SnapshotDigest(snapshot))
 		if err != nil {
