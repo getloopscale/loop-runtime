@@ -21,6 +21,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
+	"github.com/getloopscale/loop-runtime/operators/internal/barrierserver"
 	"github.com/getloopscale/loop-runtime/operators/internal/cellretirement"
 	"github.com/getloopscale/loop-runtime/operators/internal/releaseapply"
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
@@ -171,6 +172,7 @@ func (l *releaseLeader) Start(ctx context.Context) error {
 		RouteConvergence: l.routes.Routers, Dependents: l.dependents,
 		Events:      l.mgr.GetEventRecorder(releaseOperatorEvents),
 		PreviewPort: l.previewPort, PreviewTLSOption: l.previewTLSOption, RouterNamespace: l.routerNamespace,
+		Scale: scaleCertifier(l.mgr.GetAPIReader(), l.namespace),
 	}
 	r, err := releaseapply.New(releaseapply.Reconciler{
 		Client: l.client, Reader: l.mgr.GetAPIReader(), Effects: applier, Events: applier.Events,
@@ -189,6 +191,14 @@ func (l *releaseLeader) Start(ctx context.Context) error {
 	}
 	<-ctx.Done()
 	return nil
+}
+
+// scaleCertifier certifies the pause and the floor of the workloads of the cell through the
+// scale guard the cell's barrier server answers for, registered as the chart registers it
+// (TestTheReleaseOperatorCertifiesThroughTheChartsScaleGuard).
+func scaleCertifier(reader client.Reader, namespace string) releaseapply.ChainCertifier {
+	registration, guard := barrierserver.ScaleGuard(namespace)
+	return releaseapply.ChainCertifier{Reader: reader, Registration: registration, Guard: guard}
 }
 
 // addRetirement runs the cell's retirement of the environments core deleted under the

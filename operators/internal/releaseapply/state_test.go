@@ -271,6 +271,9 @@ func TestReadyNeedsEveryDeclaredComponentOfTheRevision(t *testing.T) {
 	ready := func(name string, revision int64) loopruntimev1.ComponentStatus {
 		return loopruntimev1.ComponentStatus{Name: name, Role: "server-direct", Epoch: 1, Revision: revision, Generation: 1, State: loopruntimev1.ComponentReady, Reason: "Ready"}
 	}
+	paused := func(name string, revision int64) loopruntimev1.ComponentStatus {
+		return loopruntimev1.ComponentStatus{Name: name, Role: "server-direct", Epoch: 1, Revision: revision, Generation: 1, State: loopruntimev1.ComponentPaused, Reason: "Paused"}
+	}
 	for _, tc := range []struct {
 		name       string
 		components []loopruntimev1.ComponentStatus
@@ -281,7 +284,11 @@ func TestReadyNeedsEveryDeclaredComponentOfTheRevision(t *testing.T) {
 	}{
 		{"every component ready", []loopruntimev1.ComponentStatus{ready("web", 3), ready("worker", 3)}, []string{"web", "worker"}, 1, metav1.ConditionTrue, ReasonAllComponentsReady},
 		{"a server ready and its worker progressing", []loopruntimev1.ComponentStatus{ready("web", 3), {Name: "worker", Role: "worker-replicas", Epoch: 1, Revision: 3, Generation: 1, State: loopruntimev1.ComponentProgressing, Reason: "ReplicasNotConverged"}}, []string{"web", "worker"}, 1, metav1.ConditionFalse, ReasonComponentsNotReady},
-		{"a component paused", []loopruntimev1.ComponentStatus{{Name: "web", Role: "server-direct", Epoch: 1, Revision: 3, Generation: 1, State: loopruntimev1.ComponentPaused, Reason: "Paused"}}, []string{"web"}, 1, metav1.ConditionFalse, ReasonComponentsNotReady},
+		{"a component paused", []loopruntimev1.ComponentStatus{paused("web", 3)}, []string{"web"}, 1, metav1.ConditionTrue, ReasonAllComponentsCertified},
+		{"a server paused and its worker paused", []loopruntimev1.ComponentStatus{paused("web", 3), paused("worker", 3)}, []string{"web", "worker"}, 1, metav1.ConditionTrue, ReasonAllComponentsCertified},
+		{"a server paused and its worker ready", []loopruntimev1.ComponentStatus{paused("web", 3), ready("worker", 3)}, []string{"web", "worker"}, 1, metav1.ConditionFalse, ReasonComponentsNotReady},
+		{"a server paused and its worker progressing", []loopruntimev1.ComponentStatus{paused("web", 3), {Name: "worker", Role: "worker-replicas", Epoch: 1, Revision: 3, Generation: 1, State: loopruntimev1.ComponentProgressing, Reason: "ReplicasNotConverged"}}, []string{"web", "worker"}, 1, metav1.ConditionFalse, ReasonComponentsNotReady},
+		{"a component paused for the previous revision", []loopruntimev1.ComponentStatus{paused("web", 2)}, []string{"web"}, 1, metav1.ConditionFalse, ReasonComponentsNotReady},
 		{"a declared component not observed", []loopruntimev1.ComponentStatus{ready("web", 3)}, []string{"web", "worker"}, 1, metav1.ConditionFalse, ReasonComponentsNotReady},
 		{"a component ready for the previous revision", []loopruntimev1.ComponentStatus{ready("web", 2)}, []string{"web"}, 1, metav1.ConditionFalse, ReasonComponentsNotReady},
 		{"a component observed twice", []loopruntimev1.ComponentStatus{ready("web", 3), ready("web", 3)}, []string{"web"}, 1, metav1.ConditionFalse, ReasonComponentsNotReady},

@@ -100,6 +100,11 @@ func (f *effectsFixture) inNamespace(before int) []releaseapply.Effect {
 		if e.Resource.Resource == "rolebindings" && e.Name == barrier.HoldName {
 			continue
 		}
+		// The platform Services are the namespace's, as the hold is: the same for every
+		// revision of the environment, written once, and never a revision's late effect.
+		if e.Resource.Resource == "services" && celldelivery.PlatformService(e.Name) {
+			continue
+		}
 		if e.Namespace == f.release.Namespace {
 			out = append(out, e)
 		}

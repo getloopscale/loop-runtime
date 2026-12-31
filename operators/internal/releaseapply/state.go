@@ -50,6 +50,9 @@ const (
 	ReasonNoComponents = "NoComponents"
 	// ReasonAllComponentsReady: every declared component is Ready for the revision.
 	ReasonAllComponentsReady = "AllComponentsReady"
+	// ReasonAllComponentsCertified: every declared component is Paused for the revision: the
+	// revision pauses them, and the pause of each is certified (health.StatusPaused).
+	ReasonAllComponentsCertified = cellapi.ReadyReasonAllComponentsCertified
 	// ReasonEmpty: the revision holds no root at all (the removal of the environment's last
 	// app), and the status is its intent's: there is nothing of it to bring up.
 	ReasonEmpty = "Empty"
@@ -244,6 +247,9 @@ func certification(r *loopruntimev1.EnvironmentRelease, st *loopruntimev1.Enviro
 		byName[c.Name] = append(byName[c.Name], c)
 	}
 	seen := map[string]bool{}
+	// A component is Paused only once its pause is certified (the applier's pause rule): it
+	// is what the revision declares, and certifies it as Ready does.
+	paused := 0
 	for _, name := range declared {
 		if seen[name] {
 			return metav1.ConditionFalse, ReasonComponentsNotReady, fmt.Sprintf("component %s is declared twice", name)
@@ -256,6 +262,8 @@ func certification(r *loopruntimev1.EnvironmentRelease, st *loopruntimev1.Enviro
 		case obs[0].Epoch != st.Intent.Epoch || obs[0].Revision != st.Intent.Revision || obs[0].Generation != st.Intent.Generation:
 			return metav1.ConditionFalse, ReasonComponentsNotReady, fmt.Sprintf("component %s was observed for epoch %d revision %d generation %d, not epoch %d revision %d generation %d",
 				name, obs[0].Epoch, obs[0].Revision, obs[0].Generation, st.Intent.Epoch, st.Intent.Revision, st.Intent.Generation)
+		case obs[0].State == loopruntimev1.ComponentPaused:
+			paused++
 		case obs[0].State != loopruntimev1.ComponentReady:
 			return metav1.ConditionFalse, ReasonComponentsNotReady, fmt.Sprintf("component %s is %s: %s", name, obs[0].State, obs[0].Reason)
 		}
@@ -264,6 +272,16 @@ func certification(r *loopruntimev1.EnvironmentRelease, st *loopruntimev1.Enviro
 		if !seen[name] {
 			return metav1.ConditionFalse, ReasonComponentsNotReady, fmt.Sprintf("component %s is observed but not declared by revision %d", name, st.Intent.Revision)
 		}
+	}
+	// A revision pauses the environment as a whole: the API takes every component of a paused
+	// revision Paused, and of any other Ready, so a revision that leaves part of it running
+	// certifies neither.
+	switch {
+	case paused == len(declared):
+		return metav1.ConditionTrue, ReasonAllComponentsCertified, fmt.Sprintf("all %d components are paused for revision %d", len(declared), st.Intent.Revision)
+	case paused > 0:
+		return metav1.ConditionFalse, ReasonComponentsNotReady, fmt.Sprintf("%d of %d components are paused for revision %d, and a revision pauses all of them or none",
+			paused, len(declared), st.Intent.Revision)
 	}
 	return metav1.ConditionTrue, ReasonAllComponentsReady, fmt.Sprintf("all %d components are ready for revision %d", len(declared), st.Intent.Revision)
 }
