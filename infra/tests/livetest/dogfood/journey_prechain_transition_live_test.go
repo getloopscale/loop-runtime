@@ -14,9 +14,12 @@
 // yet, and rolls the platform while step 2 waits.
 //
 //  1. On the platform before the chain, a new account pinned to cell-1 (as in
-//     scale-pause-resume) deploys v1 of the probe app and scales it to 3. The cell runs 3 Ready
-//     pods of one Deployment and no ScaledObject targets it: an environment born on the chain
-//     fails the step, since it would prove nothing.
+//     scale-pause-resume) deploys v1 of the probe app at the replicas the render gives it:
+//     before the chain the API scales an operator cell's environment through no path (the
+//     scale is saved and answered 503), so that count is what the environments from before
+//     the chain run, and it is the floor of the watch. The cell runs that many Ready pods of
+//     one Deployment and no ScaledObject targets it: an environment born on the chain fails
+//     the step, since it would prove nothing.
 //  2. It waits until the file named by LOOP_RUNTIME_DOGFOOD_PRECHAIN_ROLLED_MARKER exists:
 //     whoever rolls the platform creates it once the new API and cell operator run. From the
 //     start of the step a ReplicaWatch reads the Deployment twice a second, so the new
@@ -24,13 +27,14 @@
 //  3. It deploys v1's source again. The API reuses v1's image (RedeployedTheSameImage), so the
 //     new revision differs from the confirmed one only by the scale chain and reuses its
 //     workload root. Its release becomes ACTIVE, the canonical ScaledObject targets the same
-//     Deployment and the API reports 3 replicas; the watch goes on for retirementWindow after
+//     Deployment, which runs the replicas the API reports, at least the floor; the watch goes
+//     on for retirementWindow after
 //     that, while the candidate is confirmed and the old revision retired.
 //  4. It rolls back to the first release. The API renders it with the environment's
 //     configuration of now, so the rollback is a revision on the chain too; the same checks
 //     hold.
 //
-// From step 2 to step 4 the ReplicaWatch must never see fewer than 3 Ready replicas, another
+// From step 2 to step 4 the ReplicaWatch must never see fewer Ready replicas than the floor, another
 // Deployment, or a failed read (JudgeReplicaFloor), and from step 3 a RouteWatch must see every
 // request answered 200 with v1's marker (JudgeRouteSwitch).
 //
@@ -57,7 +61,6 @@ package dogfood
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -83,8 +86,6 @@ const (
 	rollTimeout = 12 * time.Minute
 	// rollPoll is how often step 2 looks for the marker.
 	rollPoll = 5 * time.Second
-	// prechainReplicas is the fixed scale of the confirmed revision, and the floor of the watch.
-	prechainReplicas = 3
 	// replicaWatchInterval is how often the ReplicaWatch reads the Deployment.
 	replicaWatchInterval = 500 * time.Millisecond
 	// retirementWindow is how long the watch goes on after a release is ACTIVE: the confirmation
@@ -110,7 +111,9 @@ var _ = Describe("An environment confirmed before the scale chain, carried onto 
 		v1Rel    string
 		workload Workload
 		replicas *ReplicaWatch
-		kubectl  = Kubectl(HostKubectl)
+		// floor is what the confirmed revision from before the chain runs, in Ready replicas.
+		floor   int
+		kubectl = Kubectl(HostKubectl)
 	)
 
 	must := func(step string, err error) {
@@ -181,8 +184,8 @@ var _ = Describe("An environment confirmed before the scale chain, carried onto 
 			if err != nil {
 				return false, err.Error()
 			}
-			if state.ActiveReleaseID != release || state.Replicas != prechainReplicas {
-				return false, fmt.Sprintf("API: %s, want release %s at %d", state, release, prechainReplicas)
+			if state.ActiveReleaseID != release || state.Replicas < floor {
+				return false, fmt.Sprintf("API: %s, want release %s at %d replicas or more", state, release, floor)
 			}
 			chain, found, err := CanonicalScaledObject(ctx, kubectl, workload)
 			if err != nil {
@@ -195,7 +198,7 @@ var _ = Describe("An environment confirmed before the scale chain, carried onto 
 			if err != nil {
 				return false, err.Error()
 			}
-			ok, why := ServingAt(scale, prechainReplicas)
+			ok, why := ServingAt(scale, state.Replicas)
 			return ok, why + "; " + chain.String()
 		}))
 	}
@@ -229,9 +232,6 @@ var _ = Describe("An environment confirmed before the scale chain, carried onto 
 		Expect(apiBase).ToNot(BeEmpty(), "set %s: the pin goes to the API's service, never over the internet", APIInternalURLEnv)
 		operator, err := AdminServiceSecret(ctx, kubectl, core)
 		Expect(err).ToNot(HaveOccurred())
-		account, err := loadStripeAccount()
-		Expect(err).ToNot(HaveOccurred())
-		stripe := NewStripeTestMode(account)
 		v1 = fmt.Sprintf("prechain-v1-%d", time.Now().UnixNano())
 
 		email := SinkAddress("prechain", time.Now())
@@ -259,12 +259,6 @@ var _ = Describe("An environment confirmed before the scale chain, carried onto 
 		Expect(err).ToNot(HaveOccurred())
 		Expect(pinned.NewCell).To(Equal(operatorDeliveryCell))
 
-		upgrade, err := UpgradeTeamToPro(ctx, env, token, stripe, proUpgradeTimeout, prechainPoll)
-		if upgrade.CustomerID != "" {
-			cleanup = append(cleanup, func(ctx context.Context) error { return stripe.DeleteCustomer(ctx, upgrade.CustomerID) })
-		}
-		Expect(err).ToNot(HaveOccurred(), "the starter plan refuses 3 replicas")
-
 		team, err := engine.CreateProject(ctx, prechainProject)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(team).To(Equal(tenantID), "the project was created in another team than the one pinned")
@@ -289,18 +283,12 @@ var _ = Describe("An environment confirmed before the scale chain, carried onto 
 				failures = append(failures, err)
 			}
 		}
-		Expect(errors.Join(failures...)).To(Succeed(), "remove what the journey created")
+		Expect(ReportCleanupFailures(os.Stderr, "prechain-transition", failures)).To(Succeed(), "remove what the journey created")
 	})
 
-	It("step 1: before the chain, deploys v1 on cell-1 at 3 fixed replicas with no ScaledObject", func() {
+	It("step 1: before the chain, deploys v1 on cell-1 with no ScaledObject and records its replicas as the floor", func() {
 		v1Rel, _, v1Build = deploy("step 1")
-		var err error
-		workload, err = TenantDeployment(ctx, kubectl, operatorDeliveryCell, tenantID, ProbeApp)
-		must("step 1", err)
-		status, err := engine.ScaleAnswer(ctx, prechainProject, ProbeEnvironment, ProbeApp, prechainReplicas)
-		must(fmt.Sprintf("step 1: scale to %d", prechainReplicas), err)
-		By(fmt.Sprintf("step 1: scale to %d answered %q", prechainReplicas, status))
-		must("step 1", WaitFor(ctx, fmt.Sprintf("the app runs %d ready pods", prechainReplicas), prechainStepTimeout, prechainPoll, func(ctx context.Context) (bool, string) {
+		must("step 1", WaitFor(ctx, "the app runs every replica it asks for", prechainStepTimeout, prechainPoll, func(ctx context.Context) (bool, string) {
 			found, err := TenantDeployment(ctx, kubectl, operatorDeliveryCell, tenantID, ProbeApp)
 			if err != nil {
 				return false, err.Error()
@@ -310,15 +298,19 @@ var _ = Describe("An environment confirmed before the scale chain, carried onto 
 			if err != nil {
 				return false, err.Error()
 			}
-			return ServingAt(scale, prechainReplicas)
+			if scale.Desired < 1 {
+				return false, "the Deployment asks for no replica: " + scale.String()
+			}
+			floor = scale.Desired
+			return ServingAt(scale, scale.Desired)
 		}))
 		chain, found, err := CanonicalScaledObject(ctx, kubectl, workload)
 		must("step 1: read the ScaledObjects", err)
 		Expect(found).To(BeFalse(), "step 1: %s already has the scale chain (%s): the platform renders it, so the seed ran after the roll and proves nothing", workload, chain)
-		By("step 1: the app runs as " + workload.String() + " with no ScaledObject")
+		By(fmt.Sprintf("step 1: the app runs as %s at %d ready replicas with no ScaledObject", workload, floor))
 	})
 
-	It("step 2: keeps the confirmed revision at 3 replicas while the platform rolls onto the chain", func() {
+	It("step 2: keeps the confirmed revision at its replicas while the platform rolls onto the chain", func() {
 		replicas = WatchReplicas(ctx, readWorkload, replicaWatchInterval)
 		marker := os.Getenv(PrechainRolledMarkerEnv)
 		By(fmt.Sprintf("step 2: roll the platform onto the scale chain, then create %s", marker))
@@ -330,12 +322,12 @@ var _ = Describe("An environment confirmed before the scale chain, carried onto 
 			return true, ""
 		}))
 		samples := replicas.Stop()
-		must("step 2: the roll", JudgeReplicaFloor(samples, workload.UID, prechainReplicas))
-		By(fmt.Sprintf("step 2: %d reads across the roll, none below %d ready", len(samples), prechainReplicas))
+		must("step 2: the roll", JudgeReplicaFloor(samples, workload.UID, floor))
+		By(fmt.Sprintf("step 2: %d reads across the roll, none below %d ready", len(samples), floor))
 		replicas = WatchReplicas(ctx, readWorkload, replicaWatchInterval)
 	})
 
-	It("step 3: a deploy takes the chain on the same Deployment, never below 3 ready, with no failed request", func() {
+	It("step 3: a deploy takes the chain on the same Deployment, never below the floor, with no failed request", func() {
 		route := WatchRoute(ctx, env.HTTPClient, appURL, routeWatchInterval, routeRequestTimeout)
 		v2Rel, switchedAt, v2Build := deploy("step 3")
 		Expect(v2Rel).ToNot(Equal(v1Rel), "step 3: the deploy has a release of its own")
@@ -344,12 +336,12 @@ var _ = Describe("An environment confirmed before the scale chain, carried onto 
 		hold("step 3")
 		must("step 3", JudgeRouteSwitch(route.Stop(), v1, v1, switchedAt))
 		samples := replicas.Stop()
-		must("step 3", JudgeReplicaFloor(samples, workload.UID, prechainReplicas))
-		By(fmt.Sprintf("step 3: %d reads, none below %d ready, on %s", len(samples), prechainReplicas, workload))
+		must("step 3", JudgeReplicaFloor(samples, workload.UID, floor))
+		By(fmt.Sprintf("step 3: %d reads, none below %d ready, on %s", len(samples), floor, workload))
 		replicas = WatchReplicas(ctx, readWorkload, replicaWatchInterval)
 	})
 
-	It("step 4: a rollback to the release from before the chain stays on it, never below 3 ready, with no failed request", func() {
+	It("step 4: a rollback to the release from before the chain stays on it, never below the floor, with no failed request", func() {
 		route := WatchRoute(ctx, env.HTTPClient, appURL, routeWatchInterval, routeRequestTimeout)
 		reactivated, err := engine.Rollback(ctx, prechainProject, ProbeEnvironment)
 		must("step 4: roll back", err)
@@ -360,7 +352,7 @@ var _ = Describe("An environment confirmed before the scale chain, carried onto 
 		must("step 4", JudgeRouteSwitch(route.Stop(), v1, v1, switchedAt))
 		samples := replicas.Stop()
 		replicas = nil
-		must("step 4", JudgeReplicaFloor(samples, workload.UID, prechainReplicas))
-		By(fmt.Sprintf("step 4: %d reads, none below %d ready, on %s", len(samples), prechainReplicas, workload))
+		must("step 4", JudgeReplicaFloor(samples, workload.UID, floor))
+		By(fmt.Sprintf("step 4: %d reads, none below %d ready, on %s", len(samples), floor, workload))
 	})
 })
