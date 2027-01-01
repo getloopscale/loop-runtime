@@ -36,7 +36,8 @@ import (
 // Deployment's scale is zero, and a floor only once the Deployment is at the ScaledObject's
 // floor or above. guard stands for what the chain checks beyond those objects (the guard
 // answers for the namespace, KEDA reports Paused=True): while it is false, neither is
-// certified. It counts its calls.
+// certified. A certification ends with the chain's own certifying write (scalebounds.Fence),
+// which the health read after it sees. It counts its calls.
 type stubScale struct {
 	mu             sync.Mutex
 	guard          bool
@@ -55,7 +56,7 @@ func (s *stubScale) calls() (int, int) {
 	return s.pauses, s.floors
 }
 
-func (s *stubScale) CertifyPause(ctx context.Context, _ *barrier.Writer, namespace, deployment string) error {
+func (s *stubScale) CertifyPause(ctx context.Context, w *barrier.Writer, namespace, deployment string) error {
 	s.mu.Lock()
 	s.pauses++
 	guard := s.guard
@@ -73,10 +74,10 @@ func (s *stubScale) CertifyPause(ctx context.Context, _ *barrier.Writer, namespa
 	if !guard {
 		return notYet("KEDA does not report ScaledObject %s Paused=True", scalebounds.ScaledObjectName(deployment))
 	}
-	return nil
+	return scalebounds.Fence(ctx, w, dep, "pause", scalebounds.PauseFenceLabel, dep.ResourceVersion)
 }
 
-func (s *stubScale) CertifyFloor(ctx context.Context, _ *barrier.Writer, namespace, deployment string) (int32, error) {
+func (s *stubScale) CertifyFloor(ctx context.Context, w *barrier.Writer, namespace, deployment string) (int32, error) {
 	s.mu.Lock()
 	s.floors++
 	guard := s.guard
@@ -99,6 +100,9 @@ func (s *stubScale) CertifyFloor(ctx context.Context, _ *barrier.Writer, namespa
 	}
 	if !guard {
 		return 0, notYet("the guard does not answer for deployment %s yet", deployment)
+	}
+	if err := scalebounds.Fence(ctx, w, dep, "floor", scalebounds.FloorFenceLabel, scalebounds.FloorFenceValue(int32(floor), dep.ResourceVersion)); err != nil {
+		return 0, err
 	}
 	return int32(floor), nil
 }
@@ -367,6 +371,46 @@ func TestAResumedComponentIsReadyOnlyOnceTheChainCertifiesItsFloor(t *testing.T)
 	}
 	if c := meta.FindStatusCondition(read(t, f.key).Status.Conditions, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionTrue {
 		t.Fatalf("the pass after the certification: Ready %+v", c)
+	}
+}
+
+// A certified floor settles: the certifying write is one the Deployment controller does not
+// react to, so the health read after it is stable and the component is Ready within two
+// passes, after which no pass writes the Deployment again. A certifying write that bumped the
+// generation (an annotation does) would be read as a rollout the controller has not observed,
+// and every pass would certify again and write again, for ever.
+func TestACertifiedFloorSettlesAndTheDeploymentStaysStill(t *testing.T) {
+	f := pausedFixture(t, &stubScale{guard: true}, false)
+	ns := f.release.Namespace
+	f.passes(t)
+	f.rollOut(t, true)
+	pass := func() {
+		t.Helper()
+		if _, err := f.reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: f.key}); err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+	}
+	ready := false
+	for range 2 {
+		pass()
+		if _, comp := f.ready(t); comp.State == loopruntimev1.ComponentReady {
+			ready = true
+			break
+		}
+	}
+	if cond, comp := f.ready(t); !ready {
+		dep := deploymentOf(t, ns, "app")
+		t.Fatalf("two passes after the rollout: Ready %+v, component %+v; Deployment at generation %d, observed %d", cond, comp, dep.Generation, dep.Status.ObservedGeneration)
+	}
+	still := deploymentOf(t, ns, "app").ResourceVersion
+	for i := range 3 {
+		pass()
+		if now := deploymentOf(t, ns, "app").ResourceVersion; now != still {
+			t.Fatalf("pass %d after Ready wrote the Deployment: resourceVersion %s, then %s", i+1, still, now)
+		}
+	}
+	if _, comp := f.ready(t); comp.State != loopruntimev1.ComponentReady {
+		t.Fatalf("three passes after Ready: component %+v", comp)
 	}
 }
 

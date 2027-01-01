@@ -23,13 +23,20 @@ import (
 )
 
 const (
-	// CertifiedAnnotation is set on a Deployment by the write that certifies its pause, to the
+	// PauseFenceLabel is set on a Deployment by the write that certifies its pause, to the
 	// resourceVersion that write was conditional on.
-	CertifiedAnnotation = "runtime.getloopscale.com/pause-certified"
-	// FloorAnnotation is set on a Deployment by the write that certifies its floor, to the
-	// floor and the resourceVersion that write was conditional on ("2@1234").
-	FloorAnnotation = "runtime.getloopscale.com/floor-certified"
+	PauseFenceLabel = "runtime.getloopscale.com/pause-fence"
+	// FloorFenceLabel is set on a Deployment by the write that certifies its floor, to
+	// FloorFenceValue of the floor and the resourceVersion that write was conditional on.
+	FloorFenceLabel = "runtime.getloopscale.com/floor-fence"
+	// FenceManager holds the label of the certifying write once the certification ends.
+	FenceManager = "loop-cell-operator-scale-fence"
 )
+
+// FloorFenceValue is the value of FloorFenceLabel for floor on the read at version.
+func FloorFenceValue(floor int32, version string) string {
+	return strconv.Itoa(int(floor)) + "." + version
+}
 
 // NotCertifiedError says a pause or a floor cannot be certified yet; the caller reads again
 // later.
@@ -132,7 +139,7 @@ func (p Chain) CertifyPause(ctx context.Context, namespace, target string) error
 	if dep.DeletionTimestamp != nil {
 		return notYet("deployment %s is being deleted", target)
 	}
-	if err := p.fence(ctx, dep, "pause", CertifiedAnnotation, "", func(n int32) bool { return n == 0 }, 1); err != nil {
+	if err := p.fence(ctx, dep, "pause", PauseFenceLabel, dep.ResourceVersion, func(n int32) bool { return n == 0 }, 1); err != nil {
 		return err
 	}
 	return p.unchanged(ctx, so, target, "pause")
@@ -190,7 +197,7 @@ func (p Chain) CertifyFloor(ctx context.Context, namespace, target string) (int3
 		return 0, notYet("deployment %s is being deleted", target)
 	}
 	floor := b.Min
-	if err := p.fence(ctx, dep, "floor", FloorAnnotation, strconv.Itoa(int(floor))+"@",
+	if err := p.fence(ctx, dep, "floor", FloorFenceLabel, FloorFenceValue(floor, dep.ResourceVersion),
 		func(n int32) bool { return n >= floor }, floor-1); err != nil {
 		return 0, err
 	}
@@ -218,18 +225,40 @@ func (p Chain) unchanged(ctx context.Context, read *unstructured.Unstructured, t
 // fence ends the writes of dep's replicas admitted before a change of its ScaledObject. The
 // probe reads the scale after dep was read and requires capacity(replicas): a write conditional
 // on the read of dep is stored only if the Deployment did not move since, so the replicas held
-// then. It then writes dep, with annotation set to prefix and the resourceVersion read,
-// conditional on that read, and checks the write moved the resourceVersion.
-func (p Chain) fence(ctx context.Context, dep *appsv1.Deployment, certified, annotation, prefix string, capacity func(int32) bool, probe int32) error {
+// then. It then writes dep (Fence), with label set to value, conditional on that read.
+func (p Chain) fence(ctx context.Context, dep *appsv1.Deployment, certified, label, value string, capacity func(int32) bool, probe int32) error {
 	if err := p.guarded(ctx, dep, certified, capacity, probe); err != nil {
 		return err
 	}
-	read, uid := dep.ResourceVersion, dep.UID
-	if dep.Annotations == nil {
-		dep.Annotations = map[string]string{}
+	if err := Fence(ctx, p.Writer, dep, certified, label, value); err != nil {
+		return err
 	}
-	dep.Annotations[annotation] = prefix + read
-	if _, err := p.Writer.Update(ctx, dep); err != nil {
+	// What the write stored is what is certified: a mutating webhook may have applied it to
+	// replicas other than the ones read.
+	if dep.Spec.Replicas == nil || !capacity(*dep.Spec.Replicas) {
+		return &NotCertifiedError{Namespace: dep.Namespace, Target: dep.Name, What: certified,
+			Reason: fmt.Sprintf("the certifying write of deployment %s stored replicas outside the %s", dep.Name, certified)}
+	}
+	return nil
+}
+
+// Fence is the certifying write of a certification: it writes dep as read, with label set to
+// value, conditional on that read, and checks the write moved the resourceVersion. The field
+// is a label because the API server bumps a Deployment's generation when its spec or its
+// annotations change, and never for its labels: a certifying write that moved the generation
+// would start a rollout observation the health read after it waits out, and the next pass
+// would certify, and write, again. Once stored, the write's entry goes to FenceManager, which
+// no apply of the revision's objects releases, so the next apply leaves the label in place and
+// writes nothing. dep holds what the certifying write stored. A conflict is a
+// NotCertifiedError of certified.
+func Fence(ctx context.Context, w *barrier.Writer, dep *appsv1.Deployment, certified, label, value string) error {
+	read, uid := dep.ResourceVersion, dep.UID
+	if dep.Labels == nil {
+		dep.Labels = map[string]string{}
+	}
+	dep.Labels[label] = value
+	id, err := w.Update(ctx, dep)
+	if err != nil {
 		if apierrors.IsConflict(err) {
 			return &NotCertifiedError{Namespace: dep.Namespace, Target: dep.Name, What: certified,
 				Reason: fmt.Sprintf("deployment %s moved after the read of its replicas", dep.Name)}
@@ -241,11 +270,12 @@ func (p Chain) fence(ctx context.Context, dep *appsv1.Deployment, certified, ann
 	if dep.UID != uid || dep.ResourceVersion == "" || dep.ResourceVersion == read {
 		return fmt.Errorf("scalebounds: the certifying write of deployment %s/%s did not move its resourceVersion %s", dep.Namespace, dep.Name, read)
 	}
-	// What the write stored is what is certified: a mutating webhook may have applied it to
-	// replicas other than the ones read.
-	if dep.Spec.Replicas == nil || !capacity(*dep.Spec.Replicas) {
-		return &NotCertifiedError{Namespace: dep.Namespace, Target: dep.Name, What: certified,
-			Reason: fmt.Sprintf("the certifying write of deployment %s stored replicas outside the %s", dep.Name, certified)}
+	ref := &unstructured.Unstructured{}
+	ref.SetGroupVersionKind(appsv1.SchemeGroupVersion.WithKind("Deployment"))
+	ref.SetNamespace(dep.Namespace)
+	ref.SetName(dep.Name)
+	if err := w.HandBack(ctx, ref, FenceManager, barrier.OnlyAttempt(id), barrier.Follows(uid, dep.ResourceVersion)); err != nil {
+		return fmt.Errorf("scalebounds: hand the certifying write of deployment %s/%s to %s: %w", dep.Namespace, dep.Name, FenceManager, err)
 	}
 	return nil
 }

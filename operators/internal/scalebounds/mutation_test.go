@@ -226,6 +226,18 @@ var mutants = []mutationtest.Mutant{
 		{File: "pause.go", From: "if err := p.fence(ctx, dep, \"floor\",", To: "if err := func(...any) error { return nil }(ctx, dep, \"floor\","}},
 		CaughtBy: []string{"TestLateHPAWriteAfterModeChangeKeepsCapacity"},
 		Cause:    "should conflict on its resourceVersion"},
+	{Name: "the certifying write stores an annotation", Edits: []mutationtest.Edit{
+		{File: "pause.go", From: "\tif dep.Labels == nil {\n\t\tdep.Labels = map[string]string{}\n\t}\n\tdep.Labels[label] = value\n", To: "\tif dep.Annotations == nil {\n\t\tdep.Annotations = map[string]string{}\n\t}\n\tdep.Annotations[label] = value\n"}},
+		CaughtBy: []string{"TestTheCertifyingWritesLeaveTheGenerationOfTheDeployment"},
+		Cause:    "certifying write moved the generation"},
+	{Name: "the certifying write is handed to the manager of the objects", Edits: []mutationtest.Edit{
+		{File: "pause.go", From: "w.HandBack(ctx, ref, FenceManager,", To: "w.HandBack(ctx, ref, \"loop-cell-operator-objects\","}},
+		CaughtBy: []string{"TestTheFenceLabelOutlivesTheNextApplyOfTheObjects"},
+		Cause:    "want loop-cell-operator-scale-fence Apply"},
+	{Name: "the certifying write is not handed back", Edits: []mutationtest.Edit{
+		{File: "pause.go", From: "if err := w.HandBack(ctx, ref, FenceManager,", To: "if err := func(...any) error { return nil }(ctx, ref, FenceManager,"}},
+		CaughtBy: []string{"TestTheFenceLabelOutlivesTheNextApplyOfTheObjects"},
+		Cause:    "of an attempt on the deployment"},
 	{Name: "the floor is certified under a pause", Edits: []mutationtest.Edit{
 		{File: "pause.go", From: "\tif b.Paused {\n\t\treturn 0, notYet(", To: "\tif false {\n\t\treturn 0, notYet("}},
 		CaughtBy: []string{"TestFloorOfAPausedOrZeroMinimumIsNotCertified"},

@@ -104,6 +104,8 @@ var mutants = []mutant{
 		[]string{"TestHandBackAfterAStoredApply"}},
 	{"a removal of finalizers by an attempt skips the record", []edit{{"webhook.go", "if !controller && releasesOnly(req) && !namesAttempt(req) {", "if !controller && releasesOnly(req) {"}},
 		[]string{"TestApplyThatOnlyDropsAFinalizerGoesThroughTheRecord"}},
+	{"a hand back of one attempt takes every resolved entry", []edit{{"apply.go", "(o.attempt != \"\" && id != o.attempt)", "false"}},
+		[]string{"TestHandBackOfOneAttemptLeavesTheOthers"}},
 	{"the apply does not hand its attempt's entry back", []edit{{"apply.go", "herr := w.HandBack(ctx, obj, stable, opts...)", "herr := error(nil)"}},
 		[]string{"TestApplyReleasesWhatTheRevisionOmits"}},
 	{"the rename leaves the stable entry where it is", []edit{{"apply.go", "entries, err := renamed(live.GetManagedFields(), stableEntry, manager, o.subresource)", "entries, err := renamed(live.GetManagedFields(), func(e metav1.ManagedFieldsEntry) bool { return false }, manager, o.subresource)"}},
@@ -520,6 +522,7 @@ var mutants = []mutant{
 // causes are the failures that show a mutant caught for its guard, not for a problem of the
 // run: the message of the assertion that guards it.
 var causes = map[string]string{
+	"a hand back of one attempt takes every resolved entry":           "the other attempt's entry left",
 	"the audit takes a status event for an attempt of the object":     "a status event for an attempt of the object:",
 	"a write of another subresource is admitted":                      "an update of the scale: attempt",
 	"a status write that is not an update is admitted":                "a create of the status: attempt",
