@@ -43,13 +43,16 @@
 // At the end, whatever happened, it deletes the project, asks for the team's deletion, deletes
 // the Stripe customer and the account's identity.
 //
-// Run with, after the seed platform is up and with the round's lock held:
+// Run it as a dev round of the staging host with no component, so the journey runs from the
+// commit under test against the images staging runs, and set DEV_LOOP_JOURNEY_SECONDS, since no
+// group records its time:
 //
-//	go test -tags=live -c -o prechain.test ./infra/tests/livetest/dogfood/
-//	LOOP_RUNTIME_DOGFOOD_PRECHAIN_ROLLED_MARKER=/run/prechain-rolled ./prechain.test \
-//	  -test.run TestDogfoodLive -test.timeout 90m -ginkgo.label-filter=prechain-transition -ginkgo.v
+//	LOOP_RUNTIME_DOGFOOD_PRECHAIN_ROLLED_MARKER=/run/prechain-rolled DEV_LOOP_JOURNEY_SECONDS=1800 \
+//	  infra/staging/dev-loop.sh <sha> prechain-transition
 //
-// and, while step 2 waits, roll the platform and then touch the marker.
+// and, while step 2 waits, roll the platform (a dev round with --keep on the API and the cell
+// operator) and then create the marker. validate.sh gives a journey group 30 minutes of
+// go test, so the budget below leaves the cleanup its 3 minutes inside them.
 package dogfood
 
 import (
@@ -72,10 +75,12 @@ const (
 	// PrechainRolledMarkerEnv names the file whose existence says the platform rolled.
 	PrechainRolledMarkerEnv = "LOOP_RUNTIME_DOGFOOD_PRECHAIN_ROLLED_MARKER"
 	// prechainBudget bounds the whole journey: the seed, the roll it waits for and two
-	// revisions on the chain.
-	prechainBudget = 80 * time.Minute
-	// rollTimeout bounds the wait for the platform roll of step 2, done by hand.
-	rollTimeout = 45 * time.Minute
+	// revisions on the chain. With the cleanup's 3 minutes it stays under the 30 minutes
+	// validate.sh gives a journey group's go test, past which nothing would be cleaned up.
+	prechainBudget = 26 * time.Minute
+	// rollTimeout bounds the wait for the platform roll of step 2, done by hand: a dev round
+	// on the API and the cell operator, with its images already published.
+	rollTimeout = 12 * time.Minute
 	// rollPoll is how often step 2 looks for the marker.
 	rollPoll = 5 * time.Second
 	// prechainReplicas is the fixed scale of the confirmed revision, and the floor of the watch.
