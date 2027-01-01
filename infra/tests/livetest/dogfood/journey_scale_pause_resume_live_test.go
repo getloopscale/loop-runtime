@@ -228,10 +228,17 @@ var _ = Describe("Scale, pause and resume on an operator cell", Label("live", "d
 		}))
 	}
 
-	// Every step logs how long it took, so the budget can follow what each step waits for.
+	// Every step logs how long it took, so the budget can follow what each step waits for. A
+	// failed step keeps what the cell said about the revision, which the cleanup deletes with
+	// the namespace.
 	AfterEach(func() {
 		report := CurrentSpecReport()
 		AddReportEntry("step time", fmt.Sprintf("scale-pause-resume: %s took %.0f s", report.LeafNodeText, time.Since(report.StartTime).Seconds()), ReportEntryVisibilityAlways)
+		if report.Failed() && workload.Namespace != "" {
+			read, stop := context.WithTimeout(context.Background(), time.Minute)
+			defer stop()
+			AddReportEntry("cell state", cellState(read, kubectl, workload), ReportEntryVisibilityFailureOrVerbose)
+		}
 	})
 
 	BeforeAll(func() {
