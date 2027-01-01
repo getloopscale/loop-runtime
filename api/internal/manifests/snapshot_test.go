@@ -246,11 +246,11 @@ func TestSnapshotGroupsEachObjectUnderItsUnit(t *testing.T) {
 		"ExternalSecret/shop-api-secrets-" + fixtureEnvSecretVersion: "shop-api-workload",
 		"ExternalSecret/shop-api-secrets-" + fixtureAppSecretVersion: "shop-api-workload",
 		"Middleware/shop-api-revision":                               "shop-api-workload",
-		"Certificate/tls-shop-api":                                   "shop-api-routes",
+		"Certificate/tls-shop-api":                                   "shop-api",
 		"Middleware/shop-api-body-limit":                             "shop-api-routes",
 		"Middleware/shop-api-retry":                                  "shop-api-routes",
 		"IngressRoute/shop-api":                                      "shop-api-routes",
-		"Certificate/tls-cd-api-example-org":                         "cd-api-example-org",
+		"Certificate/tls-cd-api-example-org":                         "shop-api",
 		"IngressRoute/cd-api-example-org":                            "cd-api-example-org",
 	}
 	if len(objects) != len(wantObjects) {
@@ -333,6 +333,55 @@ func TestComponentContentOutlivesReleases(t *testing.T) {
 	worker.Apps[0].Type = ServiceTypeWorker
 	if a, b := rootContent(t, mustSnapshot(t, base), "shop-api"), rootContent(t, mustSnapshot(t, worker), "shop-api"); a == b {
 		t.Fatal("a server and a worker of the same name have one component content")
+	}
+}
+
+// The cell keeps a Certificate's name from one revision to the next, since a new one would
+// issue the certificate again, and it applies an object only on the root that controls it. So
+// a Certificate hangs from a root every revision of its component shares: a revision that
+// changes the routes or a domain's route, such as a pause that leads them to the paused
+// responder, keeps the root and its content, where a routes or domain root would be a new one
+// that the Certificate of the revision before does not hang from.
+func TestACertificateHangsFromARootEveryRevisionOfItsComponentShares(t *testing.T) {
+	base := snapshotInputs()["direct-autoscaled"]
+	certificates := func(raw []byte) map[string]string {
+		s := decodeSnapshot(t, raw)
+		content := map[string]string{}
+		for _, r := range s.Roots {
+			content[r.Name] = r.Content
+		}
+		held := map[string]string{}
+		for _, o := range s.Objects {
+			if o.Manifest["kind"] == "Certificate" {
+				meta := o.Manifest["metadata"].(map[string]any)
+				held[meta["name"].(string)] = o.Root + "@" + content[o.Root]
+			}
+		}
+		return held
+	}
+	before := certificates(mustSnapshot(t, base))
+	if len(before) != 2 {
+		t.Fatalf("the render holds the Certificates %v, want the app's and its custom domain's", before)
+	}
+	cases := map[string]func(in *RenderInput){
+		"pause":      func(in *RenderInput) { in.Paused = true },
+		"body limit": func(in *RenderInput) { in.AppRequestBodyLimit = 8 << 20 },
+		"image": func(in *RenderInput) {
+			in.Apps[0].ImageRef = "registry.example/api@sha256:" + strings.Repeat("e", 64)
+		},
+	}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			in := base
+			in.Apps = slices.Clone(base.Apps)
+			change(&in)
+			after := certificates(mustSnapshot(t, in))
+			for cert, root := range before {
+				if after[cert] != root {
+					t.Errorf("Certificate %s hangs from %s, and after the %s from %s: the cell would find it controlled by another root", cert, root, name, after[cert])
+				}
+			}
+		})
 	}
 }
 
