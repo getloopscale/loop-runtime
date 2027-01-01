@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -54,15 +55,25 @@ var requestPoolOnly = map[string]string{
 		"stores (cmd/setup_server.go newEnvironmentHandler and wirePreviews, cmd/setup_github.go " +
 		"preview service); backgroundloops.Deps carries no preview slot store and the controller " +
 		"builds none",
-	"rollbacks": "written and read only through the RollbackStoreSqlc that cmd/setup_orchestrator.go " +
-		"builds over the request pool, for the rollback orchestrator and the handler that lists " +
-		"rollbacks; a rollback is closed by the request's own context, which carries the tenant, " +
-		"and neither backgroundloops.Deps nor the controller builds this store",
 	"team_invites": "written and read only through PostgresTeamStore and PostgresPlanUsageStore, " +
 		"which cmd/setup_server.go and cmd/main.go build over the request pool for the team " +
 		"endpoints and the seat quota; a tenant eviction removes the invites by the ON DELETE " +
 		"CASCADE of migration 000097, and no background loop reads them",
 }
+
+// requestPoolOnlyWrites lists the tables the cross-tenant role reads but the engine writes only
+// on the request pool. Each carries the evidence; the test also requires that
+// loop_runtime_worker holds no INSERT, UPDATE or DELETE on it.
+var requestPoolOnlyWrites = map[string]string{
+	"rollbacks": "written only through the RollbackStoreSqlc that cmd/setup_orchestrator.go builds " +
+		"over the request pool, for the rollback orchestrator; a rollback is closed by the " +
+		"request's own context, which carries the tenant, and delivery_claim_ended_rollbacks " +
+		"counts one as the schema's owner. The decision worker reads it across tenants " +
+		"(DeliveredRollbackRelease) in the transaction that activates any operation that is no deploy",
+}
+
+// writeVerbs are the verbs a request-only write declaration excuses.
+var writeVerbs = []string{"INSERT", "UPDATE", "DELETE"}
 
 // requestPoolOnlyFunctions lists the functions the engine calls but never on the
 // cross-tenant pool. Each carries the evidence; the test also requires that
@@ -104,6 +115,9 @@ func TestTheCrossTenantRoleHoldsEveryPrivilegeTheEngineSQLNeeds(t *testing.T) {
 	for _, st := range statements {
 		for _, a := range accessesOf(st.sql, schema.tables, schema.functions) {
 			if _, onlyRequest := requestPoolOnly[a.table]; onlyRequest {
+				continue
+			}
+			if _, onlyRequest := requestPoolOnlyWrites[a.table]; onlyRequest && slices.Contains(writeVerbs, a.verb) {
 				continue
 			}
 			if _, onlyRequest := requestPoolOnlyFunctions[a.table]; onlyRequest && a.verb == "EXECUTE" {
@@ -161,10 +175,26 @@ func TestTheCrossTenantRoleHoldsEveryPrivilegeTheEngineSQLNeeds(t *testing.T) {
 func TestTheRequestOnlyTablesGrantTheCrossTenantRoleNothing(t *testing.T) {
 	apiRoot := apiModuleRoot(t)
 	schema := replayWorkerGrants(t, filepath.Join(apiRoot, "internal", "db", "migrations"))
-	queried := map[string]bool{}
+	queried, written := map[string]bool{}, map[string]bool{}
 	for _, st := range engineStatements(t, apiRoot) {
 		for _, a := range accessesOf(st.sql, schema.tables, schema.functions) {
 			queried[a.table] = true
+			if slices.Contains(writeVerbs, a.verb) {
+				written[a.table] = true
+			}
+		}
+	}
+	for _, table := range sortedKeys(requestPoolOnlyWrites) {
+		if _, whole := requestPoolOnly[table]; whole {
+			t.Errorf("requestPoolOnlyWrites names %q, which requestPoolOnly declares whole; keep one entry", table)
+		}
+		if !written[table] {
+			t.Errorf("requestPoolOnlyWrites names %q, which no engine statement writes; remove the entry", table)
+		}
+		for _, verb := range writeVerbs {
+			if schema.tableGrants[table][verb] || len(schema.columnGrants[table][verb]) > 0 {
+				t.Errorf("loop_runtime_worker holds %s on %q, whose writes are declared request-only; revoke it in a new migration", verb, table)
+			}
 		}
 	}
 	for _, table := range sortedKeys(requestPoolOnly) {
