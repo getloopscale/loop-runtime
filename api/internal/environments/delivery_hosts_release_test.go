@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
@@ -72,8 +73,9 @@ func secretsOf(s releaseSnapshot) []string {
 }
 
 // The revision a deploy records and the registration its hosts go into are read from the same
-// custom domains: the release carries one domain root per domain, with the domain's route and
-// certificate under it, and the registration lists every host a route of the release
+// custom domains: the release carries one domain root per domain, with the domain's route under
+// it and the domain's certificate under the app's component root, which every revision of the
+// app shares (#2055), and the registration lists every host a route of the release
 // matches and every Secret its certificates and routes name, so the cell admits them all. An app without a domain has no domain root.
 func TestTheRegistrationAdmitsEveryRouteOfTheRelease(t *testing.T) {
 	const tenant, project, env, base = "tn-a", "shop", "production", "apps.example"
@@ -116,14 +118,26 @@ func TestTheRegistrationAdmitsEveryRouteOfTheRelease(t *testing.T) {
 		t.Fatalf("the release has domain roots %v, want one for shop.example.com", domainRoots)
 	}
 	var kinds []string
+	certificateRoot := ""
 	for _, o := range s.Objects {
 		if o.Root == domainRoots[0] {
 			kinds = append(kinds, o.Manifest["kind"].(string))
 		}
+		if meta, _ := o.Manifest["metadata"].(map[string]any); o.Manifest["kind"] == "Certificate" && meta["name"] == "tls-cd-shop-example-com" {
+			certificateRoot = o.Root
+		}
 	}
-	slices.Sort(kinds)
-	if !slices.Equal(kinds, []string{"Certificate", "IngressRoute"}) {
-		t.Errorf("the domain root %s holds %v, want the domain's Certificate and IngressRoute", domainRoots[0], kinds)
+	if !slices.Equal(kinds, []string{"IngressRoute"}) {
+		t.Errorf("the domain root %s holds %v, want the domain's IngressRoute", domainRoots[0], kinds)
+	}
+	webComponent := ""
+	for _, r := range s.Roots {
+		if r.Unit == "component" && strings.HasSuffix(r.Name, "-web") {
+			webComponent = r.Name
+		}
+	}
+	if certificateRoot == "" || certificateRoot != webComponent {
+		t.Errorf("the domain's Certificate hangs from %q, want the component root of web %q", certificateRoot, webComponent)
 	}
 
 	if !slices.Contains(secretsOf(s), "tls-cd-shop-example-com") {
