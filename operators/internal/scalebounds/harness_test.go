@@ -87,7 +87,7 @@ var (
 )
 
 // restoreLabel marks a namespace where a mutating webhook turns the operator's updates of
-// Deployments into no-ops: it restores the stored annotations and managed fields.
+// Deployments into no-ops: it restores the stored labels, annotations and managed fields.
 const restoreLabel = "scalebounds.test/restore"
 
 // denyLabel marks a namespace where another webhook refuses every write of /scale with a
@@ -703,6 +703,7 @@ func restore(w http.ResponseWriter, r *http.Request) {
 	}
 	var old struct {
 		Metadata struct {
+			Labels        map[string]string `json:"labels"`
 			Annotations   map[string]string `json:"annotations"`
 			ManagedFields json.RawMessage   `json:"managedFields"`
 		} `json:"metadata"`
@@ -715,7 +716,12 @@ func restore(w http.ResponseWriter, r *http.Request) {
 	for k, v := range old.Metadata.Annotations {
 		annotations[k] = v
 	}
+	labels := map[string]string{}
+	for k, v := range old.Metadata.Labels {
+		labels[k] = v
+	}
 	patch := []map[string]any{
+		{"op": "add", "path": "/metadata/labels", "value": labels},
 		{"op": "add", "path": "/metadata/annotations", "value": annotations},
 		{"op": "add", "path": "/metadata/managedFields", "value": old.Metadata.ManagedFields},
 	}
