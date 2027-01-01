@@ -71,3 +71,37 @@ func TestWatchReplicasKeepsEveryReadUntilStopped(t *testing.T) {
 		t.Fatalf("the watch went on after Stop: %d samples, then %d", len(samples), after)
 	}
 }
+
+func TestCellStateReadsEachObjectInTheWorkloadsNamespaceAndKeepsAFailedRead(t *testing.T) {
+	w := Workload{Cell: "cell-1", Namespace: "ns-a", Name: "app-a", UID: "uid-a"}
+	var calls [][]string
+	kubectl := func(_ context.Context, args ...string) (string, error) {
+		calls = append(calls, args)
+		if strings.Contains(strings.Join(args, " "), "horizontalpodautoscalers") {
+			return "", errors.New("the server is gone")
+		}
+		return "read " + args[5], nil
+	}
+	got := cellState(context.Background(), kubectl, w)
+	if len(calls) != 4 {
+		t.Fatalf("reads = %d, want 4: %v", len(calls), calls)
+	}
+	for _, c := range calls {
+		if strings.Join(c[:4], " ") != "--context cell-1 -n ns-a" {
+			t.Errorf("read %v is not scoped to the workload's cell and namespace", c)
+		}
+	}
+	for _, want := range []string{
+		"EnvironmentRelease status: read environmentreleases.runtime.getloopscale.com",
+		"ScaledObjects: read scaledobjects.keda.sh",
+		"HPAs: unread: the server is gone",
+		"Deployment: read deployment",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("cell state lacks %q:\n%s", want, got)
+		}
+	}
+	if !strings.Contains(strings.Join(calls[3], " "), "deployment app-a") {
+		t.Errorf("the Deployment read is not of %s: %v", w.Name, calls[3])
+	}
+}

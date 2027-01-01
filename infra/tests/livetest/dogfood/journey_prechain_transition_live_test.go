@@ -218,6 +218,13 @@ var _ = Describe("An environment confirmed before the scale chain, carried onto 
 	AfterEach(func() {
 		report := CurrentSpecReport()
 		AddReportEntry("step time", fmt.Sprintf("prechain-transition: %s took %.0f s", report.LeafNodeText, time.Since(report.StartTime).Seconds()), ReportEntryVisibilityAlways)
+		if report.Failed() && workload.Namespace != "" {
+			// The cleanup deletes the namespace, and with it what the cell said about the
+			// revision: the failure keeps it.
+			read, stop := context.WithTimeout(context.Background(), time.Minute)
+			defer stop()
+			AddReportEntry("cell state", cellState(read, kubectl, workload), ReportEntryVisibilityFailureOrVerbose)
+		}
 	})
 
 	BeforeAll(func() {
