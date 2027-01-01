@@ -1,0 +1,1 @@
+A scale, or any other change of an environment that is not a deploy, is activated again after its cell acknowledges it. The decision worker read the rollback record with no privilege on it, failed on every pass and held the environment's next change behind it. (#2054)
