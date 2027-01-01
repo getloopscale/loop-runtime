@@ -1,0 +1,1 @@
+prod-host: LoopTrace runs loop-trace develop 421be4b. Its OpenAPI document types the success responses (getloopscale/loop-trace#139), the LoopFactory contract mirror carries the run job counts (getloopscale/loop-trace#138), and the labeling queue shows the revision name, with migration 0052 (getloopscale/loop-trace#140). (#1910)

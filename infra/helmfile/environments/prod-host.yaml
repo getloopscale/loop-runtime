@@ -58,11 +58,11 @@ platformImages:
     # mode instead of an error (loop-console#965). Copied into the ECR at 15:25 UTC on
     # 2026-12-31.
     loopconsole-dashboard: "develop-4b6c458@sha256:26d31c4ed6281895fd59bc5c9af606d5ef3821ff4ced2a429455793df6a41ede"
-    # develop f54ccb8 of loop-trace (Publish run 52878341753): migration 0051 recomputes the
-    # stored traces past forced row level security, which 0050 could not (loop-trace#136); a
-    # shutdown that waits for the auto-eval enqueues, a labeling queue resolution as calibration
-    # ground truth, and an evaluator trace filter on a span attribute. 0051 is its only migration.
-    looptrace: "develop-f54ccb8@sha256:97c6b52dca1ff94ed54102e9e120a9c99659e862fa2a246c38a0ed553ba32df2"
+    # develop 421be4b of loop-trace (Publish run 53041117838): run job counts in the LoopFactory
+    # contract mirror (loop-trace#138), typed success responses in the OpenAPI document
+    # (loop-trace#139) and the revision name in the labeling queue (loop-trace#140). 0052 is its
+    # only new migration.
+    looptrace: "develop-421be4b@sha256:aa88515c795ad9a072b99d0d11b516d9c99135405462c299b79ef7017bf1373d"
     # develop 5c14bdd: the seed infra/prod-host/data-plane-keys.yaml runs (data-plane-admin-keys).
     loopruntime-ops: "develop-5c14bdd@sha256:06d2b471d58a50e75ff71d5d0cc8d553b6f6b9e78fc7f1195ee0f21b3d8269e7"
     loopprompt: "develop-bd13c3d@sha256:1db25a633c3fde056d0c3bfb795b67772152d6031a9b816118902d44359df1b7"
