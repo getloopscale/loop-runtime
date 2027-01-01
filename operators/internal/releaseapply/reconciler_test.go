@@ -135,7 +135,7 @@ func start() error {
 	}
 	env := &envtest.Environment{
 		CRDDirectoryPaths:     []string{crd, roots, snapshots, ingressRoutes, middlewares, interceptorRoutes, registrations},
-		CRDs:                  []*apiextensionsv1.CustomResourceDefinition{scaledObjectCRD()},
+		CRDs:                  []*apiextensionsv1.CustomResourceDefinition{scaledObjectCRD(), certificateCRD()},
 		ErrorIfCRDPathMissing: true,
 	}
 	env.ControlPlane.GetAPIServer().Configure().

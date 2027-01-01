@@ -407,6 +407,16 @@ func appSnapshot(ri renderScope, progressive, canaryCell bool, app AppManifestIn
 			setRoutePriority(m, stableRoutePriority)
 		}
 		root := ""
+		if doc.Kind == "Certificate" {
+			// The cell keeps a Certificate's name from one revision to the next, since a new one
+			// would issue the certificate again, and applies an object only on the root that
+			// controls it. The component's root is the one every revision of the component
+			// shares: on a routes or domain root, a revision that changes a route (a pause) would
+			// find the Certificate controlled by the root of the revision before (#2055). The
+			// component's content leaves it out, so its spec is written in place.
+			objects = append(objects, snapshotObject{Root: component, Manifest: m})
+			continue
+		}
 		if domain, ok := customDomainOf(m); ok {
 			root, _ = domainResourceNames(domain)
 			domains[root] = append(domains[root], m)
