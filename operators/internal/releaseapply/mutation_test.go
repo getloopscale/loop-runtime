@@ -1098,7 +1098,7 @@ var mutants = []mutationtest.Mutant{
 		{File: "scalechain.go", From: "\tif a.Scale == nil || obj.GetKind() != \"Deployment\" || scaled[o.Root] != obj.GetName() {", To: "\tif true {"}},
 		CaughtBy: []string{"TestAPausedRootIsCreatedAtZeroAndStaysThere"}, Cause: "want 0"},
 	{Name: "an apply keeps replicas a scale moved since its read", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\t\t\tif err := ownedByRoot(live, root); err != nil || !keeps {", To: "\t\t\tif err := ownedByRoot(live, root); err != nil || true {"}},
+		{File: "effects.go", From: "\t\t\tif err := a.ownedOrTaken(ctx, live, root); err != nil || !keeps {", To: "\t\t\tif err := a.ownedOrTaken(ctx, live, root); err != nil || true {"}},
 		CaughtBy: []string{"TestAScaleBetweenTheReadAndTheApplyIsNotTakenBack", "TestARestoreDoesNotTakeBackAScaleBetweenItsReadAndItsWrite"}, AnyCause: []string{"the release stalled", "want the HPA's 2", "the restore ended on the replicas"}},
 	{Name: "a pass reads no live replicas of a Deployment the revision does not scale", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "func (a *Applier) leaveReplicas(ctx context.Context, obj *unstructured.Unstructured, root string, scaled map[string]string) error {\n\tif obj.GetKind() != \"Deployment\" {", To: "func (a *Applier) leaveReplicas(ctx context.Context, obj *unstructured.Unstructured, root string, scaled map[string]string) error {\n\tif scaled[root] != obj.GetName() || obj.GetKind() != \"Deployment\" {"}},
