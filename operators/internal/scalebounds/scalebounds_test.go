@@ -340,7 +340,7 @@ func TestCertificationWaitsForEveryCondition(t *testing.T) {
 	if err := admin.Get(ctx, client.ObjectKeyFromObject(dep), dep); err != nil {
 		t.Fatal(err)
 	}
-	if dep.Annotations[scalebounds.CertifiedAnnotation] == "" {
+	if dep.Labels[scalebounds.PauseFenceLabel] == "" {
 		t.Fatal("the certification left no write on the deployment")
 	}
 }

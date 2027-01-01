@@ -333,6 +333,38 @@ func TestApplyIsConditionalOnTheRename(t *testing.T) {
 	atRest(t, live)
 }
 
+// A hand back limited to one attempt moves that attempt's entry alone to the manager named,
+// and leaves another resolved attempt's entry for its own writer's hand back: a certifying
+// write hands its fields to a manager of its own without taking the fields of an apply whose
+// hand back did not finish.
+func TestHandBackOfOneAttemptLeavesTheOthers(t *testing.T) {
+	env := environment(t, "apply-one")
+	ctx := context.Background()
+	w := writer(t, env)
+	if _, err := w.Apply(ctx, desired(env, "cm", map[string]any{"a": "1"}), stableManager); err != nil {
+		t.Fatal(err)
+	}
+	mine, other := "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+	for id, field := range map[string]string{mine: "b", other: "c"} {
+		left := desired(env, "cm", map[string]any{field: "left"})
+		if err := admin.Apply(ctx, client.ApplyConfigurationFromUnstructured(left), client.FieldOwner(barrier.FieldManager(1, id))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const own = "own-writer"
+	if err := w.HandBack(ctx, desired(env, "cm", nil), own, barrier.OnlyAttempt(mine)); err != nil {
+		t.Fatalf("hand back: %v", err)
+	}
+	live := liveConfigMap(t, env, "cm")
+	got := map[string]bool{}
+	for _, e := range live.GetManagedFields() {
+		got[e.Manager] = true
+	}
+	if !got[own] || got[barrier.FieldManager(1, mine)] || !got[barrier.FieldManager(1, other)] || !got[stableManager] {
+		t.Fatalf("managedFields %v: want %s for the attempt handed back, the other attempt's entry left, and %s untouched", managers(live), own, stableManager)
+	}
+}
+
 // An entry a resolved attempt left beside the stable manager's goes back into it: one entry
 // of the stable manager holds both sets of fields, and the next apply releases what it omits.
 func TestHandBackMergesIntoTheStableEntry(t *testing.T) {

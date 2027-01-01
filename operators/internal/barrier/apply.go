@@ -208,6 +208,7 @@ type applyOptions struct {
 	expect      func(live *unstructured.Unstructured) error
 	subresource string
 	follows     *followed
+	attempt     string
 }
 
 // followed is the state of an object a write was decided on.
@@ -258,6 +259,14 @@ func Status() ApplyOption {
 // apply refuse too, and the caller reads again.
 func Follows(uid types.UID, version string) ApplyOption {
 	return func(o *applyOptions) { o.follows = &followed{uid: uid, version: version} }
+}
+
+// OnlyAttempt makes HandBack return the entry of attempt id alone, and leave every other
+// entry for the hand back of its own writer: a write that is not an apply of the stable
+// manager (a certifying write) hands its fields to a manager of its own, which no apply
+// releases.
+func OnlyAttempt(id string) ApplyOption {
+	return func(o *applyOptions) { o.attempt = id }
 }
 
 func optionsOf(opts []ApplyOption) applyOptions {
@@ -349,7 +358,7 @@ func (w *Writer) HandBack(ctx context.Context, obj client.Object, stable string,
 		}
 		resolved := func(e metav1.ManagedFieldsEntry) bool {
 			_, id, err := parseFieldManager(e.Manager)
-			if err != nil || e.Subresource != o.subresource {
+			if err != nil || e.Subresource != o.subresource || (o.attempt != "" && id != o.attempt) {
 				return false
 			}
 			_, open := r.Pending[id]
