@@ -49,15 +49,16 @@ platformImages:
     # develop 915a7b1, the merge of #1908: the first build that boots with
     # LOOP_RUNTIME_DELIVERY_PLANE=none (#1912).
     loopruntime-api: "develop-915a7b1@sha256:f105eb3cb7c41c3f627cecdc4de63e56a0b26c51fa51ff3ed064d65136b61de2"
-    # loop-console develop 857541f: it waits for its database and checks its role at start
-    # (loop-console#972), and the Lens asks for the scope of the caller's method
-    # (loop-console#976). Publish run 52843700197 copied it into the ECR.
-    loopconsole: "develop-857541f@sha256:dc660f6f20986d74b924f5bf9b299aecf8c8f4131028dc43f0c8a09fc5c145d9"
-    # The dashboard moves to loop-console develop 4b6c458 (loop-console#966): an engine
-    # without cells answers NO_DELIVERY_PLANE, which the dashboard now shows as the install's
-    # mode instead of an error (loop-console#965). Copied into the ECR at 15:25 UTC on
-    # 2026-12-31.
-    loopconsole-dashboard: "develop-4b6c458@sha256:26d31c4ed6281895fd59bc5c9af606d5ef3821ff4ced2a429455793df6a41ede"
+    # loop-console develop 58f18a6: the trust edge asks for the scope of the caller's method,
+    # so a key with trust:write alone can call POST /v1/trust/guard (loop-console#985), and a
+    # cancellation is recorded at the end of the period (loop-console#980). Publish run
+    # 53153893347 copied it into the ECR.
+    loopconsole: "develop-58f18a6@sha256:027efab70e337329a6ceb2a4f06039297c2d55d298c2ce8c88279aafd1cd87d3"
+    # The dashboard moves to loop-console develop b4bb6b1: on an install without cells, / shows
+    # the main menu again instead of redirecting to Observability, so Back to LoopScale no
+    # longer traps the user there (loop-console#987). Publish run 53155429095 copied it into
+    # the ECR.
+    loopconsole-dashboard: "develop-b4bb6b1@sha256:c2e31b7470d336b0ba2ef32fdd8c829d55c03913510e35bee1feecd194e9fe87"
     # develop 421be4b of loop-trace (Publish run 53041117838): run job counts in the LoopFactory
     # contract mirror (loop-trace#138), typed success responses in the OpenAPI document
     # (loop-trace#139) and the revision name in the labeling queue (loop-trace#140). 0052 is its
@@ -66,7 +67,10 @@ platformImages:
     # develop 5c14bdd: the seed infra/prod-host/data-plane-keys.yaml runs (data-plane-admin-keys).
     loopruntime-ops: "develop-5c14bdd@sha256:06d2b471d58a50e75ff71d5d0cc8d553b6f6b9e78fc7f1195ee0f21b3d8269e7"
     loopprompt: "develop-bd13c3d@sha256:1db25a633c3fde056d0c3bfb795b67772152d6031a9b816118902d44359df1b7"
-    loopguardrails: "develop-dce7c7e@sha256:553c20f5b2037d6e021f352a53235a4a95cc4bb408f5132accce6753336c2aeb"
+    # loop-guardrails develop 7f4328a: the phone rule no longer reads digits inside a hash or a
+    # SHA as a phone number (loop-guardrails#131), and the trust OpenAPI document
+    # (loop-guardrails#129). Publish run 53153906200 copied it into the ECR.
+    loopguardrails: "develop-7f4328a@sha256:b9d45cc502a0c9cb449c9f079b087fb64e2faf82e592f72dfa5293207db1c719"
     looprag: "develop-0705392@sha256:44c8e83cb460baec9f7edfaf6fe5e8e9702e549ba6ec7d3639fa77035355766a"
 
 # The Stripe price of each plan the console sells (#1972). Price ids are not secret: Checkout
