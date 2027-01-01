@@ -119,3 +119,19 @@ func cellState(ctx context.Context, kubectl Kubectl, w Workload) string {
 	}
 	return out.String()
 }
+
+// AppScale reads what the cell serves of app in namespace, whichever workload instance runs
+// it: its Ready pods, none being deleted (ReadyAppPods). A revision that gets a workload root
+// of its own starts a second instance beside the one it replaces and retires the old one once
+// confirmed, so a floor across that switch is judged on the app, not on one Deployment. The
+// sample's UID is AppScaleID, the same for every read of the app.
+func AppScale(ctx context.Context, kubectl Kubectl, cell, namespace, app string) (WorkloadScale, error) {
+	ready, err := ReadyAppPods(ctx, kubectl, cell, namespace, app)
+	if err != nil {
+		return WorkloadScale{}, fmt.Errorf("read the Ready pods of app %s in %s on %s: %w", app, namespace, cell, err)
+	}
+	return WorkloadScale{UID: AppScaleID(namespace, app), Desired: ready, Ready: ready}, nil
+}
+
+// AppScaleID is the UID of every AppScale sample of app in namespace.
+func AppScaleID(namespace, app string) string { return "app " + namespace + "/" + app }

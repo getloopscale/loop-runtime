@@ -105,3 +105,28 @@ func TestCellStateReadsEachObjectInTheWorkloadsNamespaceAndKeepsAFailedRead(t *t
 		t.Errorf("the Deployment read is not of %s: %v", w.Name, calls[3])
 	}
 }
+
+func TestAppScaleCountsTheReadyPodsOfEveryInstanceOfTheApp(t *testing.T) {
+	var args []string
+	kubectl := func(_ context.Context, a ...string) (string, error) {
+		args = a
+		return `{"items":[
+			{"metadata":{},"status":{"conditions":[{"type":"Ready","status":"True"}]}},
+			{"metadata":{},"status":{"conditions":[{"type":"Ready","status":"True"}]}},
+			{"metadata":{"deletionTimestamp":"2027-01-01T00:00:00Z"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},
+			{"metadata":{},"status":{"conditions":[{"type":"Ready","status":"False"}]}}]}`, nil
+	}
+	got, err := AppScale(context.Background(), kubectl, "cell-1", "ns-a", "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Ready != 2 || got.UID != AppScaleID("ns-a", "app") {
+		t.Fatalf("AppScale = %+v, want 2 Ready pods under %q", got, AppScaleID("ns-a", "app"))
+	}
+	if joined := strings.Join(args, " "); !strings.Contains(joined, "--context cell-1 -n ns-a get pods -l runtime.getloopscale.com/app-name=app") {
+		t.Fatalf("the read is not of the app's pods in its namespace: %s", joined)
+	}
+	if _, err := AppScale(context.Background(), func(context.Context, ...string) (string, error) { return "", errors.New("gone") }, "cell-1", "ns-a", "app"); err == nil || !strings.Contains(err.Error(), "gone") {
+		t.Fatalf("a failed read: %v, want its error", err)
+	}
+}
