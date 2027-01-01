@@ -43,8 +43,9 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestUnreadablePausedCountRefusesTheChange", "TestUnreadableBoundRefusesTheChange"},
 		Cause:    "refus"},
 	{Name: "the certification does not write the deployment", Edits: []mutationtest.Edit{
-		{File: "pause.go", From: "if _, err := p.Writer.Update(ctx, dep); err != nil {", To: "if err := error(nil); err != nil {"},
-		{File: "pause.go", From: `if dep.UID != uid || dep.ResourceVersion == "" || dep.ResourceVersion == read {`, To: "if dep.UID != uid {"}},
+		{File: "pause.go", From: "id, err := w.Update(ctx, dep)", To: "id, err := \"\", error(nil)"},
+		{File: "pause.go", From: `if dep.UID != uid || dep.ResourceVersion == "" || dep.ResourceVersion == read {`, To: "if dep.UID != uid {"},
+		{File: "pause.go", From: "if err := w.HandBack(ctx, ref, FenceManager,", To: "if err := func(...any) error { return nil }(ctx, ref, FenceManager,"}},
 		CaughtBy: []string{"TestCertificationEndsAWriteAdmittedBeforeThePause"},
 		Cause:    "replicas, want 0"},
 	{Name: "the certification does not wait for KEDA's Paused condition", Edits: []mutationtest.Edit{
