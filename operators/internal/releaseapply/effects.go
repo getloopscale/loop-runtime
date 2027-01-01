@@ -316,7 +316,7 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	// What the revision does not declare under its roots goes now, after its own objects are
 	// written. A pass that deleted something certifies nothing: the next one applies again,
 	// once the deletions ended.
-	n, err := a.pruneRoots(ctx, w, ns, owners, objects, holdRouteObjects)
+	n, err := a.pruneRoots(ctx, w, ns, owners, objects, holdRouteObjects, nil)
 	if errors.Is(err, barrier.ErrNotDependent) {
 		return a.stall(ctx, release, ReasonObjectNotOwned, err)
 	} else if err != nil {
@@ -454,7 +454,7 @@ func (a *Applier) applyObjects(ctx context.Context, w *barrier.Writer, release *
 		kept, keeps, _ := unstructured.NestedInt64(obj.Object, "spec", "replicas")
 		keeps = keeps && !declared && obj.GetKind() == "Deployment"
 		owned := barrier.Expect(func(live *unstructured.Unstructured) error {
-			if err := ownedByRoot(live, root); err != nil || !keeps {
+			if err := a.ownedOrTaken(ctx, live, root); err != nil || !keeps {
 				return err
 			}
 			dep := &appsv1.Deployment{}
@@ -949,6 +949,41 @@ func ownedByRoot(live *unstructured.Unstructured, root *loopruntimev1.OwnershipR
 	}
 	return fmt.Errorf("%w: %s %s/%s is not controlled by root %s", ErrNotOwned, live.GetKind(), live.GetNamespace(), live.GetName(), root.Name)
 }
+
+// ownedOrTaken is ownedByRoot, but for a Certificate a routes or domain root of the same
+// release controls and root, a component root, declares: root takes it (#2055). A revision
+// rendered before the API hung each Certificate from the app's component root left it on its
+// routes or domain root, and the cell keeps a Certificate's name from one revision to the
+// next, since a new one would issue the certificate again. The apply that follows is
+// conditional on this read, and the field manager that wrote the old owner reference writes
+// the new one in its place, so the Certificate ends with the component root as its one
+// owner. A component root is shared by every revision of its app and retires only with the
+// app's component, so a candidate given up leaves the Certificate with a root that stays.
+func (a *Applier) ownedOrTaken(ctx context.Context, live *unstructured.Unstructured, root *loopruntimev1.OwnershipRoot) error {
+	owned := ownedByRoot(live, root)
+	if owned == nil || root.Spec.Unit != loopruntimev1.OwnershipUnitComponent || live.GroupVersionKind().GroupKind() != certificateKind {
+		return owned
+	}
+	ref := metav1.GetControllerOfNoCopy(live)
+	if ref == nil || ref.APIVersion != loopruntimev1.GroupVersion.String() || ref.Kind != "OwnershipRoot" {
+		return owned
+	}
+	from := &loopruntimev1.OwnershipRoot{}
+	switch err := a.Reader.Get(ctx, client.ObjectKey{Namespace: live.GetNamespace(), Name: ref.Name}, from); {
+	case apierrors.IsNotFound(err):
+		return owned
+	case err != nil:
+		return fmt.Errorf("read root %s/%s, the controller of %s %s: %w", live.GetNamespace(), ref.Name, live.GetKind(), live.GetName(), err)
+	}
+	if from.UID != ref.UID || from.Spec.ReleaseUID != root.Spec.ReleaseUID ||
+		(from.Spec.Unit != loopruntimev1.OwnershipUnitRoutes && from.Spec.Unit != loopruntimev1.OwnershipUnitDomain) {
+		return owned
+	}
+	return nil
+}
+
+// certificateKind is cert-manager's Certificate, whose name the cell keeps across roots.
+var certificateKind = schema.GroupKind{Group: "cert-manager.io", Kind: "Certificate"}
 
 // resolve ends each attempt whose definite answer err carries and whose resolution did not
 // reach the record (barrier.Unresolved): only that answer ends a CREATE refused because

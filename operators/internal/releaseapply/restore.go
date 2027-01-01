@@ -236,7 +236,7 @@ func (a *Applier) Abandon(ctx context.Context, release *loopruntimev1.Environmen
 		return fmt.Errorf("abandon revision %d: the candidate is %d", revision, rec.Candidate)
 	}
 	if rec.Confirmed != 0 {
-		candidate, _, _, err := a.sharedObjects(ctx, release, rec, rec.Candidate)
+		candidate, _, _, _, err := a.sharedObjects(ctx, release, rec, rec.Candidate)
 		if err != nil {
 			return fmt.Errorf("abandon revision %d: read its objects on the shared roots: %w", revision, err)
 		}
@@ -306,7 +306,7 @@ func (a *Applier) writeShared(ctx context.Context, release *loopruntimev1.Enviro
 	} else if len(left) > 0 {
 		return passEnd{}, fmt.Errorf("%w: %d dependents of %s are still being deleted", ErrDependentsLeaving, len(left), env)
 	}
-	written, owners, scaled, err := a.sharedObjects(ctx, release, rec, revision)
+	written, owners, scaled, elsewhere, err := a.sharedObjects(ctx, release, rec, revision)
 	if err != nil {
 		return passEnd{}, err
 	}
@@ -331,7 +331,10 @@ func (a *Applier) writeShared(ctx context.Context, release *loopruntimev1.Enviro
 	// What revision does not declare on these roots goes once its own objects are written:
 	// the next call, once those are gone, writes the roots again, and only a call that
 	// deleted nothing lets the caller go on.
-	n, err := a.pruneRoots(ctx, w, release.Namespace, owners, written, routeObjs)
+	// A Certificate the revision declares on a root it does not share stays too: the
+	// component's root of the candidate took it from that root (ownedOrTaken), and the
+	// revision still means it.
+	n, err := a.pruneRoots(ctx, w, release.Namespace, owners, written, routeObjs, elsewhere)
 	if errors.Is(err, barrier.ErrNotDependent) {
 		return passEnd{stall: ReasonObjectNotOwned, cause: err}, nil
 	}
@@ -359,7 +362,7 @@ func (a *Applier) DeferredRefusal(ctx context.Context, release *loopruntimev1.En
 	if rec.Candidate != revision || rec.Confirmed == 0 || len(sharedRoots(rec)) == 0 {
 		return "", nil
 	}
-	objects, owners, scaled, err := a.sharedObjects(ctx, release, rec, revision)
+	objects, owners, scaled, _, err := a.sharedObjects(ctx, release, rec, revision)
 	if err != nil {
 		return "", fmt.Errorf("the objects revision %d writes on its shared roots: %w", revision, err)
 	}
@@ -372,17 +375,17 @@ func (a *Applier) DeferredRefusal(ctx context.Context, release *loopruntimev1.En
 
 // sharedObjects are the objects of revision's copy on the roots the record's candidate and
 // confirmed revisions share, placed and rewritten as applyObjects writes them, with the live
-// root each hangs from.
-func (a *Applier) sharedObjects(ctx context.Context, release *loopruntimev1.EnvironmentRelease, rec roots.Record, revision int64) ([]celldelivery.SnapshotObject, map[string]*loopruntimev1.OwnershipRoot, map[string]string, error) {
+// root each hangs from, and the keys of the Certificates the copy declares on its other roots.
+func (a *Applier) sharedObjects(ctx context.Context, release *loopruntimev1.EnvironmentRelease, rec roots.Record, revision int64) ([]celldelivery.SnapshotObject, map[string]*loopruntimev1.OwnershipRoot, map[string]string, map[string]bool, error) {
 	env, ns := Environment(release), release.Namespace
 	shared := sharedRoots(rec)
 	raw, err := a.snapshotCopy(ctx, ns, env, revision)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	snap, err := parseStoredSnapshot(raw)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	names := rec.Snapshots[revision]
 	owners := map[string]*loopruntimev1.OwnershipRoot{}
@@ -392,27 +395,31 @@ func (a *Applier) sharedObjects(ctx context.Context, release *loopruntimev1.Envi
 		}
 		root, err := a.liveRoot(ctx, ns, rec, names[r.Name])
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		owners[r.Name] = root
 	}
 	placement, _, err := a.placement(ctx, env, ns, snap, names)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	objects, err := celldelivery.Rewrite(snap, placement)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	var written []celldelivery.SnapshotObject
+	elsewhere := map[string]bool{}
 	for _, o := range objects {
-		if shared[names[o.Root]] {
+		switch {
+		case shared[names[o.Root]]:
 			written = append(written, o)
+		case (&unstructured.Unstructured{Object: o.Manifest}).GroupVersionKind().GroupKind() == certificateKind:
+			elsewhere[manifestKey(o.Manifest)] = true
 		}
 	}
 	// The Deployment each ScaledObject scales, by the instance names of the cell.
 	scaled := celldelivery.Snapshot{Roots: snap.Roots, Objects: objects}.ScaledDeployments()
-	return workloadsFirst(snap, written), owners, scaled, nil
+	return workloadsFirst(snap, written), owners, scaled, elsewhere, nil
 }
 
 // dryRunObjects is what applyObjects would end with, short of a wait, by a server-side dry
@@ -441,8 +448,10 @@ func (a *Applier) dryRunObjects(ctx context.Context, release *loopruntimev1.Envi
 		err = a.Reader.Get(ctx, client.ObjectKeyFromObject(obj), live)
 		switch {
 		case err == nil:
-			if err := ownedByRoot(live, owners[o.Root]); err != nil {
+			if err := a.ownedOrTaken(ctx, live, owners[o.Root]); errors.Is(err, ErrNotOwned) {
 				return passEnd{stall: ReasonObjectNotOwned, cause: err}, nil
+			} else if err != nil {
+				return passEnd{}, err
 			}
 		case !apierrors.IsNotFound(err):
 			return passEnd{}, fmt.Errorf("read %s %s/%s for its dry run: %w", obj.GetKind(), ns, obj.GetName(), err)
