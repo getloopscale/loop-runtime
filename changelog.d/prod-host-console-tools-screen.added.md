@@ -1,0 +1,1 @@
+prod-host: the console and its dashboard run loop-console develop 5f22fca, which adds the Observability Tools screen, with each tool's calls, errors, latency and traces from LoopTrace (getloopscale/loop-console#984). (#1910)
