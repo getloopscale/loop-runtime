@@ -477,19 +477,26 @@ type EnvironmentPause struct {
 // EnvironmentPauseState reads the pause of project's environment from GET /api/v1/environments.
 func (e *Engine) EnvironmentPauseState(ctx context.Context, project, environment string) (EnvironmentPause, error) {
 	path := "/api/v1/environments?project=" + url.QueryEscape(project)
-	var listed []struct {
-		Name       string `json:"name"`
-		Project    string `json:"project"`
-		Paused     *bool  `json:"paused"`
-		Components []struct {
-			Name  string `json:"name"`
-			State string `json:"state"`
-		} `json:"components"`
+	// The API answers an object whose environments field holds the list where preview slots
+	// are wired, as on every cell (EnvironmentHandler.List).
+	var answer struct {
+		Environments *[]struct {
+			Name       string `json:"name"`
+			Project    string `json:"project"`
+			Paused     *bool  `json:"paused"`
+			Components []struct {
+				Name  string `json:"name"`
+				State string `json:"state"`
+			} `json:"components"`
+		} `json:"environments"`
 	}
-	if err := e.json(ctx, http.MethodGet, path, nil, nil, &listed); err != nil {
+	if err := e.json(ctx, http.MethodGet, path, nil, nil, &answer); err != nil {
 		return EnvironmentPause{}, err
 	}
-	for _, item := range listed {
+	if answer.Environments == nil {
+		return EnvironmentPause{}, fmt.Errorf("GET %s answered no environments list", path)
+	}
+	for _, item := range *answer.Environments {
 		if item.Name != environment || item.Project != project {
 			continue
 		}
