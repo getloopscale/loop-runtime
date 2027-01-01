@@ -590,3 +590,39 @@ func TestASnapshotThatHoldsAPlatformServiceIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// A revision rendered before the Certificates moved to the component root hangs a custom
+// domain's Certificate from the domain root and the app's from its routes root. A rollback to
+// such a revision still reaches the cell, and rewriting it must keep each Certificate's name,
+// or the issuer would issue it again.
+func TestRewriteKeepsTheNameOfACertificateOnARoutesOrDomainRoot(t *testing.T) {
+	s, err := celldelivery.ParseSnapshot(fixtures(t)["direct-manual.json"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := map[string]string{"tls-cd-api-example-org": "cd-api-example-org", "tls-shop-api": "shop-api-routes"}
+	found := 0
+	for i, o := range s.Objects {
+		name := (&unstructured.Unstructured{Object: o.Manifest}).GetName()
+		if root, ok := moved[name]; ok {
+			s.Objects[i].Root = root
+			found++
+		}
+	}
+	if found != len(moved) {
+		t.Fatalf("the fixture holds %d of the Certificates %v", found, moved)
+	}
+	objs, err := celldelivery.Rewrite(s, placementOf(s, "2", "2"))
+	if err != nil {
+		t.Fatalf("Rewrite: %v", err)
+	}
+	for i, o := range s.Objects {
+		before := unstructured.Unstructured{Object: o.Manifest}
+		if before.GroupVersionKind().GroupKind() != gkCertificate {
+			continue
+		}
+		if got := (&unstructured.Unstructured{Object: objs[i].Manifest}).GetName(); got != before.GetName() {
+			t.Errorf("Certificate %s of root %s is named %s, want its own name", before.GetName(), o.Root, got)
+		}
+	}
+}

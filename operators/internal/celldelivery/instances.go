@@ -96,7 +96,8 @@ const pinnedSecretInfix = "-secrets-"
 
 // instanceKinds are the kinds each unit may hold, and whether the cell names them per root.
 // A Certificate keeps its name: a new one would issue the certificate again, and the issuer
-// limits duplicates. A component root's objects keep theirs: the renderer puts none there.
+// limits duplicates. A component root's objects keep theirs: the renderer puts only the
+// Certificates there, and a revision rendered before that put them on its routes and domain roots.
 var instanceKinds = map[loopruntimev1.OwnershipUnit]map[schema.GroupKind]bool{
 	loopruntimev1.OwnershipUnitWorkload: {kindDeployment: true, kindService: true, kindPDB: true, kindScaledObject: true,
 		kindExternalSecret: true, kindMiddleware: true},

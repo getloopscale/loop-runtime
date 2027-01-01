@@ -304,7 +304,10 @@ func TestMutationsAreCaught(t *testing.T) {
 			CaughtBy: []string{"TestRoutesLeadToTheServingInstance"}, Cause: "want the serving instance's Service"},
 		{Name: "a Certificate is named per root", Edits: []mutationtest.Edit{
 			{File: "instances.go", From: "Domain: {kindIngressRoute: true, kindCertificate: false}", To: "Domain: {kindIngressRoute: true, kindCertificate: true}"}},
-			CaughtBy: []string{"TestRewriteLeavesNoReferenceToABaseName"}, Cause: "Certificate"},
+			CaughtBy: []string{"TestRewriteKeepsTheNameOfACertificateOnARoutesOrDomainRoot"}, Cause: "Certificate"},
+		{Name: "a Certificate on a routes root is named per root", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "kindService: true, kindCertificate: false},", To: "kindService: true, kindCertificate: true},"}},
+			CaughtBy: []string{"TestRewriteKeepsTheNameOfACertificateOnARoutesOrDomainRoot"}, Cause: "Certificate"},
 		{Name: "a Middleware reference keeps its base name", Edits: []mutationtest.Edit{
 			{File: "instances.go", From: "\t\t\tref[\"name\"] = renamed\n", To: "\t\t\t_ = renamed\n"}},
 			CaughtBy: []string{"TestRewriteLeavesNoReferenceToABaseName"}, Cause: "uses Middleware"},
