@@ -533,6 +533,13 @@ func TestPauseEnvironmentTellsTheConflictOfAPausedEnvironment(t *testing.T) {
 	}
 }
 
+// listedEnvironments is the answer of GET /api/v1/environments around items, as the API
+// writes it where preview slots are wired, which every cell environment is: an object whose
+// environments field holds the list, beside permanent and previews.
+func listedEnvironments(items string) string {
+	return `{"environments":` + items + `,"permanent":` + items + `,"previews":[]}`
+}
+
 const environmentsBody = `[
   {"name":"production","project":"other","paused":false,"components":[{"name":"app","state":"Ready"}]},
   {"name":"production","project":"shop","paused":true,"components":[{"name":"app","state":"Paused"},{"name":"worker","state":"Paused"}]},
@@ -545,7 +552,7 @@ func TestEnvironmentPauseStateReadsTheProjectsEnvironment(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = w.Write([]byte(environmentsBody))
+		_, _ = w.Write([]byte(listedEnvironments(environmentsBody)))
 	})
 	got, err := engine.EnvironmentPauseState(context.Background(), "shop", "production")
 	if err != nil {
@@ -567,7 +574,7 @@ func TestEnvironmentPauseStateRefusesWhatTheAPIDidNotSay(t *testing.T) {
 		"no state":     `[{"name":"production","project":"shop","paused":true,"components":[{"name":"app"}]}]`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			engine := pauseServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) })
+			engine := pauseServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(listedEnvironments(body))) })
 			if _, err := engine.EnvironmentPauseState(context.Background(), "shop", "production"); err == nil {
 				t.Fatalf("%s: got no error", body)
 			}
@@ -575,11 +582,20 @@ func TestEnvironmentPauseStateRefusesWhatTheAPIDidNotSay(t *testing.T) {
 	}
 }
 
+// An answer without the environments list is an error, not an environment that is not listed.
+func TestEnvironmentPauseStateRefusesAnAnswerWithoutTheList(t *testing.T) {
+	engine := pauseServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"previews":[]}`)) })
+	_, err := engine.EnvironmentPauseState(context.Background(), "shop", "production")
+	if err == nil || !strings.Contains(err.Error(), "no environments list") {
+		t.Fatalf("got %v, want an error saying the answer has no environments list", err)
+	}
+}
+
 // A component carries a reason when it is not Ready; the reader keeps its name and state.
 func TestEnvironmentPauseStateToleratesTheReasonOfAComponent(t *testing.T) {
 	body := `[{"name":"production","project":"shop","status":"active","replicas_ready":0,"paused":false,` +
 		`"components":[{"name":"app","state":"Ready"},{"name":"worker","state":"Stalled","reason":"ImagePullBackOff"}]}]`
-	engine := pauseServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) })
+	engine := pauseServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(listedEnvironments(body))) })
 	got, err := engine.EnvironmentPauseState(context.Background(), "shop", "production")
 	if err != nil {
 		t.Fatal(err)
@@ -594,7 +610,7 @@ func TestEnvironmentPauseStateToleratesTheReasonOfAComponent(t *testing.T) {
 // a new value of the API must not read as "not paused".
 func TestEnvironmentPauseStateFailsOnAStateItDoesNotKnow(t *testing.T) {
 	body := `[{"name":"production","project":"shop","paused":true,"components":[{"name":"app","state":"Hibernating"}]}]`
-	engine := pauseServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) })
+	engine := pauseServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(listedEnvironments(body))) })
 	_, err := engine.EnvironmentPauseState(context.Background(), "shop", "production")
 	if err == nil || !strings.Contains(err.Error(), "Hibernating") {
 		t.Fatalf("got %v, want an error naming the state Hibernating", err)
