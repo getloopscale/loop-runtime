@@ -68,16 +68,22 @@ func withCertificate(t *testing.T, snapshot []byte, namespace, root string) []by
 // A revision whose routes change, as a pause's do, gets a routes root of its own, and the cell
 // applies the Certificate it keeps by name only on the root that controls it (#2055). Hung
 // from the component's root, which every revision of the component shares, the Certificate
-// goes on past the second revision, still the same object. Hung from the routes root, the
-// second revision finds it controlled by the routes root of the first and stalls: the API
-// renders it on the component's root for that reason.
+// goes on past the second revision, still the same object. A revision rendered before the
+// API moved it there hangs it from the routes root: the component's root of the next revision
+// takes it from there, once, with the same object. Hung from a routes root in both, the
+// second revision finds it controlled by the routes root of the first and stalls.
 func TestARevisionWithRoutesOfItsOwnKeepsTheCertificateOfItsComponent(t *testing.T) {
 	for _, c := range []struct {
-		root  string
-		stall bool
-	}{{"app", false}, {"app-routes", true}} {
-		t.Run("on the root "+c.root, func(t *testing.T) {
-			f := componentOf(t, func(ns string) []byte { return withCertificate(t, componentSnapshot(t, ns, true), ns, c.root) }, nil)
+		name     string
+		from, to string
+		stall    bool
+	}{
+		{"on the component's root", "app", "app", false},
+		{"moved from the routes root to the component's root", "app-routes", "app", false},
+		{"on the routes root", "app-routes", "app-routes", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := componentOf(t, func(ns string) []byte { return withCertificate(t, componentSnapshot(t, ns, true), ns, c.from) }, nil)
 			f.passes(t)
 			ctx, env, ns := context.Background(), releaseapply.Environment(f.release), f.release.Namespace
 			cert := &unstructured.Unstructured{}
@@ -90,7 +96,7 @@ func TestARevisionWithRoutesOfItsOwnKeepsTheCertificateOfItsComponent(t *testing
 				t.Fatalf("confirm revision 1: %v", err)
 			}
 			next := withImage(t, componentSnapshot(t, ns, true), "registry.example/app@sha256:"+strings.Repeat("b", 64), true)
-			f.deliver(t, 2, withCertificate(t, next, ns, c.root))
+			f.deliver(t, 2, withCertificate(t, next, ns, c.to))
 			var stalled *metav1.Condition
 			for range 10 {
 				if _, err := f.reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: f.key}); err != nil {
@@ -122,8 +128,21 @@ func TestARevisionWithRoutesOfItsOwnKeepsTheCertificateOfItsComponent(t *testing
 				t.Fatalf("the Certificate after revision 2: %v", err)
 			}
 			ref := metav1.GetControllerOfNoCopy(cert)
-			if cert.GetUID() != uid || ref == nil || ref.Kind != "OwnershipRoot" || ref.Name != rec.Snapshots[2]["app"] {
-				t.Fatalf("the Certificate is %s controlled by %+v, want %s, the first revision's, under the component's root %s", cert.GetUID(), ref, uid, rec.Snapshots[2]["app"])
+			if cert.GetUID() != uid || ref == nil || ref.Kind != "OwnershipRoot" || ref.Name != rec.Snapshots[2]["app"] || len(cert.GetOwnerReferences()) != 1 {
+				t.Fatalf("the Certificate is %s with owners %+v, want %s, the first revision's, controlled by the component's root %s alone",
+					cert.GetUID(), cert.GetOwnerReferences(), uid, rec.Snapshots[2]["app"])
+			}
+			// Given up, the candidate leaves the Certificate where it is: the component's root
+			// stays, with the confirmed revision, and the restore deletes nothing the confirmed
+			// revision declares, wherever it hangs.
+			if err := f.applier.Abandon(ctx, read(t, f.key), 2); err != nil {
+				t.Fatalf("abandon revision 2: %v", err)
+			}
+			if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "tls-app"}, cert); err != nil {
+				t.Fatalf("the Certificate after revision 2 was given up: %v", err)
+			}
+			if cert.GetUID() != uid || cert.GetDeletionTimestamp() != nil {
+				t.Fatalf("after revision 2 was given up the Certificate is %s, deleting at %v, want %s still there", cert.GetUID(), cert.GetDeletionTimestamp(), uid)
 			}
 		})
 	}

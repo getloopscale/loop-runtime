@@ -195,11 +195,11 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestABindingThatIsNotTheOperatorsHoldStopsTheEnvironment"},
 		Cause:    "want ErrNotHeld"},
 	{Name: "the candidate is abandoned before the restore", Edits: []mutationtest.Edit{
-		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tcandidate, _, _, err := a.sharedObjects(ctx, release, rec, rec.Candidate)", To: "\tif err := a.Roots.Abandon(ctx, env, a.Generation, revision); err != nil {\n\t\treturn err\n\t}\n\tif rec.Confirmed != 0 {\n\t\tcandidate, _, _, err := a.sharedObjects(ctx, release, rec, rec.Candidate)"}},
+		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tcandidate, _, _, _, err := a.sharedObjects(ctx, release, rec, rec.Candidate)", To: "\tif err := a.Roots.Abandon(ctx, env, a.Generation, revision); err != nil {\n\t\treturn err\n\t}\n\tif rec.Confirmed != 0 {\n\t\tcandidate, _, _, _, err := a.sharedObjects(ctx, release, rec, rec.Candidate)"}},
 		CaughtBy: []string{"TestARestoreThatFailsLeavesTheCandidateOnRecord"},
 		Cause:    "after a failed restore the record's candidate is 0"},
 	{Name: "the abandonment restores nothing", Edits: []mutationtest.Edit{
-		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tcandidate, _, _, err := a.sharedObjects(ctx, release, rec, rec.Candidate)", To: "\tif false {\n\t\tcandidate, _, _, err := a.sharedObjects(ctx, release, rec, rec.Candidate)"}},
+		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tcandidate, _, _, _, err := a.sharedObjects(ctx, release, rec, rec.Candidate)", To: "\tif false {\n\t\tcandidate, _, _, _, err := a.sharedObjects(ctx, release, rec, rec.Candidate)"}},
 		CaughtBy: []string{"TestAnAbandonedCandidateLeavesTheConfirmedReplicasOnASharedRoot"},
 		Cause:    "want revision 1's 2"},
 	{Name: "the copy is taken from the spec at the confirmation", Edits: []mutationtest.Edit{
@@ -276,7 +276,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestAPruneLeavesAnObjectTakenOverBeforeItsDelete"},
 		Cause:    "the pass whose prune meets the takeover"},
 	{Name: "a pass prunes nothing", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\tn, err := a.pruneRoots(ctx, w, ns, owners, objects, holdRouteObjects)\n", To: "\tn, err := 0, error(nil)\n"}},
+		{File: "effects.go", From: "\tn, err := a.pruneRoots(ctx, w, ns, owners, objects, holdRouteObjects, nil)\n", To: "\tn, err := 0, error(nil)\n"}},
 		CaughtBy: []string{"TestACandidateDeletesTheScaledObjectItDropsBeforeItCertifies", "TestAConfirmationDeletesWhatTheRevisionDropsOnASharedRoot"},
 		AnyCause: []string{"want a requeue", "kept the confirmed revision's PodDisruptionBudget"}},
 	{Name: "a pass that pruned goes on to certify", Edits: []mutationtest.Edit{
@@ -292,9 +292,21 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestARestoreFinishesADeletionAnOlderLeaderCondemned"},
 		Cause:    "want ErrDependentsLeaving or nothing"},
 	{Name: "a restore prunes nothing", Edits: []mutationtest.Edit{
-		{File: "restore.go", From: "\tn, err := a.pruneRoots(ctx, w, release.Namespace, owners, written, routeObjs)", To: "\tn, err := 0, error(nil)"}},
+		{File: "restore.go", From: "\tn, err := a.pruneRoots(ctx, w, release.Namespace, owners, written, routeObjs, elsewhere)", To: "\tn, err, _ := 0, error(nil), elsewhere"}},
 		CaughtBy: []string{"TestTheRestoreDeletesWhatOnlyTheCandidatePutOnASharedRoot"},
 		Cause:    "want ErrDependentsLeaving"},
+	{Name: "a component root takes no Certificate from the routes root", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif owned == nil || root.Spec.Unit != loopruntimev1.OwnershipUnitComponent ||", To: "\tif true || root.Spec.Unit != loopruntimev1.OwnershipUnitComponent ||"}},
+		CaughtBy: []string{"TestARevisionWithRoutesOfItsOwnKeepsTheCertificateOfItsComponent"},
+		Cause:    "is not controlled by root app-r1"},
+	{Name: "any root takes a Certificate from the routes root", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif owned == nil || root.Spec.Unit != loopruntimev1.OwnershipUnitComponent ||", To: "\tif owned == nil ||"}},
+		CaughtBy: []string{"TestARevisionWithRoutesOfItsOwnKeepsTheCertificateOfItsComponent"},
+		Cause:    "want ObjectNotOwned on the Certificate the first revision's routes root controls"},
+	{Name: "a restore deletes a Certificate its revision declares on another root", Edits: []mutationtest.Edit{
+		{File: "prune.go", From: "if named[owner][key] || keep[key] {", To: "if named[owner][key] {"}},
+		CaughtBy: []string{"TestARevisionWithRoutesOfItsOwnKeepsTheCertificateOfItsComponent"},
+		Cause:    "abandon revision 2"},
 	{Name: "a restore that pruned drops the candidate", Edits: []mutationtest.Edit{
 		{File: "restore.go", From: "\tif n > 0 {\n\t\treturn passEnd{}, fmt.Errorf(\"%w: %d dependents of revision %d's shared roots\"", To: "\tif n < 0 {\n\t\treturn passEnd{}, fmt.Errorf(\"%w: %d dependents of revision %d's shared roots\""}},
 		CaughtBy: []string{"TestTheRestoreDeletesWhatOnlyTheCandidatePutOnASharedRoot"},

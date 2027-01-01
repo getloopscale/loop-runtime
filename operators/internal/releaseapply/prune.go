@@ -79,8 +79,9 @@ func candidateRouteObjects(candidate []celldelivery.SnapshotObject) routeObjects
 // pruneRoots deletes, under each root of owners, every dependent the root's objects in
 // declared do not name: an object whose controller owner is the root, listed live at every
 // resource the barrier admitted a write to, but for those of routerGroup when routeObjs holds
-// them. It returns how many dependents it deleted or found still going.
-func (a *Applier) pruneRoots(ctx context.Context, w *barrier.Writer, namespace string, owners map[string]*loopruntimev1.OwnershipRoot, declared []celldelivery.SnapshotObject, routeObjs routeObjects) (int, error) {
+// them and for those keep names. It returns how many dependents it deleted or found still
+// going.
+func (a *Applier) pruneRoots(ctx context.Context, w *barrier.Writer, namespace string, owners map[string]*loopruntimev1.OwnershipRoot, declared []celldelivery.SnapshotObject, routeObjs routeObjects, keep map[string]bool) (int, error) {
 	if len(owners) == 0 {
 		return 0, nil
 	}
@@ -124,7 +125,8 @@ func (a *Applier) pruneRoots(ctx context.Context, w *barrier.Writer, namespace s
 			if obj.GroupVersionKind().GroupKind() == interceptorRoute {
 				continue
 			}
-			if named[owner][objectKey(obj.GroupVersionKind().Group, obj.GetKind(), obj.GetName())] {
+			key := objectKey(obj.GroupVersionKind().Group, obj.GetKind(), obj.GetName())
+			if named[owner][key] || keep[key] {
 				continue
 			}
 			if obj.GroupVersionKind().Group == routerGroup && !routeObjs[objectKey(routerGroup, obj.GetKind(), obj.GetName())] {
