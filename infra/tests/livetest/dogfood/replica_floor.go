@@ -94,3 +94,28 @@ func JudgeReplicaFloor(samples []ReplicaSample, uid string, floor int) error {
 	return fmt.Errorf("%d of %d samples broke the floor of %d ready replicas on %s; first: %s",
 		len(faults), len(samples), floor, uid, strings.Join(shown, "; "))
 }
+
+// cellState is what the cell holds for the environment of w, read for a failure report: the
+// EnvironmentRelease's status (the reason a revision does not go on is on its components),
+// the ScaledObjects and HPAs, and the Deployment's replicas, annotations and field managers.
+// A read that fails says why in place of its output.
+func cellState(ctx context.Context, kubectl Kubectl, w Workload) string {
+	reads := []struct {
+		what string
+		args []string
+	}{
+		{"EnvironmentRelease status", []string{"get", "environmentreleases.runtime.getloopscale.com", cellReleaseName, "-o", "jsonpath={.spec.revision} {.status}"}},
+		{"ScaledObjects", []string{"get", "scaledobjects.keda.sh", "-o", "jsonpath={range .items[*]}{.metadata.name} {.metadata.annotations} {.spec.minReplicaCount}-{.spec.maxReplicaCount} {.status.conditions}{\"\\n\"}{end}"}},
+		{"HPAs", []string{"get", "horizontalpodautoscalers", "-o", "jsonpath={range .items[*]}{.metadata.name} {.status}{\"\\n\"}{end}"}},
+		{"Deployment", []string{"get", "deployment", w.Name, "-o", "jsonpath={.spec.replicas} {.metadata.annotations} {.status} managers={.metadata.managedFields[*].manager}"}},
+	}
+	var out strings.Builder
+	for _, r := range reads {
+		got, err := kubectl(ctx, append([]string{"--context", w.Cell, "-n", w.Namespace}, r.args...)...)
+		if err != nil {
+			got = "unread: " + err.Error()
+		}
+		fmt.Fprintf(&out, "%s: %s\n", r.what, got)
+	}
+	return out.String()
+}
