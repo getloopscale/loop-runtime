@@ -25,18 +25,21 @@
 //     start of the step a ReplicaWatch reads the Deployment twice a second, so the new
 //     operator's first pass over the confirmed revision is judged too.
 //  3. It deploys v1's source again. The API reuses v1's image (RedeployedTheSameImage), so the
-//     new revision differs from the confirmed one only by the scale chain and reuses its
-//     workload root. Its release becomes ACTIVE, the canonical ScaledObject targets the same
-//     Deployment, which runs the replicas the API reports, at least the floor; the watch goes
-//     on for retirementWindow after
-//     that, while the candidate is confirmed and the old revision retired.
+//     new revision differs from the confirmed one only by the scale chain. That is a change of
+//     the workload's content, so the revision gets a workload root of its own: a second
+//     Deployment starts beside the first, and the cell retires the first once it confirms the
+//     revision. Its release becomes ACTIVE, one Deployment of the app is left, the canonical
+//     ScaledObject targets it, and it runs the floor; the watch goes on for retirementWindow
+//     after that, while the candidate is confirmed and the old revision retired.
 //  4. It rolls back to the first release. The API renders it with the environment's
 //     configuration of now, so the rollback is a revision on the chain too; the same checks
 //     hold.
 //
-// From step 2 to step 4 the ReplicaWatch must never see fewer Ready replicas than the floor, another
-// Deployment, or a failed read (JudgeReplicaFloor), and from step 3 a RouteWatch must see every
-// request answered 200 with v1's marker (JudgeRouteSwitch).
+// In step 2 the ReplicaWatch reads the Deployment, which must stay the same one; from step 3
+// it reads the app's Ready pods across its instances (AppScale). It must never see fewer Ready
+// replicas than the floor, another Deployment in step 2, or a failed read (JudgeReplicaFloor),
+// and from step 3 a RouteWatch must see every request answered 200 with v1's marker
+// (JudgeRouteSwitch).
 //
 // Not covered here: the abandonment of a chain revision that shares the workload root of a
 // confirmed revision from before the chain, after the HPA moved its scale. No public call
@@ -44,8 +47,8 @@
 // TestARestoreFromTheScaleChainToTheRevisionBeforeIt (operators/internal/releaseapply) proves
 // that path.
 //
-// At the end, whatever happened, it deletes the project, asks for the team's deletion, deletes
-// the Stripe customer and the account's identity.
+// At the end, whatever happened, it deletes the project, asks for the team's deletion and
+// deletes the account's identity.
 //
 // Run it as a dev round of the staging host with no component, so the journey runs from the
 // commit under test against the images staging runs, and set DEV_LOOP_JOURNEY_SECONDS, since no
@@ -174,32 +177,35 @@ var _ = Describe("An environment confirmed before the scale chain, carried onto 
 	}
 
 	readWorkload := func(ctx context.Context) (WorkloadScale, error) { return ReadWorkloadScale(ctx, kubectl, workload) }
+	readApp := func(ctx context.Context) (WorkloadScale, error) {
+		return AppScale(ctx, kubectl, operatorDeliveryCell, workload.Namespace, ProbeApp)
+	}
 
-	// onTheChain waits until the API reports the fixed scale on release, and the canonical
-	// ScaledObject targets the Deployment that ran before the chain, at that scale.
-	onTheChain := func(step, release string) {
+	// onTheChain waits until the app runs one Deployment, the canonical ScaledObject targets it,
+	// and it serves the floor. The API reports no scaling for an environment nobody scaled, so
+	// the cell is what says the revision runs on the chain; the caller checked the release is
+	// ACTIVE. The Deployment found becomes workload, which the failure report reads.
+	onTheChain := func(step string) {
 		GinkgoHelper()
 		must(step, WaitFor(ctx, "the revision runs on the scale chain", prechainStepTimeout, prechainPoll, func(ctx context.Context) (bool, string) {
-			state, err := engine.Scaling(ctx, prechainProject, ProbeEnvironment)
+			found, err := TenantDeployment(ctx, kubectl, operatorDeliveryCell, tenantID, ProbeApp)
 			if err != nil {
 				return false, err.Error()
 			}
-			if state.ActiveReleaseID != release || state.Replicas < floor {
-				return false, fmt.Sprintf("API: %s, want release %s at %d replicas or more", state, release, floor)
-			}
-			chain, found, err := CanonicalScaledObject(ctx, kubectl, workload)
+			workload = found
+			chain, ok, err := CanonicalScaledObject(ctx, kubectl, found)
 			if err != nil {
 				return false, err.Error()
 			}
-			if !found {
-				return false, "no ScaledObject targets " + workload.String()
+			if !ok {
+				return false, "no ScaledObject targets " + found.String()
 			}
-			scale, err := readWorkload(ctx)
+			scale, err := ReadWorkloadScale(ctx, kubectl, found)
 			if err != nil {
 				return false, err.Error()
 			}
-			ok, why := ServingAt(scale, state.Replicas)
-			return ok, why + "; " + chain.String()
+			serving, why := ServingAt(scale, floor)
+			return serving, why + "; " + chain.String() + " on " + found.String()
 		}))
 	}
 
@@ -331,21 +337,21 @@ var _ = Describe("An environment confirmed before the scale chain, carried onto 
 		samples := replicas.Stop()
 		must("step 2: the roll", JudgeReplicaFloor(samples, workload.UID, floor))
 		By(fmt.Sprintf("step 2: %d reads across the roll, none below %d ready", len(samples), floor))
-		replicas = WatchReplicas(ctx, readWorkload, replicaWatchInterval)
+		replicas = WatchReplicas(ctx, readApp, replicaWatchInterval)
 	})
 
-	It("step 3: a deploy takes the chain on the same Deployment, never below the floor, with no failed request", func() {
+	It("step 3: a deploy takes the chain, never below the floor, with no failed request", func() {
 		route := WatchRoute(ctx, env.HTTPClient, appURL, routeWatchInterval, routeRequestTimeout)
 		v2Rel, switchedAt, v2Build := deploy("step 3")
 		Expect(v2Rel).ToNot(Equal(v1Rel), "step 3: the deploy has a release of its own")
 		must("step 3", RedeployedTheSameImage(v1Build, v2Build, ProbeApp))
-		onTheChain("step 3", v2Rel)
+		onTheChain("step 3")
 		hold("step 3")
 		must("step 3", JudgeRouteSwitch(route.Stop(), v1, v1, switchedAt))
 		samples := replicas.Stop()
-		must("step 3", JudgeReplicaFloor(samples, workload.UID, floor))
-		By(fmt.Sprintf("step 3: %d reads, none below %d ready, on %s", len(samples), floor, workload))
-		replicas = WatchReplicas(ctx, readWorkload, replicaWatchInterval)
+		must("step 3", JudgeReplicaFloor(samples, AppScaleID(workload.Namespace, ProbeApp), floor))
+		By(fmt.Sprintf("step 3: %d reads, none below %d ready, now on %s", len(samples), floor, workload))
+		replicas = WatchReplicas(ctx, readApp, replicaWatchInterval)
 	})
 
 	It("step 4: a rollback to the release from before the chain stays on it, never below the floor, with no failed request", func() {
@@ -354,12 +360,12 @@ var _ = Describe("An environment confirmed before the scale chain, carried onto 
 		must("step 4: roll back", err)
 		Expect(reactivated).To(Equal(v1Rel), "step 4: the rollback target is v1's release")
 		_, switchedAt := active("step 4: release "+v1Rel+" is ACTIVE again", func(id, _ string) bool { return id == v1Rel })
-		onTheChain("step 4", v1Rel)
+		onTheChain("step 4")
 		hold("step 4")
 		must("step 4", JudgeRouteSwitch(route.Stop(), v1, v1, switchedAt))
 		samples := replicas.Stop()
 		replicas = nil
-		must("step 4", JudgeReplicaFloor(samples, workload.UID, floor))
+		must("step 4", JudgeReplicaFloor(samples, AppScaleID(workload.Namespace, ProbeApp), floor))
 		By(fmt.Sprintf("step 4: %d reads, none below %d ready, on %s", len(samples), floor, workload))
 	})
 })
