@@ -49,16 +49,17 @@ platformImages:
     # develop 915a7b1, the merge of #1908: the first build that boots with
     # LOOP_RUNTIME_DELIVERY_PLANE=none (#1912).
     loopruntime-api: "develop-915a7b1@sha256:f105eb3cb7c41c3f627cecdc4de63e56a0b26c51fa51ff3ed064d65136b61de2"
-    # loop-console develop 58f18a6: the trust edge asks for the scope of the caller's method,
-    # so a key with trust:write alone can call POST /v1/trust/guard (loop-console#985), and a
-    # cancellation is recorded at the end of the period (loop-console#980). Publish run
-    # 53153893347 copied it into the ECR.
-    loopconsole: "develop-58f18a6@sha256:027efab70e337329a6ceb2a4f06039297c2d55d298c2ce8c88279aafd1cd87d3"
-    # The dashboard moves to loop-console develop b4bb6b1: on an install without cells, / shows
-    # the main menu again instead of redirecting to Observability, so Back to LoopScale no
-    # longer traps the user there (loop-console#987). Publish run 53155429095 copied it into
+    # loop-console develop 5f22fca: two read routes for LoopTrace's tool analysis,
+    # GET /v1/dashboard/lens/analytics/tools and /tools/{toolName}/traces, in the JWT group of
+    # the other Lens routes (loop-console#984), on top of the trust edge that asks for the
+    # scope of the caller's method (loop-console#985). Publish run 53175765111 copied it into
     # the ECR.
-    loopconsole-dashboard: "develop-b4bb6b1@sha256:c2e31b7470d336b0ba2ef32fdd8c829d55c03913510e35bee1feecd194e9fe87"
+    loopconsole: "develop-5f22fca@sha256:c0b59c296eef96d12d9b29f8735cfc2e65f26bcdcc750d6ea2e68293f926da11"
+    # The dashboard moves to loop-console develop 5f22fca: Observability gains a Tools screen
+    # with each tool's calls, errors and latency and its traces (loop-console#984), on top of
+    # the main menu that / shows again on an install without cells (loop-console#987).
+    # Publish run 53175765111 copied it into the ECR.
+    loopconsole-dashboard: "develop-5f22fca@sha256:81d47821c627ebc271479a48d0f23a0a1a263d0d208ba75b5c2f885d5937015d"
     # develop 421be4b of loop-trace (Publish run 53041117838): run job counts in the LoopFactory
     # contract mirror (loop-trace#138), typed success responses in the OpenAPI document
     # (loop-trace#139) and the revision name in the labeling queue (loop-trace#140). 0052 is its
